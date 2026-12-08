@@ -1,1 +1,61 @@
 # ML Engineer Academy
+
+A responsive Next.js learning workspace for understanding machine learning through lessons, code and experiments. The app is created directly in this frontend workspace and is ready to move to `apps/web` when the monorepo is assembled.
+
+## Run locally
+
+Requires Node.js 20.9+ (Node 24 used for development) and npm.
+
+```powershell
+npm ci
+Copy-Item .env.example .env.local
+npm run dev
+```
+
+Open http://localhost:3000 for the landing page, or http://localhost:3000/dashboard for the workspace. Public environment values are build-time settings. Restart the dev server or rebuild after changing them.
+
+```powershell
+npm run typecheck
+npm run lint
+npm test
+npx playwright install chromium
+npm run test:e2e
+npm run build
+npm start
+```
+
+## Implemented
+
+- Light/dark design system, responsive navigation, keyboard search, error/loading/empty states and skip navigation.
+- Landing page and dashboard with actual local lesson completion, minutes, daily goal, rolling weekly activity, streak, recommendations and revision entry points.
+- Complete track catalog/roadmap covering Python, libraries, math, data science, ML, deep learning, NLP, GenAI, vision, time series, recommendations, MLOps, deployment and system design. Unpublished tracks clearly say so.
+- Validated curriculum manifest adapter and three labelled sample lessons. Shared rendering supports the 21 requested lesson sections, KaTeX equations, syntax-highlighted code/copy, GFM tables and Markdown images/links.
+- Monaco Coding Studio with Python, SQL, JavaScript, TypeScript, C++ and Java; samples, STDIN, output/errors, timing, reset, copy, supported formatting, fullscreen and Ctrl/Cmd+Enter. Browser Python uses Pyodide, SQL uses DuckDB-WASM, and scripts use disposable workers. C++/Java use the real remote adapter.
+- Notebook code/Markdown cells, individual/sequential execution, shared variables, plot output, reordering/deletion, explicit local save and `.py` / `.ipynb` export.
+- CSV explorer: 5 MB / 50,000 row limits, preview, type inference, missing/duplicate counts, summaries, sorting, filtering, deduplication, missing-row removal, cleaned CSV export, histograms, box/scatter plots and correlation heatmap.
+- Twenty-three calculated visualization experiments covering the requested topics. Simplified conceptual experiments are explicitly described, with reproducible datasets and parameter explanations.
+- Local progress adapter for completion, scores, bookmarks, notes, sessions, streak, goals, project checklists and revision dates. Validated backup/restore included.
+- Sample quizzes, revision center, searchable reference, interview practice, three project briefs and a future tutor adapter with transparent missing-service behavior.
+
+## Integration and documentation
+
+- [Architecture](docs/frontend/ARCHITECTURE.md)
+- [Components](docs/frontend/COMPONENTS.md)
+- [Backend, curriculum and persistence integration](docs/frontend/INTEGRATION.md)
+- [Validation report](docs/frontend/VALIDATION.md)
+
+The generic remote execution endpoint follows the latest role request: `POST /api/v1/code/run`. The earlier Python-only endpoint in `AGENTS.md` is not substituted. No backend or curriculum-owned files are modified. No API keys are required or included.
+
+## Current limitations
+
+- This is a functional frontend MVP, not the full authored academy. Only three sample lessons and sample assessments/reference entries are included. Other tracks await the curriculum team.
+- No authentication, cloud sync, grading service, real AI integration or production C++/Java execution provider is included. Missing services show errors; there are no fabricated responses.
+- Lesson rendering supports the Markdown subset of MDX; arbitrary JSX and a trusted MDX component registry remain curriculum integration work. Reusable image, flow diagram and allowlisted video blocks are implemented separately.
+- Python/SQL runtime downloads require CDN access on first use. Monaco assets are prepared locally by npm postinstall. Browser-compatible NumPy/Pandas/Matplotlib/SciPy/scikit-learn depend on Pyodide's available builds, not arbitrary pip package compatibility.
+- Browser workers are not hardened security sandboxes. Use trusted code. A public multi-user release requires deployment isolation, authentication, quotas and network restrictions.
+- SQL cannot currently be interrupted from the UI. Large queries can exhaust browser resources. Dataset parsing/statistics run on the main thread within explicit size limits.
+- Study time and project completion are self-reported. Notebook runtime state does not survive reload; saved cell sources do. Notebook exports preserve text output, not every rich artifact or execution history.
+- Visualizations use small educational examples. Random forest, neural network and transformer views isolate specific mechanisms and are not complete training frameworks. Chart data-table alternatives and a full assistive-technology audit remain future work.
+- Full lesson content search, cross-tab progress reconciliation, multi-notebook library/import, automatic spaced-repetition intervals and semantic TypeScript checking remain extensions.
+
+Dependencies are lockfile-pinned. Heavy libraries load on demand. No changes are pushed or merged automatically.

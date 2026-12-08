@@ -1,8 +1,20 @@
 # Curriculum development status
 
-Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Branch: `codex/curriculum`.
+Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `integration/curriculum`; worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
 
-## Current snapshot
+## Integration increment — 2026-12-09
+
+- Completed: clean-worktree/remote/baseline checks; reused the existing unified integration worktree without resetting a branch. Base is unified commit `8a48ccbb5578d9b32f351fe0dbc5782d2924da54`.
+- Completed: all 285 prerequisite lists reviewed; 232 corrected; automatic catalog-order chains replaced with an explicit concept policy and transitive reduction. Zero missing IDs, self-dependencies or cycles. Graph, mirrors and visible requirements stay synchronized through rebuilds.
+- Completed: all 24 published lessons reviewed; targeted Python/derivative/regression/RAG fixes; explicit guide MCQ choices; strict whole-source code coverage and question-only assessment references.
+- Completed: ten substantial editorial drafts, 21 draft code blocks and 30 draft assessment items. Catalog counts remain 18 tracks, 54 modules, 285 lessons, 24 published and 261 planned.
+- Tests executed: 51 tests passed without warnings; all 66 published/draft blocks passed; 24 published + 10 draft sources passed strict MDX/KaTeX compilation; isolated rebuild preserved authored/generated content. Project contracts and quiz metadata checks passed.
+- Current development: this integration increment is ready for coordinator review; further foundation authoring and draft promotion remain pending.
+- Pending: 261 planned catalog entries (ten now have editorial drafts), 21 project implementations, later weekly assessment packs, complete mock interviews, browser integration/accessibility checks and broader CampusX verification.
+- Known issues: six published units depend directly on still-planned foundations; the frontend's embedded adapter does not yet consume this planned-aware master catalog. Both are documented gaps, not silently bypassed. Local trusted execution remains unsuitable for learner submissions.
+- Integration requirements/decisions: preserve publication counts; review draft promotion separately; frontend owns catalog adaptation and UI verification. No source/API/root edits, main merge or push. Full evidence: `INTEGRATION_STATUS.md` and `docs/curriculum/PUBLISHED_REVIEW.md`.
+
+## Prior snapshot — 2026-12-08 (historical)
 
 - Completed: master taxonomy, schema, prerequisite DAG, 18-week roadmap; 24 fully authored lessons including the first 15 Python lessons; 70 exercises, 40 quiz questions, five published assessment packs and six runnable projects.
 - Current development: this milestone's authoring and validation work is complete; the next authoring increment is pending, not claimed as delivered.

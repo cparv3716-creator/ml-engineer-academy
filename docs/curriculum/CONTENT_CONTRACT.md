@@ -18,7 +18,7 @@ The schema does not encode arbitrary track counts as a generic platform feature:
 
 ## Prerequisites and learning paths
 
-Prerequisite edges run from a lesson to the lessons it expects before study. The graph is validated as acyclic and references only known IDs. It is deliberately conservative for un-authored material; authored guides specify narrower actual prerequisites. Availability must be checked separately: a valid edge does not mean its target is published. The accelerated roadmap is an instructional schedule interleaving tracks, not an automatic execution of all graph nodes.
+Prerequisite edges run from a lesson to the lessons it expects before study. The graph is validated as acyclic and references only known IDs. `scripts/prerequisite_policy.py` explicitly reviews entry concepts for every module and individual exceptions, independently of display order; redundant direct edges are transitively reduced. Visible published prerequisite lists and draft indexes follow the same policy. Availability must be checked separately: six published units currently have immediate prerequisites still marked planned. The accelerated roadmap is an instructional schedule interleaving tracks, not an automatic execution of all graph nodes.
 
 The master catalog groups some requested subtopics into a single lesson. For example, the NumPy creation/shape guide currently consolidates the module; later standalone labs remain planned. Do not infer that every topic mentioned in an authored guide has a separate complete lesson.
 
@@ -30,11 +30,13 @@ A future UI must supply accessible typography, responsive code/table handling, K
 
 ## Questions and project records
 
-Question records have an ID, type, prompt, answer, explanation, difficulty, related lesson and learning-objective ID. Some MCQs encode alternatives in their prompt; the separately curated Python MCQs also provide explicit `options` and a zero-based `correctOption`. A future assessment UI must support both representations or normalize them deliberately. Answers are present in local learning content; this is not a secure exam delivery service or an automated submission grader.
+Question records have an ID, type, prompt, answer, explanation, difficulty, related lesson and learning-objective ID. All public and editorial-draft MCQs now provide explicit `options` and a zero-based `correctOption`, with `answer` equal to that option and a separate explanation. Assessment assemblies reference only question IDs, never executable fixtures. Answers are present in local learning content; this is not a secure exam delivery service or an automated submission grader.
 
 Assessment assemblies reference bank IDs and do not duplicate questions for counting. Published assemblies require a nonempty selection and a time allowance. Suggested pass thresholds are teaching policies, not validated credential standards. Lesson interview prompts have answer guidance; a complete role-specific mock interview bank remains pending.
 
 Projects have readiness, a brief path, optional code path, prerequisite IDs and dataset description. Published projects require real runnable code and tests. Planned specifications explicitly contain no complete solution. Do not present planned prediction APIs, Docker deployments or registry workflows as live features.
+
+`drafts/index.json` is an editorial worklist rather than a second catalog. Each draft uses an existing planned lesson ID and a path under `drafts/lessons`; it does not change the manifest's planned status or populate the published path. Draft examples and answer banks are validated separately and are not counted as published material.
 
 ## Execution and trust
 

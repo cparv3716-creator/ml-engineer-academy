@@ -7,7 +7,10 @@ import re
 import subprocess
 import sys
 import threading
+from collections import Counter
 from pathlib import Path
+from prerequisite_policy import requirements
+from assessment_utils import check_question
 
 from jsonschema import Draft202012Validator
 
@@ -78,6 +81,7 @@ def check_manifest(manifest, root=ROOT):
                 assert l['id'] not in all_ids, f"duplicate ID {l['id']}"
                 all_ids.add(l['id']); nodes[l['id']] = l
                 assert l['id'] == l['slug'], f"slug mismatch {l['id']}"
+                assert l['path'] == f"lessons/{t['id']}/{l['slug']}.mdx", 'lesson path does not match track and slug'
                 assert l['path'] not in paths, 'duplicate path'
                 paths.add(l['path'])
                 path = (root/l['path']).resolve()
@@ -110,12 +114,20 @@ def check_manifest(manifest, root=ROOT):
 def validate(execute=False, example_timeout=60):
     manifest = json.loads((ROOT/'manifest.json').read_text(encoding='utf-8'))
     nodes = check_manifest(manifest)
+    assert {lid:l['prerequisites'] for lid,l in nodes.items()} == requirements(manifest['tracks']), 'prerequisite policy drift'
+    audit = json.loads((ROOT/'references'/'prerequisite-audit.json').read_text(encoding='utf-8'))
+    assert audit['reviewedLessons']==len(nodes), 'incomplete prerequisite audit'
+    assert {r['id']:r['after'] for r in audit['lessons']} == {lid:l['prerequisites'] for lid,l in nodes.items()}, 'stale prerequisite audit'
+    assert sum(len(t['modules']) for t in manifest['tracks']) == 54, 'integration module count changed'
+    assert len(nodes) == 285, 'integration lesson count changed'
+    assert Counter(l['status'] for l in nodes.values()) == {'published':24,'planned':261}, 'integration publication counts changed'
     graph = json.loads((ROOT/'prerequisites.json').read_text(encoding='utf-8'))
     assert graph == {lid:l['prerequisites'] for lid,l in nodes.items()}, 'stale graph'
     for t in manifest['tracks']:
         assert json.loads((ROOT/'tracks'/f"{t['id']}.json").read_text(encoding='utf-8')) == t, 'stale track mirror'
     ids, questions, exercises, executed, example_lessons = set(), 0, 0, 0, set()
     pending_examples = []
+    question_ids = set()
     for file in sorted((ROOT/'quizzes').glob('*.json')):
         data = json.loads(file.read_text(encoding='utf-8'))
         if not isinstance(data, list):
@@ -129,27 +141,26 @@ def validate(execute=False, example_timeout=60):
                 example_lessons.add(item['lesson'])
                 pending_examples.append(item)
             else:
-                for key in ('prompt','answer','explanation','difficulty','learningObjective'):
-                    assert item.get(key), f'missing assessment field {key}'
-                assert item['difficulty'] in ('beginner','intermediate','advanced')
                 assert nodes[item['lesson']]['status'] == 'published', 'assessment references unfinished lesson'
                 lesson_text = (ROOT/nodes[item['lesson']]['path']).read_text(encoding='utf-8')
-                assert item['learningObjective'] in lesson_text, 'unknown learning objective'
-                if item['type'] == 'mcq' and 'options' in item:
-                    assert len(item['options']) >= 2 and len(set(item['options'])) == len(item['options']), 'invalid options'
-                    assert 0 <= item['correctOption'] < len(item['options']), 'invalid correct option'
-                    assert item['answer'] == item['options'][item['correctOption']], 'MCQ answer mismatch'
+                check_question(item,lesson_text)
+                question_ids.add(item['id'])
                 if item['type'] in ('coding','debugging','mathematical'):
                     exercises += 1
                 else:
                     questions += 1
     published = [l for l in nodes.values() if l['status']=='published']
     assert {l['id'] for l in published} <= example_lessons, 'published lesson missing execution check'
+    for lesson in published:
+        source = (ROOT/lesson['path']).read_text(encoding='utf-8')
+        assert Counter(re.findall(r'```python\n(.*?)\n```',source,re.S)) == Counter(e['code'] for e in pending_examples if e['lesson']==lesson['id']), 'unregistered Python block'
+        parents = ', '.join(f'`{p}`' for p in lesson['prerequisites']) or 'none'
+        assert f'Required lesson IDs: {parents}.' in source, 'visible prerequisite drift'
     assessments = json.loads((ROOT/'quizzes'/'assessments.json').read_text(encoding='utf-8'))['assessments']
     assert len({a['id'] for a in assessments}) == len(assessments), 'duplicate assessment ID'
     for assessment in assessments:
         assert assessment['status'] in ('planned','draft','published')
-        assert set(assessment['questionIds']) <= ids, 'unknown assessment question'
+        assert set(assessment['questionIds']) <= question_ids, 'unknown assessment question (examples are not questions)'
         assert len(set(assessment['questionIds'])) == len(assessment['questionIds']), 'duplicate question in assessment'
         if assessment['status'] == 'published':
             assert assessment['questionIds'] and assessment['durationMinutes'] > 0, 'incomplete published assessment'
@@ -171,6 +182,9 @@ def validate(execute=False, example_timeout=60):
         assert re.fullmatch(r'[A-Za-z0-9_-]{11}',video['id']), 'invalid video ID'
         assert video['url'] == 'https://www.youtube.com/watch?v='+video['id'], 'video URL mismatch'
         assert set(video['lessonIds']) <= set(nodes), 'unknown video lesson'
+    published_examples = len(pending_examples)
+    draft_examples, draft_questions, draft_count = check_drafts(nodes)
+    pending_examples.extend(draft_examples)
     if execute:
         with ExampleRunner(example_timeout) as runner:
             for item in pending_examples:
@@ -178,9 +192,41 @@ def validate(execute=False, example_timeout=60):
                 assert result['stdout'] == item['stdout'], f"{item['id']}: expected {item['stdout']!r}, got {result['stdout']!r}"
                 executed += 1
                 print(f"PASS {item['id']}",flush=True)
-    report = dict(tracks=len(manifest['tracks']), modules=sum(len(t['modules']) for t in manifest['tracks']), lessons=len(nodes), planned=sum(l['status']=='planned' for l in nodes.values()), draft=sum(l['status']=='draft' for l in nodes.values()), published=len(published), exercises=exercises, quizQuestions=questions, publishedAssessments=sum(a['status']=='published' for a in assessments), plannedAssessments=sum(a['status']=='planned' for a in assessments), publishedProjects=sum(p['status']=='published' for p in projects), plannedProjects=sum(p['status']=='planned' for p in projects), verifiedVideoTitles=len(videos), examplesExecuted=executed)
+    report = dict(tracks=len(manifest['tracks']), modules=sum(len(t['modules']) for t in manifest['tracks']), lessons=len(nodes), planned=sum(l['status']=='planned' for l in nodes.values()), draft=sum(l['status']=='draft' for l in nodes.values()), published=len(published), exercises=exercises, quizQuestions=questions, publishedAssessments=sum(a['status']=='published' for a in assessments), plannedAssessments=sum(a['status']=='planned' for a in assessments), publishedProjects=sum(p['status']=='published' for p in projects), plannedProjects=sum(p['status']=='planned' for p in projects), verifiedVideoTitles=len(videos), examplesExecuted=executed, publishedExampleBlocks=published_examples,editorialDrafts=draft_count,draftQuestionItems=draft_questions,draftExampleBlocks=len(draft_examples))
     print(json.dumps(report,indent=2))
     return report
+
+
+def check_drafts(nodes):
+    index = json.loads((ROOT/'drafts'/'index.json').read_text(encoding='utf-8'))
+    assert index['schemaVersion'] == '1.0.0', 'draft schema version'
+    drafts = index['drafts']
+    assert len({d['id'] for d in drafts}) == len(drafts), 'duplicate draft ID'
+    examples = json.loads((ROOT/'drafts'/'examples.json').read_text(encoding='utf-8'))
+    questions = json.loads((ROOT/'drafts'/'assessments.json').read_text(encoding='utf-8'))
+    assert len({x['id'] for x in examples+questions}) == len(examples+questions), 'duplicate draft item ID'
+    source_by_id = {}
+    for draft in drafts:
+        assert draft['id'] in nodes and nodes[draft['id']]['status']=='planned', 'draft changed catalog availability'
+        assert draft['status']=='draft', 'invalid editorial draft status'
+        assert draft['path']==f"drafts/lessons/{draft['id']}.mdx", 'invalid draft path'
+        assert draft['prerequisites']==nodes[draft['id']]['prerequisites'], 'draft prerequisite drift'
+        source = (ROOT/draft['path']).read_text(encoding='utf-8')
+        source_by_id[draft['id']] = source
+        assert source.startswith(f"---\nid: {draft['id']}\n") and '\nstatus: draft\n' in source, 'draft frontmatter mismatch'
+        assert re.findall(r'^## (.+)$',source,re.M)==SECTIONS, 'draft lesson structure'
+        assert len(source.split())>=650, 'short draft lesson'
+        assert f"`{draft['learningObjective']}`" in source, 'missing draft objective'
+        blocks = re.findall(r'```python\n(.*?)\n```',source,re.S)
+        assert blocks and Counter(blocks)==Counter(e['code'] for e in examples if e['lesson']==draft['id']), 'draft execution coverage'
+        assert len([q for q in questions if q['lesson']==draft['id']])==3, 'draft assessment coverage'
+    for example in examples:
+        assert example['lesson'] in source_by_id and example['code'] in source_by_id[example['lesson']], 'unknown draft example'
+        assert 'assert ' in example['code'] or 'assert_allclose(' in example['code'], 'draft example needs an independent check'
+    for question in questions:
+        assert question['lesson'] in source_by_id, 'unknown draft question lesson'
+        check_question(question,source_by_id[question['lesson']])
+    return examples,len(questions),len(drafts)
 
 
 if __name__ == '__main__':

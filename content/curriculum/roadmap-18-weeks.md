@@ -1,6 +1,6 @@
 # Accelerated ML Engineer path — an 18-week first pass
 
-Plan for 3–4 hours on six study days plus a light seventh day: approximately 21–28 hours/week and 378–504 hours total. This is a first pass toward independent engineering practice, not mastery of all specializations. A week is an allocation, not a promise: use the exit checks to decide whether to repeat it.
+Plan for 3–4 hours on six study days plus 45–60 minutes on a light seventh day: approximately 19–25 hours/week and 338–450 hours over 18 weeks. This is a first pass toward independent engineering practice, not mastery of all specializations. A week is an allocation, not a promise: use the exit checks to decide whether to repeat it.
 
 Each normal day: 45–60 minutes of explanation and hand calculations, 90–120 minutes coding, 30–45 minutes exercises and retrieval practice. Keep a failure log. Attempt assessments before opening answers. Spend the seventh day on a 45–60 minute test and corrections; rest afterward.
 
@@ -31,7 +31,7 @@ Availability is separate from the roadmap: consult `manifest.json`. A planned le
 
 All 18 tracks in the manifest are the master map. After the first pass, deepen mathematics and evaluation, then choose a specialization: vision, NLP/LLMs, time series, recommendations or reinforcement learning. For each, complete its planned lessons, reproduce a baseline from an established paper and build an independently evaluated project. Study production operations alongside a real deployment. No fixed completion duration is asserted for this path.
 
-The prerequisite graph records a conservative instructional sequence, not the only possible route. Instructors may waive an edge after a diagnostic. The accelerated path interleaves tracks; a learner need not finish every advanced Python lesson before reading the week-3 guides. Those authored guides declare their narrower actual prerequisites.
+The prerequisite graph records reviewed concept requirements, independently of catalog display order. Instructors may waive an edge after a diagnostic. Basic algebra has no Python requirement; classical NLP does not require transformers; time series, vision, recommendations and reinforcement learning have independent entry points. The accelerated path interleaves tracks. Some required foundational units remain planned, so publication of an advanced lesson does not imply its complete prerequisite pathway is available. Ten separately validated editorial drafts in `drafts/index.json` expand the accelerated path without altering catalog publication counts.
 
 ## Assessment gates
 

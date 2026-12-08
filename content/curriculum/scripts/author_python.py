@@ -33,7 +33,7 @@ mini='Create a clean project directory, environment, hello.py and installation l
 interview='How would you diagnose a notebook using the wrong interpreter?', visual='project A → .venv A → packages A; project B → .venv B → packages B'),
 dict(slug='variables', goal='Predict assignment, rebinding and aliasing without assuming variables are boxes that copy objects.',
 why='Features, model parameters and configuration need meaningful names. Understanding references prevents accidental shared mutation.',
-intuition='A name is a label attached to an object. Assigning a second label does not necessarily create a second object.',
+intuition='A name is a label attached to an object. Assigning a second label does not necessarily create a second object. In the example, [1, 2] constructs a mutable list (an ordered collection), and append adds an item to that list. This is a preview; the lists lesson explains its full interface.',
 theory='name = expression evaluates the right side and binds a name. Python names are dynamically bound; the objects have types. Reassignment changes a binding. Mutating a list changes that object, visible through all aliases. Use descriptive snake_case names and avoid replacing built-in names such as list or sum.',
 code='count = 3\nbackup = count\ncount = 4\nprint(count, backup)\nvalues = [1, 2]\nalias = values\nalias.append(3)\nprint(values)', output='4 3\n[1, 2, 3]\n',
 interpret='Rebinding count does not alter backup. append mutates the shared list, so values sees the new element.',
@@ -81,7 +81,7 @@ mini='Implement a rule that routes invalid measurements for correction and valid
 interview='How would you test a decision boundary?', visual='[0,0.3) pass | [0.3,0.7) watch | [0.7,1] review'),
 dict(slug='loops', goal='Use for and while safely to aggregate measurements and stop iterative work.',
 why='Data cleaning and optimization repeatedly apply operations. You need control over iteration and termination before studying vectorization.',
-intuition='A for loop visits items in an iterable. A while loop repeats while its condition stays true; you must make progress toward stopping.',
+intuition='A for loop visits items in an iterable. The example uses [2, 4, 6], a list literal containing three values in order; the collections lessons explain its full interface later. A while loop repeats while its condition stays true; you must make progress toward stopping.',
 theory='for name in iterable binds one item at a time. range(start, stop, step) describes integers excluding stop and returns a compact range object. break exits the nearest loop; continue skips to its next iteration. enumerate(iterable, start=0) yields index/value pairs. Avoid modifying the collection you are iterating. Accumulators usually start at an identity: 0 for addition and 1 for multiplication.',
 code='total = 0\nfor index, value in enumerate([2, 4, 6]):\n    total += value\nprint(total, index)\nsteps = 0\nerror = 8\nwhile error > 1:\n    error /= 2\n    steps += 1\nprint(steps, error)', output='12 2\n3 1.0\n',
 interpret='The last index is 2 because indexing begins at zero. The while loop halves 8 three times, reaching its stopping boundary.',
@@ -197,7 +197,7 @@ def author():
     for index, d in enumerate(LESSONS):
         lid = 'python-' + d['slug']
         l = lessons[lid]
-        l.update(status='published', estimatedMinutes=75, prerequisites=[] if index == 0 else ['python-' + LESSONS[index-1]['slug']])
+        l.update(status='published', estimatedMinutes=75)
         objective = lid + '-apply'
         prereq = ', '.join(l['prerequisites']) or 'A computer or hosted Python 3 notebook; no prior programming required.'
         # Math and numerical reasoning are included only where they illuminate this concept.

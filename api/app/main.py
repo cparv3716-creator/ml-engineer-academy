@@ -48,6 +48,7 @@ def create_app(settings: Settings | None = None, execution=None, storage=None) -
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition"],
     )
 
     @app.exception_handler(RequestValidationError)

@@ -93,11 +93,45 @@ and creates/deletes only its own uniquely identified data. PowerShell uses
 `$env:MLEA_TEST_POSTGRES='1'` and `$env:MLEA_TEST_DATABASE_URL='...'` first.
 The default suite does not substitute SQLite evidence for PostgreSQL testing.
 
+The milestone 2 HTTP integration suite starts real FastAPI and reaper child
+processes with an ephemeral RS256 key and a unique test issuer (no auth bypass).
+It needs the explicitly disposable PostgreSQL database migrated first. From
+`api/`, in PowerShell (create the test database once; retain it on reruns):
+
+```powershell
+docker compose exec -T db createdb -U mlea mlea_test
+$env:MLEA_DATABASE_URL='postgresql+psycopg://mlea:mlea@localhost:5432/mlea_test'
+alembic upgrade head
+$env:MLEA_DATABASE_URL='postgresql+psycopg://mlea:mlea@localhost:5432/mlea'
+$env:MLEA_TEST_DOCKER='1'
+$env:MLEA_TEST_POSTGRES='1'
+$env:MLEA_TEST_HTTP='1'
+$env:MLEA_TEST_DATABASE_URL='postgresql+psycopg://mlea:mlea@localhost:5432/mlea_test'
+$env:MLEA_TEST_EVIDENCE_DIR='../docs/evidence/milestone2'
+pytest -c pyproject.toml tests ../python-runner/tests ../cpp-runner/tests ../java-runner/tests -q
+```
+
+The suite verifies real authenticated executions, private plot retrieval, CORS,
+concurrent requests/capacity rejection and independent reaper cleanup. It stops
+its own trusted child processes and removes only rows from its unique test
+issuer. No private keys/tokens are written to evidence. Docker control snapshots
+contain selected effective HostConfig fields, image IDs and private user settings;
+they omit environment variables, submitted source and mount source paths except
+the mount metadata being explicitly checked. The API tests and direct provider
+tests must run serially, without unrelated Academy jobs on the same engine.
+
 See [the verification record](verification.md) for the checks actually run in
 this workspace, including skipped live tests. Local Postman artifacts have no
 cloud binding; cloud governance/workspace checks need a real signed-in workspace.
 
 ## Production deployment
+
+The Python runner's trusted image build pins pip 26.3 and enables bounded
+[download resumption](https://pip.pypa.io/en/stable/cli/pip/#cmdoption-resume-retries)
+with a dedicated BuildKit package cache; that cache is not a runtime mount. Java
+image builds retry apt fetches and fail if any package index is unavailable.
+These settings address failures observed during milestone 2; learner execution
+containers retain disabled networking.
 
 Build the API: `docker build -t mlea-api:0.1.0 api`. Run migrations once as a
 release step with `alembic upgrade head`. Run one API worker per replica and the

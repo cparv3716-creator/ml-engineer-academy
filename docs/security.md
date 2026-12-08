@@ -20,7 +20,7 @@ pulls an image for a request. The create options explicitly enforce:
 | Memory | 768 MiB default; swap ceiling equals RAM ceiling |
 | Processes | PID limit 64, init process for child reaping |
 | Root filesystem | read-only |
-| Workspace | 128 MiB tmpfs, nodev/nosuid, private UID and mode 0700 |
+| Workspace | 128 MiB tmpfs, explicit exec, nodev/nosuid, private UID and mode 0700 |
 | Temporary files | 16 MiB tmpfs, noexec/nodev/nosuid |
 | Privilege | all capabilities dropped, no-new-privileges, not privileged |
 | System calls | engine built-in seccomp; optional configured gVisor runtime |
@@ -36,7 +36,9 @@ pulls an image for a request. The create options explicitly enforce:
 | Admission | bounded semaphore, immediate capacity rejection |
 
 Workspace execution is needed for C++ binaries; `/workspace` deliberately cannot
-be `noexec`. Rootfs compiler/interpreter binaries remain executable. Network
+be `noexec`. Milestone 2 live tests found Docker supplies that default unless
+`exec` is explicitly requested; the provider now requests it and tests the actual
+mount flags. `/tmp` remains `noexec`. Rootfs compiler/interpreter binaries remain executable. Network
 disabled prevents package downloads; bundled packages are installed only during
 trusted builds. There is no eval, exec or local subprocess fallback in the API.
 
@@ -67,6 +69,9 @@ The reaper in the API repairs missed cleanup while it runs; deploy the independe
 reaper as a supervised process so jobs are removed during API outages. If both
 are down, the OS limits remain, but an orphan can survive until a reaper returns.
 SDK calls have bounded network timeouts; daemon unavailability may delay cleanup.
+Docker SDK calls can also raise raw Requests transport errors. Milestone 2
+handles those alongside Docker exceptions so a busy/unreachable engine reports
+unavailable, releases admission slots, and does not kill either reaper loop.
 Monitor `sandbox_cleanup_failed`, daemon health and expired container counts.
 
 The semaphore is per process, with no distributed queue, tenant quotas or fleet

@@ -1,4 +1,10 @@
-# API contract (milestone 1)
+# API contract
+
+For the complete frontend endpoint/method matrix, request/response types, auth,
+error handling, CORS and environment setup, see
+[the frontend integration contract](frontend-integration.md). Milestone 2 adds
+explicit OpenAPI success models and browser-readable integration headers without
+changing the route architecture.
 
 The authoritative machine-readable contract is `api/openapi.json`, exported from
 FastAPI. All routes use `/api/v1`. JSON requests forbid unknown fields.

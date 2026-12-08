@@ -20,6 +20,14 @@ from app.schemas.execution import (
     PythonResponse,
 )
 from app.schemas.learning import RESOURCES, DatasetMetadata, ProfileUpdate, patch_schema
+from app.schemas.responses import (
+    ArtifactMetadata,
+    ErrorResponse,
+    HealthResponse,
+    LearningRecordResponse,
+    ProfileResponse,
+    ReadinessResponse,
+)
 from app.services.storage import artifact_view, stage_artifact
 
 router = APIRouter(prefix="/api/v1")
@@ -38,12 +46,17 @@ def me(identity: Auth, db: DB) -> Profile:
 Owner = Annotated[Profile, Depends(me)]
 
 
-@router.get("/health", tags=["health"])
+@router.get("/health", response_model=HealthResponse, tags=["health"])
 def health():
     return {"status": "ok", "version": get_settings().version}
 
 
-@router.get("/health/ready", tags=["health"])
+@router.get(
+    "/health/ready",
+    response_model=ReadinessResponse,
+    tags=["health"],
+    responses={503: {"model": ReadinessResponse}},
+)
 def ready(request: Request, response: Response, db: DB):
     database = False
     try:
@@ -69,7 +82,9 @@ def run_and_store(body: ExecutionRequest, request: Request, owner: Profile, db: 
         for file in result.files:
             staged.append(stage_artifact(db, store, owner.id, "chart", file.filename, file.content))
         db.flush()
-        result.response.artifacts = [artifact_view(artifact) for artifact in staged]
+        result.response.artifacts = [
+            ArtifactMetadata.model_validate(artifact_view(artifact)) for artifact in staged
+        ]
         db.commit()
     except HTTPException as exc:
         db.rollback()
@@ -92,7 +107,11 @@ def run_and_store(body: ExecutionRequest, request: Request, owner: Profile, db: 
     tags=["execution"],
     responses={
         429: {"model": ExecutionResponse, "description": "Capacity reached"},
-        503: {"model": ExecutionResponse, "description": "Execution unavailable"},
+        401: {"model": ErrorResponse, "description": "Bearer authentication required"},
+        503: {
+            "model": ExecutionResponse | ErrorResponse,
+            "description": "Execution, database or identity infrastructure unavailable",
+        },
     },
 )
 def execute(body: ExecutionRequest, request: Request, response: Response, owner: Owner, db: DB):
@@ -120,12 +139,12 @@ def profile_view(profile: Profile):
     return {"id": profile.id, "display_name": profile.display_name, "bio": profile.bio}
 
 
-@router.get("/users/me", tags=["learning"])
+@router.get("/users/me", response_model=ProfileResponse, tags=["learning"])
 def get_profile(owner: Owner):
     return profile_view(owner)
 
 
-@router.patch("/users/me", tags=["learning"])
+@router.patch("/users/me", response_model=ProfileResponse, tags=["learning"])
 def update_profile(body: ProfileUpdate, owner: Owner, db: DB):
     for key, value in body.model_dump(exclude_unset=True).items():
         setattr(owner, key, value)
@@ -150,7 +169,7 @@ def validated(resource: str, data: dict, original: dict | None = None) -> dict:
         raise RequestValidationError(errors) from exc
 
 
-@router.get("/me/{resource}", tags=["learning"])
+@router.get("/me/{resource}", response_model=list[LearningRecordResponse], tags=["learning"])
 def list_records(resource: Resource, owner: Owner, db: DB, offset: Offset = 0, limit: Limit = 50):
     records = db.scalars(
         select(LearningRecord)
@@ -178,7 +197,7 @@ def create_record(resource: Resource, body: dict, owner: Owner, db: DB):
     return record_view(record)
 
 
-@router.get("/me/{resource}/{record_id}", tags=["learning"])
+@router.get("/me/{resource}/{record_id}", response_model=LearningRecordResponse, tags=["learning"])
 def get_record(resource: Resource, record_id: str, owner: Owner, db: DB):
     return record_view(owned_record(db, owner.id, resource, record_id))
 
@@ -214,6 +233,7 @@ def register_learning_writes(resource, schema):
         create,
         methods=["POST"],
         status_code=201,
+        response_model=LearningRecordResponse,
         name=f"create_{resource}",
         tags=["learning"],
     )
@@ -221,6 +241,7 @@ def register_learning_writes(resource, schema):
         f"/me/{resource}/{{record_id}}",
         patch,
         methods=["PATCH"],
+        response_model=LearningRecordResponse,
         name=f"update_{resource}",
         tags=["learning"],
     )
@@ -239,7 +260,20 @@ def owned_artifact(db: Session, owner: str, artifact_id: str) -> Artifact:
     return artifact
 
 
-@router.post("/artifacts", status_code=201, tags=["artifacts"])
+@router.post(
+    "/artifacts",
+    status_code=201,
+    response_model=ArtifactMetadata,
+    tags=["artifacts"],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            },
+        }
+    },
+)
 async def upload_artifact(request: Request, kind: Kind, filename: str, owner: Owner, db: DB):
     # Middleware already caps the full body including chunked requests.
     content = await request.body()
@@ -261,7 +295,7 @@ def persist_upload(db, store, owner_id, kind, filename, content):
     return artifact_view(artifact)
 
 
-@router.get("/artifacts", tags=["artifacts"])
+@router.get("/artifacts", response_model=list[ArtifactMetadata], tags=["artifacts"])
 def list_artifacts(owner: Owner, db: DB, offset: Offset = 0, limit: Limit = 50):
     records = db.scalars(
         select(Artifact)
@@ -273,12 +307,24 @@ def list_artifacts(owner: Owner, db: DB, offset: Offset = 0, limit: Limit = 50):
     return [artifact_view(artifact) for artifact in records]
 
 
-@router.get("/artifacts/{artifact_id}", tags=["artifacts"])
+@router.get("/artifacts/{artifact_id}", response_model=ArtifactMetadata, tags=["artifacts"])
 def get_artifact(artifact_id: str, owner: Owner, db: DB):
     return artifact_view(owned_artifact(db, owner.id, artifact_id))
 
 
-@router.get("/artifacts/{artifact_id}/content", tags=["artifacts"])
+@router.get(
+    "/artifacts/{artifact_id}/content",
+    response_class=Response,
+    tags=["artifacts"],
+    responses={
+        200: {
+            "description": "Private attachment; media type comes from metadata",
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            },
+        }
+    },
+)
 def download_artifact(artifact_id: str, request: Request, owner: Owner, db: DB):
     artifact = owned_artifact(db, owner.id, artifact_id)
     try:
@@ -306,7 +352,7 @@ def delete_artifact(artifact_id: str, request: Request, owner: Owner, db: DB):
     request.app.state.storage.delete(key)
 
 
-@router.put("/artifacts/{artifact_id}/dataset", tags=["artifacts"])
+@router.put("/artifacts/{artifact_id}/dataset", response_model=ArtifactMetadata, tags=["artifacts"])
 def set_dataset(artifact_id: str, body: DatasetMetadata, owner: Owner, db: DB):
     artifact = owned_artifact(db, owner.id, artifact_id)
     if artifact.kind != "dataset":

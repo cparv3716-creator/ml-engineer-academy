@@ -269,3 +269,26 @@ def test_learning_openapi_exposes_typed_bodies(client):
     assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith(
         "/Progress"
     )
+
+
+def test_frontend_response_contracts_and_upload_schema(client):
+    contract = client.get("/openapi.json").json()
+    for path, methods in contract["paths"].items():
+        for method, operation in methods.items():
+            if method == "delete" or path.endswith("/content"):
+                continue
+            status = "201" if method == "post" and not path.startswith("/api/v1/code/") else "200"
+            schema = operation["responses"][status]["content"]["application/json"]["schema"]
+            assert schema, f"Missing response schema: {method} {path}"
+    upload = contract["paths"]["/api/v1/artifacts"]["post"]["requestBody"]
+    assert upload["content"]["application/octet-stream"]["schema"]["format"] == "binary"
+
+
+def test_browser_can_read_integration_headers(client):
+    response = client.get("/api/v1/health", headers={"Origin": "http://localhost:3000"})
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+    exposed = {
+        header.strip().lower()
+        for header in response.headers["access-control-expose-headers"].split(",")
+    }
+    assert {"x-request-id", "retry-after", "content-disposition"} <= exposed

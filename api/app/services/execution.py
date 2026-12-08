@@ -10,8 +10,9 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import docker
-from docker.errors import DockerException
+from docker.errors import DockerException, NotFound
 from docker.types import LogConfig, Ulimit
+from requests.exceptions import RequestException
 
 from app.config import Settings
 from app.schemas.execution import ExecutionRequest, ExecutionResponse
@@ -58,6 +59,13 @@ class DockerProvider:
         return docker.from_env(timeout=3)
 
     @staticmethod
+    def _close(client):
+        try:
+            client.close()
+        except (DockerException, RequestException):
+            logger.warning("sandbox_client_close_failed")
+
+    @staticmethod
     def _check_host(client):
         info = client.info()
         if info.get("OSType") != "linux":
@@ -75,26 +83,32 @@ class DockerProvider:
             for image in self.images.values():
                 client.images.get(image)
             return True
-        except DockerException:
+        except (DockerException, RequestException):
             return False
         finally:
             if client is not None:
-                client.close()
+                self._close(client)
 
     def reap(self):
         """Recover abandoned containers following worker crashes, across restarts."""
         client = None
         try:
             client = self.client_factory()
-            for container in client.containers.list(all=True, filters={"label": f"{LABEL}=v1"}):
-                expires = float(container.labels.get(f"{LABEL}.expires", "inf"))
-                if expires < time.time():
-                    container.remove(force=True)
-        except (DockerException, ValueError):
+            for container in client.containers.list(
+                all=True, filters={"label": f"{LABEL}=v1"}, ignore_removed=True
+            ):
+                try:
+                    expires = float(container.labels.get(f"{LABEL}.expires", "inf"))
+                    if expires < time.time():
+                        container.remove(force=True)
+                except NotFound:
+                    # The request cleanup or another supervised reaper won the race.
+                    continue
+        except (DockerException, RequestException, ValueError):
             logger.warning("sandbox_reaper_unavailable")
         finally:
             if client is not None:
-                client.close()
+                self._close(client)
 
     def options(self, request: ExecutionRequest) -> dict:
         payload = request.model_dump() | {"output_bytes": self.settings.output_bytes}
@@ -113,7 +127,7 @@ class DockerProvider:
             "read_only": True,
             "tmpfs": {
                 "/workspace": (
-                    f"rw,nosuid,nodev,size={self.settings.workspace_mb}m,"
+                    f"rw,exec,nosuid,nodev,size={self.settings.workspace_mb}m,"
                     "uid=10001,gid=10001,mode=0700"
                 ),
                 "/tmp": "rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
@@ -193,7 +207,7 @@ class DockerProvider:
                     )
                 raw.extend(chunk)
             return self._decode(bytes(raw), request)
-        except DockerException:
+        except (DockerException, RequestException):
             logger.warning("execution_infrastructure_unavailable")
             return RunResult(
                 ExecutionResponse(
@@ -205,10 +219,10 @@ class DockerProvider:
             if container is not None:
                 try:
                     container.remove(force=True)
-                except DockerException:
+                except (DockerException, RequestException):
                     logger.error("sandbox_cleanup_failed", extra={"container_id": container.id})
             if client is not None:
-                client.close()
+                self._close(client)
             self.slots.release()
 
     def _decode(self, raw: bytes, request: ExecutionRequest) -> RunResult:

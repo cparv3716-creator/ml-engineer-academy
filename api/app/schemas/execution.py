@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.responses import ArtifactMetadata
+
 Language = Literal["python", "cpp", "java"]
 Status = Literal["completed", "timeout", "rejected", "unavailable", "error"]
 
@@ -33,4 +35,4 @@ class PythonResponse(BaseModel):
 
 class ExecutionResponse(PythonResponse):
     status: Status
-    artifacts: list[dict] = Field(default_factory=list)
+    artifacts: list[ArtifactMetadata] = Field(default_factory=list)

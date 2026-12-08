@@ -18,7 +18,6 @@ from pathlib import Path
 
 WORKSPACE = Path("/workspace")
 PYTHON_BOOTSTRAP = """
-import atexit
 import runpy
 import sys
 
@@ -28,8 +27,11 @@ def charts():
         for index, number in enumerate(plt.get_fignums()[:4]):
             plt.figure(number).savefig("/workspace/chart-%s.png" % index)
 
-atexit.register(charts)
-runpy.run_path("/workspace/main.py", run_name="__main__")
+try:
+    runpy.run_path("/workspace/main.py", run_name="__main__")
+finally:
+    # Matplotlib registers an atexit handler that closes figures. Capture first.
+    charts()
 """
 
 

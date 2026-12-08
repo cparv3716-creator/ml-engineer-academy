@@ -5,7 +5,8 @@ import pytest
 from app.config import Settings
 from app.schemas.execution import ExecutionRequest
 from app.services.execution import LABEL, DockerProvider
-from docker.errors import DockerException
+from docker.errors import DockerException, NotFound
+from requests.exceptions import ConnectionError, ReadTimeout
 
 
 @pytest.fixture
@@ -55,7 +56,7 @@ def test_actual_isolation_configuration(docker_pair):
     assert options["nano_cpus"] == 1_000_000_000
     assert options["mem_limit"] == options["memswap_limit"] == "768m"
     assert options["pids_limit"] == 64
-    assert options["tmpfs"]["/workspace"].startswith("rw,nosuid,nodev,size=128m")
+    assert options["tmpfs"]["/workspace"].startswith("rw,exec,nosuid,nodev,size=128m")
     assert "noexec" in options["tmpfs"]["/tmp"]
     assert "volumes" not in options and "mounts" not in options
     assert "pid_mode" not in options and "ipc_mode" not in options
@@ -174,4 +175,52 @@ def test_reaper_scoped_and_expiry_checked(docker_pair):
     DockerProvider(Settings(_env_file=None), lambda: client).reap()
     expired.remove.assert_called_once_with(force=True)
     active.remove.assert_not_called()
-    client.containers.list.assert_called_once_with(all=True, filters={"label": f"{LABEL}=v1"})
+    client.containers.list.assert_called_once_with(
+        all=True, filters={"label": f"{LABEL}=v1"}, ignore_removed=True
+    )
+
+
+@pytest.mark.parametrize("error_type", [ReadTimeout, ConnectionError])
+def test_transport_errors_fail_closed_and_release_capacity(docker_pair, error_type):
+    client, container = docker_pair
+    container.reload.side_effect = error_type("engine overloaded")
+    provider = DockerProvider(Settings(_env_file=None, concurrency=1), lambda: client)
+    assert provider.run(request()).response.status == "unavailable"
+    container.remove.assert_called_once_with(force=True)
+    assert provider.slots.acquire(blocking=False)
+
+
+def test_reaper_survives_transport_timeout_and_recovers(docker_pair):
+    client, _ = docker_pair
+    provider = DockerProvider(Settings(_env_file=None), lambda: client)
+    client.containers.list.side_effect = ReadTimeout("engine overloaded")
+    provider.reap()  # Must not terminate the independent process or lifespan worker.
+    client.containers.list.side_effect = None
+    client.containers.list.return_value = []
+    provider.reap()
+    assert client.containers.list.call_count == 2
+
+
+def test_readiness_transport_timeout_is_unavailable(docker_pair):
+    client, _ = docker_pair
+    client.info.side_effect = ReadTimeout("engine overloaded")
+    assert not DockerProvider(Settings(_env_file=None), lambda: client).ready()
+
+
+def test_transport_failure_during_cleanup_does_not_leak_slot(docker_pair):
+    client, container = docker_pair
+    container.remove.side_effect = ReadTimeout("engine overloaded")
+    client.close.side_effect = ConnectionError("close failed")
+    provider = DockerProvider(Settings(_env_file=None, concurrency=1), lambda: client)
+    assert provider.run(request()).response.status == "completed"
+    assert provider.slots.acquire(blocking=False)
+
+
+def test_reaper_continues_when_another_worker_removed_a_container(docker_pair):
+    client, _ = docker_pair
+    removed, expired = Mock(), Mock()
+    removed.labels = expired.labels = {f"{LABEL}.expires": "0"}
+    removed.remove.side_effect = NotFound("removed by request cleanup")
+    client.containers.list.return_value = [removed, expired]
+    DockerProvider(Settings(_env_file=None), lambda: client).reap()
+    expired.remove.assert_called_once_with(force=True)

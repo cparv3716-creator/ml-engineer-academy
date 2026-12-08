@@ -1,3 +1,4 @@
+import { canonicalLessonId, legacyLessonIds } from "./curriculum";
 export interface Progress {
   version: 1;
   completed: string[];
@@ -73,9 +74,24 @@ export function parseProgress(raw: string | null): Progress {
   return p;
 }
 export const localProgressStorage: ProgressStorage = {
-  load: () => parseProgress(localStorage.getItem("mlea.progress.v1")),
+  load: () =>
+    reconcileCurriculumProgress(
+      parseProgress(localStorage.getItem("mlea.progress.v1")),
+    ),
   save: (p) => localStorage.setItem("mlea.progress.v1", JSON.stringify(p)),
 };
+export function reconcileCurriculumProgress(progress: Progress): Progress {
+  const p = structuredClone(progress);
+  p.completed = [...new Set(p.completed.map(canonicalLessonId))];
+  p.bookmarks = [...new Set(p.bookmarks.map(canonicalLessonId))];
+  for (const [oldId, newId] of Object.entries(legacyLessonIds)) {
+    if (Object.hasOwn(p.notes, oldId) && !Object.hasOwn(p.notes, newId))
+      p.notes[newId] = p.notes[oldId];
+    if (Object.hasOwn(p.revision, oldId) && !Object.hasOwn(p.revision, newId))
+      p.revision[newId] = p.revision[oldId];
+  }
+  return p;
+}
 export function localDate(d = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }

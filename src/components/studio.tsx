@@ -24,6 +24,8 @@ import {
   type ExecutionResult,
 } from "@/lib/execution";
 import { useProgress } from "./providers";
+import { useExecutionAccessToken } from "./execution-auth";
+import { ExecutionApiError, executionStatus } from "@/lib/execution-api";
 import { PageHeading } from "./dashboard";
 import { Button } from "./ui/button";
 loader.config({ paths: { vs: "/monaco/vs" } });
@@ -43,8 +45,7 @@ export function Output({ result }: { result: ExecutionResult | null }) {
       ) : (
         <>
           <pre style={{ whiteSpace: "pre-wrap", margin: 0 }}>
-            {result.stdout ||
-              (!result.stderr ? "Program completed without output." : "")}
+            {result.stdout || (!result.stderr ? "No standard output." : "")}
           </pre>
           {result.stderr && (
             <pre
@@ -53,6 +54,34 @@ export function Output({ result }: { result: ExecutionResult | null }) {
             >
               {result.stderr}
             </pre>
+          )}
+          {result.httpStatus !== undefined && (
+            <p role="status" style={{ fontSize: 11, marginBottom: 15 }}>
+              {executionStatus(result)} / HTTP {result.httpStatus} / Exit code{" "}
+              {result.exit_code === null ? "unavailable" : result.exit_code}
+              {result.retryAfter !== undefined
+                ? " / Retry after " +
+                  result.retryAfter +
+                  " seconds (no automatic retry)"
+                : ""}
+              {result.requestId ? " / Request " + result.requestId : ""}
+            </p>
+          )}
+          {!!result.remoteArtifacts?.length && (
+            <div>
+              <strong>Private artifacts</strong>
+              <ul>
+                {result.remoteArtifacts.map((a) => (
+                  <li key={a.id}>
+                    {a.filename} / {a.media_type} / {a.size_bytes} bytes
+                  </li>
+                ))}
+              </ul>
+              <p className="muted">
+                Artifact downloads require an authenticated content request.
+                These are metadata, not public URLs.
+              </p>
+            </div>
           )}
           {result.artifacts
             .filter((a) => a.type === "table")
@@ -143,6 +172,13 @@ export function Studio({
     abort = useRef<AbortController | null>(null),
     edit = useRef<editor.IStandaloneCodeEditor | null>(null);
   const { theme, ready } = useProgress();
+  const getAccessToken = useExecutionAccessToken();
+  const [pythonMode, setPythonMode] = useState<"browser" | "server">("browser");
+  const [deadline, setDeadline] = useState(10);
+  const isRemote =
+    language === "cpp" ||
+    language === "java" ||
+    (language === "python" && pythonMode === "server");
   const runningRef = useRef(false);
   const runRef = useRef<() => void>(() => {});
   useEffect(
@@ -162,7 +198,7 @@ export function Studio({
     abort.current = new AbortController();
     try {
       let r: ExecutionResult;
-      if (language === "python")
+      if (language === "python" && pythonMode === "browser")
         r = await python.current.run(codes.python, stdin, setStatus);
       else if (language === "sql") {
         setStatus("Starting DuckDB…");
@@ -175,20 +211,51 @@ export function Studio({
           codes[language],
           stdin,
           abort.current.signal,
+          getAccessToken,
+          deadline,
         );
       setResult(r);
-      setStatus(r.status === "completed" ? "Completed" : "Failed");
+      setStatus(executionStatus(r));
     } catch (e) {
       setResult({
-        status: "failed",
+        status:
+          e instanceof ExecutionApiError
+            ? e.kind === "timeout"
+              ? "timeout"
+              : e.kind === "unavailable"
+                ? "unavailable"
+                : e.kind === "capacity"
+                  ? "rejected"
+                  : "failed"
+            : "failed",
         stdout: "",
         stderr:
           e instanceof Error ? e.message : "Execution provider unavailable.",
-        exit_code: 1,
+        exit_code: isRemote ? null : 1,
         execution_time_ms: 0,
         artifacts: [],
+        ...(e instanceof ExecutionApiError
+          ? {
+              httpStatus: e.httpStatus,
+              requestId: e.requestId,
+              retryAfter: e.retryAfter,
+            }
+          : {}),
       });
-      setStatus("Failed");
+      setStatus(
+        e instanceof ExecutionApiError
+          ? {
+              authentication: "Sign-in required",
+              timeout: "Timed out",
+              cancelled: "Request stopped",
+              capacity: "Rejected",
+              unavailable: "Service unavailable",
+              validation: "Invalid request",
+              transport: "Connection failed",
+              protocol: "Invalid response",
+            }[e.kind]
+          : "Failed",
+      );
     } finally {
       runningRef.current = false;
       setRunning(false);
@@ -260,6 +327,37 @@ export function Studio({
           ))}
         </div>
         <div className="tool-bar">
+          {language === "python" && (
+            <select
+              aria-label="Python execution provider"
+              value={pythonMode}
+              disabled={running || !ready}
+              onChange={(e) => {
+                setPythonMode(e.target.value as "browser" | "server");
+                setResult(null);
+                setStatus("Ready");
+              }}
+            >
+              <option value="browser">Browser / Pyodide</option>
+              <option value="server">Server / Bearer authentication</option>
+            </select>
+          )}
+          {isRemote && (
+            <label style={{ fontSize: 11 }}>
+              Deadline{" "}
+              <input
+                aria-label="Server execution deadline"
+                type="number"
+                min={1}
+                max={30}
+                value={deadline}
+                disabled={running}
+                onChange={(e) => setDeadline(Number(e.target.value))}
+                style={{ width: 65 }}
+              />{" "}
+              s
+            </label>
+          )}
           <Button onClick={run} disabled={running}>
             <Play size={13} />
             {running ? "Running…" : "Run code"}
@@ -268,7 +366,8 @@ export function Studio({
             variant="outline"
             disabled={!running || language === "sql"}
             onClick={() => {
-              python.current.stop();
+              if (language === "python" && pythonMode === "browser")
+                python.current.stop();
               abort.current?.abort();
             }}
           >
@@ -405,12 +504,12 @@ export function Studio({
         <div className="studio-status">
           <span>
             ●{" "}
-            {language === "python"
+            {language === "python" && !isRemote
               ? "Pyodide · Web Worker"
               : language === "sql"
                 ? "DuckDB · WebAssembly"
-                : language === "cpp" || language === "java"
-                  ? "Remote execution API"
+                : isRemote
+                  ? "Authenticated execution API"
                   : "Isolated script worker"}
           </span>
           <span>
@@ -421,12 +520,12 @@ export function Studio({
           <span>Ctrl / ⌘ + Enter to run</span>
         </div>
         <div className="studio-note">
-          {language === "python"
-            ? "Python packages load on demand from a public CDN. First run may take a minute. Stop clears runtime variables. 120 second runtime limit."
-            : language === "sql"
-              ? "SQL executes locally in DuckDB. Tables persist until you leave this page. Stop is unavailable during SQL execution."
-              : language === "cpp" || language === "java"
-                ? "Requires the backend execution service. Programs are never executed by this Next.js server."
+          {isRemote
+            ? "Server execution requires an RS256 Bearer session from your identity provider. HTTP requests allow up to 65 seconds. Stop cancels this request, not the server job. No tokens are stored by this frontend."
+            : language === "python"
+              ? "Python packages load on demand from a public CDN. First run may take a minute. Stop clears runtime variables. 120 second runtime limit."
+              : language === "sql"
+                ? "SQL executes locally in DuckDB. Tables persist until you leave this page. Stop is unavailable during SQL execution."
                 : "Scripts run in a disposable worker without access to the page or local storage. Avoid running code you do not trust; network requests are still possible."}
         </div>
       </section>

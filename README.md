@@ -1,6 +1,6 @@
 # ML Engineer Academy
 
-A responsive Next.js learning workspace for understanding machine learning through lessons, code and experiments. The app is created directly in this frontend workspace and is ready to move to `apps/web` when the monorepo is assembled.
+A responsive Next.js learning workspace for understanding machine learning through lessons, code and experiments. The Next.js app currently runs at the unified repository root, alongside the backend and curriculum.
 
 ## Run locally
 
@@ -29,8 +29,8 @@ npm start
 - Light/dark design system, responsive navigation, keyboard search, error/loading/empty states and skip navigation.
 - Landing page and dashboard with actual local lesson completion, minutes, daily goal, rolling weekly activity, streak, recommendations and revision entry points.
 - Complete track catalog/roadmap covering Python, libraries, math, data science, ML, deep learning, NLP, GenAI, vision, time series, recommendations, MLOps, deployment and system design. Unpublished tracks clearly say so.
-- Validated curriculum manifest adapter and three labelled sample lessons. Shared rendering supports the 21 requested lesson sections, KaTeX equations, syntax-highlighted code/copy, GFM tables and Markdown images/links.
-- Monaco Coding Studio with Python, SQL, JavaScript, TypeScript, C++ and Java; samples, STDIN, output/errors, timing, reset, copy, supported formatting, fullscreen and Ctrl/Cmd+Enter. Browser Python uses Pyodide, SQL uses DuckDB-WASM, and scripts use disposable workers. C++/Java use the real remote adapter.
+- Validated real curriculum: 18 tracks, 54 modules, 285 lesson entries (24 published, 261 planned). Published MDX resolves server-side by lesson ID with an explicit component allowlist, KaTeX, highlighted code/copy, tables and media. Planned lessons return 404.
+- Monaco Coding Studio with Python, SQL, JavaScript, TypeScript, C++ and Java; samples, STDIN, output/errors, timing, reset, copy, supported formatting, fullscreen and Ctrl/Cmd+Enter. Browser Python uses Pyodide, SQL uses DuckDB-WASM, and scripts use disposable workers. Python also offers server execution; C++/Java use the authenticated remote adapter. An identity-provider token callback is required.
 - Notebook code/Markdown cells, individual/sequential execution, shared variables, plot output, reordering/deletion, explicit local save and `.py` / `.ipynb` export.
 - CSV explorer: 5 MB / 50,000 row limits, preview, type inference, missing/duplicate counts, summaries, sorting, filtering, deduplication, missing-row removal, cleaned CSV export, histograms, box/scatter plots and correlation heatmap.
 - Twenty-three calculated visualization experiments covering the requested topics. Simplified conceptual experiments are explicitly described, with reproducible datasets and parameter explanations.
@@ -42,15 +42,16 @@ npm start
 - [Architecture](docs/frontend/ARCHITECTURE.md)
 - [Components](docs/frontend/COMPONENTS.md)
 - [Backend, curriculum and persistence integration](docs/frontend/INTEGRATION.md)
-- [Validation report](docs/frontend/VALIDATION.md)
+- [Integration status and current verification](docs/frontend/INTEGRATION_STATUS.md)
+- [Historical MVP validation report](docs/frontend/VALIDATION.md)
 
 The generic remote execution endpoint follows the latest role request: `POST /api/v1/code/run`. The earlier Python-only endpoint in `AGENTS.md` is not substituted. No backend or curriculum-owned files are modified. No API keys are required or included.
 
 ## Current limitations
 
-- This is a functional frontend MVP, not the full authored academy. Only three sample lessons and sample assessments/reference entries are included. Other tracks await the curriculum team.
-- No authentication, cloud sync, grading service, real AI integration or production C++/Java execution provider is included. Missing services show errors; there are no fabricated responses.
-- Lesson rendering supports the Markdown subset of MDX; arbitrary JSX and a trusted MDX component registry remain curriculum integration work. Reusable image, flow diagram and allowlisted video blocks are implemented separately.
+- This is a functional frontend MVP, not the full authored academy. The curriculum supplies 24 published lessons; 261 planned lessons have metadata only. Assessments/reference entries remain labelled samples.
+- No identity-provider login/refresh UI, cloud sync, grading service or AI integration is included. The RS256 execution token interface must be connected to a real identity provider; missing authentication blocks server submissions. Live authenticated execution remains unverified.
+- Lesson MDX is parsed as data, never evaluated. Only literal MiniRegression and LessonMediaBlock blocks are approved; imports, exports, executable expressions and arbitrary HTML are rejected. Authenticated remote artifact downloads remain a future integration; metadata is displayed.
 - Python/SQL runtime downloads require CDN access on first use. Monaco assets are prepared locally by npm postinstall. Browser-compatible NumPy/Pandas/Matplotlib/SciPy/scikit-learn depend on Pyodide's available builds, not arbitrary pip package compatibility.
 - Browser workers are not hardened security sandboxes. Use trusted code. A public multi-user release requires deployment isolation, authentication, quotas and network restrictions.
 - SQL cannot currently be interrupted from the UI. Large queries can exhaust browser resources. Dataset parsing/statistics run on the main thread within explicit size limits.

@@ -1,12 +1,20 @@
+import type { PrivateArtifact } from "./execution-api";
+import { createExecutionClient } from "./execution-api";
+import type { AccessTokenProvider } from "./execution-auth";
 export type Language =
   "python" | "sql" | "javascript" | "typescript" | "cpp" | "java";
 export interface ExecutionResult {
-  status: "completed" | "failed";
+  status:
+    "completed" | "failed" | "timeout" | "rejected" | "unavailable" | "error";
   stdout: string;
   stderr: string;
-  exit_code: number;
+  exit_code: number | null;
   execution_time_ms: number;
   artifacts: { type: string; data: string }[];
+  remoteArtifacts?: PrivateArtifact[];
+  httpStatus?: number;
+  retryAfter?: number;
+  requestId?: string;
 }
 export const samples: Record<Language, string[]> = {
   python: [
@@ -90,33 +98,20 @@ export class PythonRunner {
   }
 }
 export async function remoteRun(
-  language: Language,
+  language: "python" | "cpp" | "java",
   code: string,
   stdin: string,
   signal: AbortSignal,
+  getAccessToken?: AccessTokenProvider,
+  timeoutSeconds = 10,
 ): Promise<ExecutionResult> {
-  const endpoint = process.env.NEXT_PUBLIC_EXECUTION_API_URL || "";
-  const res = await fetch(`${endpoint}/api/v1/code/run`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ language, code, stdin, timeout_seconds: 10 }),
+  return createExecutionClient({ getAccessToken })(
+    language,
+    code,
+    stdin,
     signal,
-  });
-  if (!res.ok)
-    throw new Error(
-      `Execution service unavailable (HTTP ${res.status}). Configure NEXT_PUBLIC_EXECUTION_API_URL and enable CORS on the execution service.`,
-    );
-  const result = await res.json();
-  if (
-    !["completed", "failed"].includes(result.status) ||
-    typeof result.stdout !== "string" ||
-    typeof result.stderr !== "string" ||
-    !Number.isFinite(result.execution_time_ms) ||
-    !Number.isFinite(result.exit_code) ||
-    !Array.isArray(result.artifacts)
-  )
-    throw new Error("Execution provider returned an invalid response.");
-  return result;
+    timeoutSeconds,
+  );
 }
 export async function runScript(
   code: string,

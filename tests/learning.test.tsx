@@ -27,7 +27,20 @@ describe("learning workflows", () => {
   it("persists lesson notes, bookmark and completion", async () => {
     render(
       <Providers>
-        <Lesson lesson={lessons[0]} />
+        <Lesson
+          lesson={lessons[0]}
+          content={{
+            title: lessons[0].title,
+            sections: ["Introduction"],
+            blocks: [
+              {
+                type: "markdown",
+                source:
+                  "## Introduction\nActual authored content is supplied by the server resolver.",
+              },
+            ],
+          }}
+        />
       </Providers>,
     );
     await screen.findByRole("button", { name: "Mark as complete" });

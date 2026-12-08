@@ -2,10 +2,8 @@
 import Image from "next/image";
 import { useState } from "react";
 import { mse } from "@/lib/labs";
-export type LessonMedia =
-  | { type: "image"; src: string; alt: string; caption?: string }
-  | { type: "video"; src: string; title: string }
-  | { type: "diagram"; title: string; steps: string[] };
+import type { LessonMedia } from "@/lib/lesson-content";
+export type { LessonMedia } from "@/lib/lesson-content";
 export function LessonMediaBlock({ media }: { media: LessonMedia }) {
   if (media.type === "video") {
     let allowed = false;

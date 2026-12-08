@@ -24,7 +24,5 @@ test("remote languages show provider errors instead of invented output", async (
   await openPage(page, "/studio");
   await page.getByRole("tab", { name: "C++", exact: true }).click();
   await page.getByRole("button", { name: "Run code", exact: true }).click();
-  await expect(page.getByRole("log")).toContainText(
-    "Execution service unavailable",
-  );
+  await expect(page.getByRole("log")).toContainText("Authentication required");
 });

@@ -19,7 +19,12 @@ import { useProgress } from "./providers";
 import { PageHeading } from "./dashboard";
 import { Button } from "./ui/button";
 import { lessons } from "@/lib/curriculum";
-import { localDate, streak, parseProgress } from "@/lib/progress";
+import {
+  localDate,
+  streak,
+  parseProgress,
+  reconcileCurriculumProgress,
+} from "@/lib/progress";
 import { download } from "@/lib/utils";
 import { askTutor } from "@/lib/tutor";
 const projects = [
@@ -227,7 +232,9 @@ export function ProgressPage() {
               if (!file) return;
               try {
                 if (file.size > 5 * 1024 * 1024) throw new Error();
-                const restored = parseProgress(await file.text());
+                const restored = reconcileCurriculumProgress(
+                  parseProgress(await file.text()),
+                );
                 update(() => restored);
                 setMessage("Backup restored on this device.");
               } catch {
@@ -499,7 +506,7 @@ export function Knowledge({ interview = false }: { interview?: boolean }) {
             <Link
               href={
                 title.toLowerCase().includes("regression")
-                  ? "/lessons/linear-regression"
+                  ? "/lessons/supervised-simple-linear-regression"
                   : "/visualizations"
               }
               className="text-link"

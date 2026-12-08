@@ -1,13 +1,13 @@
 # Frontend architecture
 
-This repository is the frontend working copy. Per the delivery instruction, the Next.js app is rooted here; it can later be moved intact to `apps/web/`. No backend or curriculum-owned files are modified.
+The unified repository currently hosts the Next.js app at its root beside backend and curriculum projects. This integration changes frontend files only; a workspace-layout migration remains coordinator-owned.
 
 ## Boundaries
 
 - `src/app`: App Router layouts, route resolution, loading, error and not-found pages. Dynamic route params use the asynchronous Next.js API.
 - `src/components/ui`: shadcn-style owned primitives using Radix Slot, CVA and Tailwind merge. `components.json` supports later shadcn additions.
 - `src/components`: product experiences. Shell owns navigation/search; feature components consume typed adapters.
-- `src/lib/curriculum.ts`: versioned manifest validation, catalog and three explicitly labelled sample lessons. It does not claim the full curriculum is available.
+- `src/lib/curriculum.ts`: versioned validation of the actual curriculum manifest, complete track/module catalog and published-only lesson index. Planned metadata never becomes lesson content.
 - `src/lib/progress.ts`: storage interface, versioned local records, calendar-date streak calculation and backup validation.
 - `src/lib/execution.ts`: independent Python, SQL, script and remote execution providers.
 - `public/workers/python.js`: dedicated Pyodide runtime, lazy packages, STDIN, captured output and plot artifacts.
@@ -27,7 +27,7 @@ SQL uses DuckDB-WASM 1.32.0's selected compatible bundle in a worker. Connection
 
 JavaScript and transpiled TypeScript run in disposable data-URL workers with no DOM or localStorage. A 10-second timer and Stop terminate them. This is not a hardened untrusted-code sandbox; networking remains possible. TypeScript transpilation checks syntax, not full semantic types. STDIN is for Python and remote languages.
 
-C++ and Java call the external execution API. This Next.js application exposes no code-execution server endpoint. The remote backend must isolate untrusted programs in ephemeral containers. Cancellation aborts the browser request; backend termination remains the service's responsibility.
+Python (optional server provider), C++ and Java call the external execution API through `execution-api.ts`. `ExecutionAuthProvider` supplies a short-lived identity-provider access-token callback; without one no server job is submitted. The frontend neither issues JWTs nor stores them. This Next.js application exposes no code-execution server endpoint. The remote backend must isolate untrusted programs in ephemeral containers. Cancellation aborts the browser request; backend termination remains the service's responsibility.
 
 Python and DuckDB runtime files currently use public CDNs. Internet/CDN availability is required on first use. Monaco is served locally from assets copied during npm postinstall. Self-host these assets and define CSP, network restrictions and deployment isolation before supporting arbitrary public code submissions.
 
@@ -39,8 +39,8 @@ CSV only, 5 MB and 50,000 rows. Parsing and statistics run on the main thread; t
 
 CSS variables define light/dark surfaces, contrast and state colors. Responsive navigation uses a mobile overlay; dialogs trap focus and restore it. Skip navigation, labelled inputs, live execution feedback, keyboard search and reduced motion are included. Plotly charts have text descriptions and computed metric summaries. A comprehensive screen reader audit and chart data-table alternatives remain release requirements.
 
-Lessons currently use a safe Markdown/KaTeX renderer, supporting the Markdown subset of MDX: headings, math, syntax-highlighted fenced code, images, links and GFM tables. Raw HTML and arbitrary JSX are not executed. The separate lesson block renderer supports images, flow diagrams and allowlisted YouTube/Vimeo iframes. Compile trusted MDX server-side with an allowlisted component registry when curriculum files arrive; do not compile user-supplied MDX.
+`lesson-content.server.ts` resolves published IDs from the validated manifest under a fixed curriculum root, checks real paths and a 1 MiB file limit, and validates frontmatter. Unified parses MDX into data without compilation or evaluation. Imports, exports, expressions, raw HTML, unsafe URLs and unapproved code fences are rejected. Only standalone literal `MiniRegression` and `LessonMediaBlock` components are mapped to typed blocks. Markdown/KaTeX renders the remaining content safely. Keep the curriculum directory available at build and runtime.
 
 ## Performance
 
-Monaco, Plotly, DuckDB and TypeScript load on demand. No runtime binaries are server-rendered. Route content is statically generated where possible. The fixture is intentionally small. Measure bundle sizes and lab memory on target mobile devices before a large curriculum rollout. Tests cover pure boundaries, learning components and browser workflows; they are not load/security certification.
+Monaco, Plotly, DuckDB and TypeScript load on demand. No runtime binaries are server-rendered. Route content is statically generated where possible. The current delivery includes 24 authored lesson files and the full roadmap metadata. Measure bundle sizes and lab memory on target mobile devices before a large curriculum rollout. Tests cover pure boundaries, learning components and browser workflows; they are not load/security certification.

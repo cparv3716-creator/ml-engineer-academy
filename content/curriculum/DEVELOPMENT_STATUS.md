@@ -1,0 +1,41 @@
+# Curriculum development status
+
+Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Branch: `codex/curriculum`.
+
+## Current snapshot
+
+- Completed: master taxonomy, schema, prerequisite DAG, 18-week roadmap; 24 fully authored lessons including the first 15 Python lessons; 70 exercises, 40 quiz questions, five published assessment packs and six runnable projects.
+- Current development: this milestone's authoring and validation work is complete; the next authoring increment is pending, not claimed as delivered.
+- Pending: 261 planned lessons, 21 project implementations, later weekly assessments, full mock interviews and broader CampusX mapping. Four video titles are verified; original playlist membership is unknown.
+- Known bugs: no unresolved failures in the declared final checks. Slow scientific-library startup is mitigated by one reusable worker, one BLAS thread and configurable bounded response time. The checker is not a sandbox.
+- Final tests: 32 tests passed without warnings; all 45 lesson code blocks passed; all 24 authored MDX lessons compiled with strict KaTeX and static-content checks. Validation evidence is in `docs/curriculum/VALIDATION.md`.
+- Integration requirements and coordinator decisions: see `docs/curriculum/CONTENT_CONTRACT.md`. Consumers must respect readiness and implement their own renderer/accessibility checks. No application integration, root configuration change, merge or push is included.
+
+## Milestone 1 — catalog foundation (historical checkpoint)
+
+- Completed: reviewed all 18 tracks; encoded topics and subtopics in `scripts/build_catalog.py`; strict manifest schema; explicit planned states; prerequisite graph generation.
+- Developing: first two weeks of Python, execution checks and assessment system.
+- Pending: deep NumPy/Pandas, mathematics, EDA, classical ML; advanced specializations and production projects.
+- Known bugs: none identified in the validated first-fortnight examples; advanced coverage remains incomplete.
+- Tests executed: Draft 2020-12 manifest validation; duplicate/path/structure checks; prerequisite DAG checks; all 15 Python examples executed with exact stdout equality.
+- Integration: manifest paths are relative to this directory. Planned lessons intentionally have no file. Consumers must filter on status and must not offer planned lessons as readable.
+- Decisions: no frontend/backend changes; no frontend integration assumed. Catalog is curriculum metadata, not an application API. Supplementary videos require verified titles and original URLs.
+
+## Milestone 2 — applied foundations (historical checkpoint)
+
+- Completed: consolidated NumPy and Pandas guides; explicit teaching-fixture provenance; derivatives, Bayes, leakage and least-squares lessons with stepwise derivations; backpropagation, RAG evaluation and serialization foundations.
+- Tests executed: the first six applied guides passed 18 runnable blocks, including finite-difference gradient agreement and scratch/NumPy/library comparisons (33 blocks total with Python).
+- Developing: project library, weekly/cumulative assessments, negative validator tests and reference verification.
+- Pending: standalone deeper NumPy/Pandas labs; most advanced mathematical, ML, specialized and production lessons; real generative serving and deployment projects.
+- Decisions: guides may cover several planned subtopics, but their later standalone lessons remain planned. Synthetic examples are explicitly identified and do not represent measured real-world results. RAG evaluation uses a lexical baseline and makes no claim of a working generator. Serialization exercises operate locally and do not deploy or register a model.
+
+## Milestone 3 — projects, assessments and delivery checks
+
+- Completed: 27 project briefs with explicit readiness; six complete runnable solutions (calculator, file processor, CSV analysis, visualization, SQL analysis and neural classifier); 70 structured exercises; 40 quiz questions; five published assessment assemblies; 16 later weekly tests explicitly planned.
+- Completed: four CampusX video titles and authorship verified from original YouTube metadata, preserving links; taxonomy extended with k-NN, SVM and Naive Bayes; 18 tracks, 54 modules and 285 total lesson entries (24 published, 261 planned).
+- Tests executed: all 45 trusted lesson blocks passed in a separate worker with fresh per-example globals and shared import cache, using a 300-second per-response bound on this slow-startup host. All 24 authored MDX lessons compiled with strict KaTeX and rejection of executable MDX nodes. Final project/validator suite including the worker regression test: 32 passed without warnings.
+- Completed: offline rebuild command, strict readiness/reference/path/DAG checks, meaningful validator rejection tests, installation/execution instructions, exact observed top-level Python versions, npm lockfile and content-only integration contract. Node dependency installation reported zero vulnerabilities after the local KaTeX override.
+- Known issues: repeated cold scientific-library imports can be very slow on this machine; the worker reuses imports and offers a bounded configurable timeout. It is a developer checker, not a sandbox. Playlist membership could not be established because YouTube returned no video rows; this is recorded as unknown.
+- Pending: 261 lesson entries, 21 project implementations, weeks 3–18 assessment authoring, complete mock interview bank, broader CampusX mapping/membership verification and optional Excel/Parquet execution labs. Advanced foundation lessons do not imply completed advanced tracks.
+- Integration requirements: consumers must respect planned/draft/published; support static MDX math and code without executing it; provide independent UI/accessibility checks. No frontend, API, runner, registry, cloud or real generator integration was added. See `docs/curriculum/CONTENT_CONTRACT.md`.
+- Decisions for other agents: synthetic CSV is explicitly labeled CC0 teaching data; Iris is actual bundled data with provenance links. No fabricated benchmark results or live-service claims. Changes stay inside curriculum ownership; no root configuration, merge or push.

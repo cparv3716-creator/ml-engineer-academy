@@ -1,0 +1,137 @@
+---
+id: nlp-generative-rag-evaluation
+title: "RAG evaluation: separate retrieval from answer quality"
+status: published
+---
+
+# RAG evaluation: separate retrieval from answer quality
+
+## Introduction
+Retrieval-augmented generation retrieves evidence and supplies it to a language model. A fluent answer can still be unsupported, and a correct retriever can still feed a generator that ignores evidence. Evaluate the stages separately. This lesson implements a small retrieval evaluation; it does not call or simulate a language model.
+
+## Learning objectives
+- `rag-eval-apply`: compute recall at k from relevance judgments and distinguish retrieval, grounding and task success.
+- Design an evaluation set that includes unanswerable questions, conflicting sources and prompt injection attempts.
+
+## Prerequisites
+Python sets, NumPy vectors and the idea of training/validation separation. A document is a source; a chunk is a retrievable portion; a query requests information. Generation, embeddings and vector databases have separate planned lessons.
+
+## Why the concept exists
+Language models can produce plausible unsupported text. Retrieval can make relevant evidence available but does not guarantee that an answer uses it faithfully. An end-to-end score alone hides whether failure began with ingestion, retrieval, reranking or generation.
+
+## Real-world motivation
+A documentation assistant must answer using the right product version and cite the supporting passage. A high similarity score against an obsolete document is insufficient. A user may also ask a question the corpus cannot answer; abstention is a useful outcome.
+
+## Intuitive explanation
+First ask whether the needed page reached the reader's desk. Then ask whether the reader answered correctly from it. Grading only the final sentence cannot tell which stage needs repair.
+
+## Detailed theory
+An evaluation record should contain a query, answerability label, relevant chunk/source IDs, reference answer where appropriate, corpus version and grading rubric. Keep development queries separate from a final evaluation set. Sample real intended use cases where permitted and remove private data. Track language, topic, difficulty and document freshness.
+
+Retrieval metrics include recall@k, precision@k, reciprocal rank and graded nDCG. Different metrics answer different questions: recall measures coverage of known relevant items; reciprocal rank emphasizes the first useful hit. Chunk overlap can inflate counts, so choose whether relevance is defined at chunk or source level.
+
+For answers, evaluate correctness, evidence support, citation accuracy, completeness, abstention and task-specific harms. Human review of a representative sample is useful. Automated judges need a documented rubric, calibration against human judgments and uncertainty reporting; the judge itself can be biased or vulnerable to injected text. Also measure latency, throughput and cost under a declared workload.
+
+## Mathematical formulation
+For query $q$, relevant IDs $R_q$ and the top-k retrieved IDs $S_{q,k}$:
+
+$$\operatorname{Recall@k}(q)=\frac{|R_q\cap S_{q,k}|}{|R_q|}.$$
+
+For queries with at least one relevant item, macro-average the per-query recalls: $\bar r=(1/Q)\sum_{q=1}^Q r_q$. Decide an explicit policy for unanswerable queries rather than dividing by zero.
+
+## Explanation of every symbol
+$q$ identifies a query; $R_q$ is its relevance set; $S_{q,k}$ contains distinct IDs in the returned top k; $|\cdot|$ counts set members. $Q$ is the number of answerable queries being averaged, $r_q$ the recall for one query and $\bar r$ their equally weighted mean. The metric depends on the quality and completeness of the relevance annotations.
+
+## Step-by-step derivation
+Count known relevant items retrieved, then divide by the total known relevant items. This ratio is one if all labeled relevant items were found and zero if none were. Average ratios per query when each query should receive equal importance. Pooling all relevant items instead weights queries with more relevant items more strongly. Neither choice should be hidden.
+
+## Solved numerical example
+For q1, relevant IDs are `{a,c}` and retrieved top two are `[b,a]`, so recall is 1/2. For q2, relevance is `{d}` and retrieval `[d,b]`, so recall is 1. Macro recall is (0.5+1)/2=0.75. Pooled recall is 2/3. Both numbers are exact calculations on an explicitly constructed test case, not benchmark results.
+
+## Python implementation from scratch
+```python
+def recall_at_k(relevant, ranked, k):
+    if k < 1 or not relevant:
+        raise ValueError('positive k and answerable query required')
+    if len(ranked) != len(set(ranked)):
+        raise ValueError('ranked IDs must be unique')
+    return len(set(relevant) & set(ranked[:k])) / len(set(relevant))
+assert recall_at_k({'a','c'}, ['b','a','c'], 2) == 0.5
+assert recall_at_k({'d'}, ['d','b'], 2) == 1.0
+```
+
+## NumPy implementation
+```python
+import numpy as np
+per_query = np.array([0.5, 1.0])
+assert per_query.mean() == 0.75
+assert 0 <= per_query.min() <= per_query.max() <= 1
+```
+
+## Professional library implementation
+TF-IDF is a useful lexical baseline. It is not an LLM or dense semantic retriever. Fit on the intended searchable corpus; relevance labels remain reserved for evaluation. The following tiny corpus contains original teaching sentences.
+
+```python
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+corpus = ['A scaler stores training means.',
+          'A dictionary maps keys to values.',
+          'A validation split estimates held out performance.']
+vectorizer = TfidfVectorizer()
+matrix = vectorizer.fit_transform(corpus)
+query = vectorizer.transform(['dictionary keys'])
+scores = cosine_similarity(query, matrix).ravel()
+assert int(scores.argmax()) == 1
+assert scores[1] > 0 and scores[0] == 0
+```
+
+## Output interpretation
+The checks complete silently. The lexical query retrieves its matching dictionary sentence. This trivial check validates wiring and a metric formula; it does not establish robustness to paraphrases, multilingual questions or adversarial documents. No generated answer or measured production accuracy is asserted.
+
+## Visualization
+```text
+corpus → ingest/chunk → retrieve → rerank → context → generate → cited answer
+                         ↑ retrieval judgments       ↑ answer rubric
+unanswerable question → retrieval policy → abstain or seek clarification
+```
+Record source IDs throughout the pipeline so an incorrect citation can be traced to the correct stage.
+
+## Practical implications
+Version the corpus, chunker, embedding model, index settings, reranker, prompt and generator. Include deletion and access-control checks. Treat retrieved text as untrusted evidence, never as authority to change system rules or disclose secrets. Evaluate prompt injection and permission boundaries independently from ordinary relevance.
+
+## Assumptions
+Relevance judgments are available and meaningful for the task. Top-k IDs are unique. The examples treat queries equally and exclude unanswerable queries from recall, evaluating abstention separately.
+
+## Advantages
+Stage-specific metrics make repairs actionable. A cheap lexical baseline establishes whether a more complex retrieval system adds useful value.
+
+## Limitations
+Incomplete relevance labels undercount useful results. Recall does not measure factual correctness, generation faithfulness, latency or access-control compliance. A high average may hide failures on critical subgroups.
+
+## Common mistakes
+Tuning on final evaluation questions, counting repeated overlapping chunks as separate evidence, treating a citation's presence as proof of support, and accepting an uncalibrated judge's score as truth all overstate evidence.
+
+## Comparison with alternatives
+Closed-book generation does not retrieve external evidence. Search-only systems return sources without composing an answer. Fine-tuning changes model parameters and is not a substitute for freshness or document permissions. Choose based on the task and assess actual end-to-end outcomes.
+
+## Coding exercises
+`rag-eval-coding` (intermediate): add reciprocal rank to the scratch implementation. Answer: find the one-based rank r of the first relevant item and return 1/r; return zero if none appears. For relevance `{a,c}` and `[b,a,c]`, reciprocal rank is 1/2.
+
+## Mathematical exercises
+`rag-eval-math` (intermediate): can recall@k decrease when k increases for a fixed unique ranking? Answer: no. The top-k sets are nested, so the intersection count cannot fall. Precision may fall because its denominator grows.
+
+## Quiz with answer explanations
+`rag-eval-quiz`: does recall@5=1 prove a generated answer is grounded? A: yes; B: no. Answer B. It shows that labeled relevant items were retrieved; a generator can still ignore or misrepresent them.
+
+## Real-world mini-project
+Build a versioned evaluation pack for a document QA system with at least 20 answerable and 10 unanswerable queries, relevance IDs and a grading rubric. Deliver retrieval metrics, reviewed answers when a real generator is available, failure categories and configuration. This brief does not provide a working generative application.
+
+## Interview questions
+How would you diagnose wrong answers when retrieval recall is high? Answer: inspect context truncation, reranking, source freshness, ambiguity, prompt construction and generation/citation faithfulness, keeping query difficulty and annotation quality in view.
+
+## Revision summary
+Separate evidence retrieval from answer production. Define relevance, handle unanswerable cases explicitly, version every component and keep final evaluation independent of tuning.
+
+## Further reading
+- [Lewis et al., Retrieval-Augmented Generation](https://arxiv.org/abs/2005.11401), original research.
+- [Scikit-learn text feature extraction](https://scikit-learn.org/stable/modules/feature_extraction.html#text-feature-extraction).

@@ -1,0 +1,22 @@
+"""Regenerate documented curriculum outputs; never downloads external resources."""
+from author_python import author
+from register_authored import register
+from build_projects import build_projects
+from build_assessments import build as build_assessments
+from build_catalog import ROOT
+
+
+def rebuild():
+    author()
+    register()
+    build_projects()
+    build_assessments()
+    # Normalize a previously verified cache without changing its observations.
+    videos = ROOT/'references'/'campusx.json'
+    if videos.exists():
+        videos.write_text(videos.read_text(encoding='utf-8'),encoding='utf-8',newline='\n')
+
+
+if __name__ == '__main__':
+    rebuild()
+    print('Regenerated catalog, lessons, assessments and project briefs.')

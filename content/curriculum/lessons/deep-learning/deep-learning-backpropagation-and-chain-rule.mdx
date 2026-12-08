@@ -1,0 +1,140 @@
+---
+id: deep-learning-backpropagation-and-chain-rule
+title: "Backpropagation: the chain rule on a computation graph"
+status: published
+---
+
+# Backpropagation: the chain rule on a computation graph
+
+## Introduction
+Backpropagation computes derivatives by moving backward through operations already used in a forward computation. It is an efficient application of the chain rule, not an optimizer. We study one sigmoid neuron with binary cross entropy, then connect it to automatic differentiation.
+
+## Learning objectives
+- `backprop-apply`: derive the gradient of binary cross entropy with respect to a sigmoid neuron's weight and bias.
+- Check a backward pass with finite differences and distinguish loss gradients from parameter updates.
+
+## Prerequisites
+Python functions, NumPy, derivatives and logarithms. Labels are binary 0/1. A neuron forms a weighted input plus bias, then applies an activation. No PyTorch installation is required for the core checks.
+
+## Why the concept exists
+Large networks have many shared intermediate computations. Calculating each parameter derivative independently would repeat work. Reverse-mode differentiation accumulates local derivative products while reusing the forward values.
+
+## Real-world motivation
+A binary classifier might predict whether a support ticket needs escalation. A raw linear score is unconstrained; sigmoid maps it to (0,1). Log loss rewards assigning high probability to the observed label and strongly penalizes confident mistakes. Good loss optimization still does not guarantee calibrated or fair predictions.
+
+## Intuitive explanation
+Write each operation as a node. Starting from how much the loss changes with its final input, pass that sensitivity backward through every local operation. When several paths use the same node, add their contributions. This is bookkeeping for the multivariable chain rule.
+
+## Detailed theory
+The forward pass computes a logit, probability and scalar loss. The backward pass computes derivatives of that loss. The optimizer uses those derivatives to change weights. Mini-batch losses usually average examples; consequently their gradient averages example gradients. Forgetting the averaging convention changes the effective learning rate.
+
+Automatic differentiation differentiates the implemented graph, including mistakes. It cannot tell whether the label alignment or intended objective is correct. Shape assertions and independent numerical checks remain useful. Non-differentiable operations need documented conventions; a framework's chosen derivative at a kink is not proof of ordinary differentiability there.
+
+## Mathematical formulation
+For one scalar feature:
+
+$$z=wx+b,\quad p=\sigma(z)=\frac1{1+e^{-z}},$$
+$$L=-y\log p-(1-y)\log(1-p).$$
+
+The resulting gradients are $\partial L/\partial z=p-y$, $\partial L/\partial w=(p-y)x$ and $\partial L/\partial b=p-y$. A stable equivalent loss is $\log(1+e^z)-yz$, evaluated with a stable log-sum-exp routine.
+
+## Explanation of every symbol
+$x$ is the scalar input, $w$ its weight, $b$ the bias, $z$ the unbounded logit, $p$ the predicted positive-class probability and $y\in\{0,1\}$ the observed label. $L$ is one example's negative log likelihood, using natural logarithms. $e$ is the exponential base. The derivatives describe local sensitivity, not the probability of an error.
+
+## Step-by-step derivation
+Differentiating sigmoid gives $dp/dz=e^{-z}/(1+e^{-z})^2=p(1-p)$. Differentiating log loss with respect to probability gives $dL/dp=-y/p+(1-y)/(1-p)$. Multiply using the chain rule:
+
+$$\frac{dL}{dz}=\left(-\frac{y}{p}+\frac{1-y}{1-p}\right)p(1-p)=-y(1-p)+(1-y)p=p-y.$$
+
+Because $dz/dw=x$ and $dz/db=1$, another application gives the weight and bias gradients. For several inputs, $z=\sum_jw_jx_j+b$ and each weight gradient is $(p-y)x_j$. No assumption of independent features is needed for this algebra.
+
+## Solved numerical example
+Let $x=2,w=0,b=0,y=1$. Then $z=0,p=0.5,L=\log2\approx0.6931$. The logit gradient is -0.5, weight gradient -1 and bias gradient -0.5. With learning rate 0.1, a simultaneous gradient step yields $w=0.1,b=0.05$, new logit 0.25 and probability about 0.5622. The loss falls to about 0.5759 for this one example.
+
+## Python implementation from scratch
+```python
+import math
+x, w, b, y = 2., 0., 0., 1.
+p = 1 / (1+math.exp(-(w*x+b)))
+dw, db = (p-y)*x, p-y
+assert (p,dw,db) == (0.5,-1.,-0.5)
+w, b = w-0.1*dw, b-0.1*db
+assert abs((w*x+b)-0.25) < 1e-12
+```
+
+## NumPy implementation
+```python
+import numpy as np
+x, y = 2., 1.
+def loss(v):
+    z = v[0]*x+v[1]
+    return np.logaddexp(0,z)-y*z
+v = np.array([0.,0.]); h = 1e-5
+numeric = np.array([(loss(v+h*np.eye(2)[j])-loss(v-h*np.eye(2)[j]))/(2*h) for j in range(2)])
+np.testing.assert_allclose(numeric,[-1.,-0.5],rtol=1e-8)
+assert loss(np.array([0.1,0.05])) < loss(v)
+assert np.isfinite(np.logaddexp(0,1000.))
+```
+
+## Professional library implementation
+This runnable SciPy example uses a stable sigmoid implementation. In PyTorch, the corresponding production training primitive is `torch.nn.BCEWithLogitsLoss`: supply logits directly, not a precomputed sigmoid. PyTorch's `backward()` accumulates gradients; reset them intentionally before a new optimization step. The framework-specific lab remains planned.
+
+```python
+from scipy.special import expit
+import numpy as np
+z = np.array([-1000.,0.,1000.])
+p = expit(z)
+np.testing.assert_allclose(p,[0.,0.5,1.])
+assert abs(expit(0.25)-0.5621765008857981) < 1e-12
+```
+
+## Output interpretation
+Assertions verify the manually derived gradients, the reduction in one-example loss and finite stable computation. They do not train a useful classifier. A single neuron yields a linear decision boundary in its input representation; adding nonlinear hidden layers increases expressiveness.
+
+## Visualization
+```text
+x,w ─→ multiply ─→ +b ─→ z ─→ sigmoid ─→ p ─→ log loss ─→ L
+       ← gradient ←       ← p-y ← chain rule ←         ← 1
+```
+Write local derivatives above each arrow, multiply along a path, and add at shared nodes. An optimizer update is a separate operation after this backward pass.
+
+## Practical implications
+Use stable loss primitives, check dimensions and dtype, and debug by deliberately overfitting a tiny batch. Track training and validation losses separately. Large gradients can require investigation of scaling or clipping; tiny gradients may arise from saturation or architecture choices.
+
+## Assumptions
+The binary labels and sigmoid likelihood match the task. Ordinary derivative calculations assume finite logits; exact probabilities 0/1 can make a naive logarithmic implementation fail. The stable logit form avoids explicit log(0) for finite inputs.
+
+## Advantages
+Reusing intermediate values makes reverse-mode differentiation efficient for a scalar loss with many parameters. The derived $p-y$ residual is compact and easy to check.
+
+## Limitations
+Backpropagation stores or recomputes forward activations, uses memory, and provides local gradients rather than global optimization guarantees. Saturation, nonconvexity and poor data can still impede learning.
+
+## Common mistakes
+Applying sigmoid twice before a logits-based loss, failing to reset accumulated gradients, mixing label shapes and forgetting batch averaging all alter the implemented objective or update. Derivative checks should avoid non-smooth points unless testing a stated convention.
+
+## Comparison with alternatives
+Finite differences independently approximate gradients but require many loss evaluations. Forward-mode differentiation is useful for few inputs and many outputs; reverse mode suits many parameters and a scalar loss. Neither is the same as symbolic differentiation.
+
+## Coding exercises
+`backprop-coding` (intermediate): repeat the hand and numerical gradient check for y=0. Answer: at zero logits the logit gradient becomes 0.5, weight gradient 1 and bias gradient 0.5. A descent step decreases the logit.
+
+## Mathematical exercises
+`backprop-math` (advanced): derive the average weight gradient for n examples. Answer: linearity of differentiation gives $(1/n)\sum_i(p_i-y_i)x_i$. The bias gradient is the same sum without $x_i$.
+
+## Quiz with answer explanations
+`backprop-quiz`: is backpropagation an optimizer? A: yes; B: no. Answer B. It computes derivatives; SGD or Adam uses them to update parameters according to a separate rule.
+
+## Real-world mini-project
+Implement a NumPy binary classifier with mini-batch logit loss and finite-difference checks on a tiny clearly labeled synthetic problem. Deliver gradient tests, loss curves, held-out evaluation and a description of where a linear boundary fails. Do not present synthetic scores as real-world performance.
+
+## Interview questions
+Why do gradient contributions add at a reused node? Answer: the total derivative sums sensitivity along every path by the multivariable chain rule; dropping one path gives an incomplete derivative.
+
+## Revision summary
+Forward values define a graph. The backward pass applies local chain rules and accumulates contributions. Stable logits-based loss and independent checks make the computation more reliable.
+
+## Further reading
+- [PyTorch autograd mechanics](https://docs.pytorch.org/docs/stable/notes/autograd.html).
+- [PyTorch BCEWithLogitsLoss](https://docs.pytorch.org/docs/stable/generated/torch.nn.BCEWithLogitsLoss.html).
+- [Deep Learning textbook](https://www.deeplearningbook.org/), numerical computation and feedforward networks chapters.

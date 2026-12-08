@@ -1,0 +1,184 @@
+---
+id: data-tools-array-creation-dimensions-and-shape
+title: "NumPy: arrays, axes and numerical computation"
+status: published
+---
+
+# NumPy: arrays, axes and numerical computation
+
+## Introduction
+NumPy arrays make numerical structure explicit. This consolidated guide covers creation, dimensions, shape, reshaping, indexing, slicing, broadcasting, vectorization, aggregation, matrix operations, randomness and performance. The remaining NumPy catalog entries reserve space for deeper standalone labs.
+
+## Learning objectives
+- `numpy-shape-apply`: predict array shapes and distinguish elementwise multiplication from matrix multiplication.
+- Implement column centering, preserve train-only statistics and compare a loop with vectorized computation.
+
+## Prerequisites
+Python lists, loops, functions, slicing and arithmetic. Install NumPy into your selected environment with `python -m pip install numpy`. Dot products are introduced here without requiring an earlier linear-algebra course.
+
+## Why the concept exists
+A Python list stores references to arbitrary objects. A numeric ndarray ordinarily stores fixed-size values of a shared dtype in a strided buffer. Numerical kernels can process those values without one Python dispatch per element. This changes both performance and semantics.
+
+## Real-world motivation
+Represent a tabular feature matrix as rows of observations and columns of features. Center each feature using training statistics before feeding a distance-based model. A shape error may silently mix features with observations, so verifying axes is part of correctness.
+
+## Intuitive explanation
+For a matrix with shape `(3, 2)`, imagine three rows and two columns. `ndim` counts axes, `shape` gives their lengths and `size` multiplies those lengths. Axis 0 runs down rows; reducing axis 0 collapses the rows and leaves one result per column.
+
+## Detailed theory
+Use `np.array(data, dtype=float)` for explicit values; `zeros`, `ones`, `full`, `arange` and `linspace` construct patterns. `arange(0, 1, 0.1)` uses floating steps with rounding concerns; `linspace(0, 1, 11)` specifies a count and includes the endpoint by default. A scalar array has shape `()`, a vector `(n,)` and a column matrix `(n,1)`.
+
+`reshape` preserves element count and may return a view or require a copy depending on memory layout. One dimension may be `-1` for inference. Basic slices commonly share storage; integer-array and Boolean advanced indexing create copies. `copy()` isolates storage. `x[0]`, `x[:,1]` and `x[x[:,0]>2]` select a row, a column and filtered rows respectively.
+
+Broadcasting compares axes from the right. Lengths must be equal or one must be 1; absent leading axes act like length 1. `(3,2) - (2,)` works; `(3,2) - (3,)` fails. To subtract one value per row, reshape it to `(3,1)`. Broadcasting may avoid copying the smaller operand, but a resulting large array still consumes memory.
+
+`*` multiplies elementwise; `@` contracts matrix dimensions. `sum`, `mean`, `min`, `max` and `std` accept an axis. NumPy's `std` defaults to `ddof=0`; use a deliberate convention. Integer arithmetic can overflow fixed-width types. Division often produces floats; do not assume automatic infinite precision.
+
+## Mathematical formulation
+Center a feature matrix by subtracting each column's training mean:
+
+$$\mu_j = \frac{1}{n}\sum_{i=1}^{n}X_{ij},\qquad C_{ij}=X_{ij}-\mu_j.$$
+
+For matrix multiplication, $Y=XW$ has entries $Y_{ik}=\sum_{j=1}^{d}X_{ij}W_{jk}$.
+
+## Explanation of every symbol
+$X\in\mathbb{R}^{n\times d}$ contains $n$ observations and $d$ numeric features. $i$ indexes rows, $j$ features and $k$ output columns. $\mu_j$ is the arithmetic mean of feature $j$; $C$ is the centered matrix. $W\in\mathbb{R}^{d\times p}$ maps features to $p$ outputs, so $Y\in\mathbb{R}^{n\times p}$.
+
+## Step-by-step derivation
+To give every training observation equal influence, sum a column and divide by its row count. Subtract that same mean from every entry in the column. Summing the centered column gives $\sum_iX_{ij}-n\mu_j=0$. Matrix multiplication instead forms each output by weighting and summing the input features; therefore the inner dimensions $d$ must agree. These are different operations and obey different shape rules.
+
+## Solved numerical example
+For rows `[1,10]`, `[3,20]`, `[5,30]`, column sums are 9 and 60; means are 3 and 20. Centered rows are `[-2,-10]`, `[0,0]`, `[2,10]`. Weights `[2,1]` produce predictions 12, 26 and 40. The centered columns each sum to zero; this is a useful invariant.
+
+## Python implementation from scratch
+```python
+rows = [[1., 10.], [3., 20.], [5., 30.]]
+means = [sum(row[j] for row in rows) / len(rows) for j in range(2)]
+centered = [[row[j] - means[j] for j in range(2)] for row in rows]
+assert means == [3., 20.]
+assert centered == [[-2., -10.], [0., 0.], [2., 10.]]
+```
+
+## NumPy implementation
+```python
+import numpy as np
+x = np.array([[1, 10], [3, 20], [5, 30]], dtype=float)
+assert (x.ndim, x.shape, x.size) == (2, (3, 2), 6)
+means = x.mean(axis=0)
+centered = x - means
+np.testing.assert_allclose(centered.sum(axis=0), [0, 0])
+np.testing.assert_allclose(x @ np.array([2., 1.]), [12, 26, 40])
+assert x.reshape(2, 3).shape == (2, 3)
+assert x[:, 1].tolist() == [10, 20, 30]
+assert x[x[:, 0] > 2].shape == (2, 2)
+view = x[:1]
+assert np.shares_memory(view, x)
+assert not np.shares_memory(x[[0]], x)
+rng = np.random.default_rng(42)
+draws = rng.normal(loc=0, scale=1, size=(4, 2))
+assert draws.shape == (4, 2)
+```
+
+Creation patterns, reproducible draws and independent storage checks:
+
+```python
+import numpy as np
+zeros = np.zeros((2, 3), dtype=np.float64)
+assert zeros.dtype == np.float64 and zeros.size == 6
+assert np.ones((2, 2)).sum() == 4
+assert np.full((2,), 7).tolist() == [7, 7]
+assert np.arange(1, 6, 2).tolist() == [1, 3, 5]
+np.testing.assert_allclose(np.linspace(0, 1, 3), [0, 0.5, 1])
+a = np.arange(6).reshape(2, 3)
+independent = a.copy()
+independent[0, 0] = 99
+assert a[0, 0] == 0
+assert a[:, ::2].tolist() == [[0, 2], [3, 5]]
+np.testing.assert_array_equal(np.random.default_rng(42).integers(0, 10, 4),
+                              np.random.default_rng(42).integers(0, 10, 4))
+np.testing.assert_allclose(np.linalg.solve([[2., 0.], [0., 4.]], [6., 8.]), [3., 2.])
+```
+
+For a measured performance comparison, keep conversion outside the timed operation and check correctness first. This block records timings in `loop_seconds` and `array_seconds`; it deliberately asserts no universal speedup.
+
+```python
+import timeit
+import numpy as np
+values = list(range(10000))
+array = np.asarray(values, dtype=float)
+def subtract_loop():
+    return [value - 2 for value in values]
+def subtract_array():
+    return array - 2
+np.testing.assert_allclose(subtract_loop(), subtract_array())
+loop_seconds = min(timeit.repeat(subtract_loop, number=5, repeat=3)) / 5
+array_seconds = min(timeit.repeat(subtract_array, number=5, repeat=3)) / 5
+assert loop_seconds >= 0 and array_seconds >= 0
+```
+
+## Professional library implementation
+Use a learned transformer when statistics must be reused on validation and test data. `StandardScaler(with_std=False)` only centers; its default also divides by training standard deviations.
+
+```python
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+train = np.array([[1., 10.], [3., 20.], [5., 30.]])
+scaler = StandardScaler(with_std=False).fit(train)
+np.testing.assert_allclose(scaler.transform([[7., 40.]]), [[4., 20.]])
+solution = np.linalg.lstsq(train, np.array([12., 26., 40.]), rcond=None)[0]
+np.testing.assert_allclose(train @ solution, [12, 26, 40])
+```
+
+## Output interpretation
+All blocks complete silently when their assertions pass. `means` is `[3,20]`, `centered.shape` is `(3,2)` and the matrix product is `[12,26,40]`. The raw two-column design has full column rank, giving the unique coefficients `[2,1]` in this no-intercept fit. Adding a column of ones makes the augmented design rank deficient because the second feature equals five times the first plus five; the coefficients of that augmented model would not be unique. `lstsq` also supports rank-deficient problems without explicitly inverting a singular matrix.
+
+## Visualization
+```text
+X (3 rows × 2 features) - mean (2 features) → centered (3 × 2)
+X (3 × 2) @ weights (2,)                 → predictions (3,)
+```
+Sketch each column as three dots on a number line, then translate all three dots until their mean is zero. Translation preserves pairwise differences within the column.
+
+## Practical implications
+Use `default_rng` rather than resetting global random state. Record seeds, library versions and data ordering; a seed alone does not guarantee all cross-platform results are identical. `np.linalg.solve(A,b)` solves a square nonsingular system; `lstsq` handles rectangular least squares; prefer these to forming an explicit inverse. Use `svd` to inspect near-dependent directions.
+
+## Assumptions
+Centering assumes finite numeric values and nonempty training columns. Missingness needs a policy before ordinary `mean`; `nanmean` ignores NaNs but does not explain their mechanism. Uniform weighting assumes each row should contribute equally.
+
+## Advantages
+Typed arrays express axes, enable optimized kernels and expose shape invariants. Vectorized code often improves clarity and performance for numeric work.
+
+## Limitations
+Temporary arrays can exhaust memory. Vectorization is not automatically faster on tiny inputs; `np.vectorize` is a convenience wrapper, not a compiled speed guarantee. A float32 array trades precision for memory compared with float64.
+
+## Common mistakes
+Multiplying Python lists repeats them; multiplying numeric arrays scales values. `(n,)` and `(n,1)` can broadcast to an unexpected `(n,n)` result. Fit preprocessing only on training rows. Keep labels aligned with rows after filtering.
+
+## Comparison with alternatives
+Lists handle heterogeneous records and control flow. NumPy suits homogeneous numerical work. Pandas adds named columns and index alignment. Sparse matrices avoid storing many zeros; GPU tensor frameworks add device execution and differentiation.
+
+## Coding exercises
+`numpy-shape-coding` (intermediate): center a `(4,3)` matrix with an explicit loop and NumPy. Assert equality, column means near zero, and unchanged input. Answer: use a copied output for the loop and `x - x.mean(axis=0)` for NumPy; verify with `assert_allclose` and compare the original to a saved copy.
+
+For a performance lab, generate 100,000 floats once, compare list-loop and array subtraction with `timeit.repeat`, and report conversion cost separately. Verify equal answers before timing; report your measurements, not a promised speedup.
+
+## Mathematical exercises
+`numpy-shape-math` (intermediate): can `(5,3)` multiply `(3,2)` with `@`? Can they multiply elementwise? Answer: matrix multiplication returns `(5,2)`; elementwise multiplication fails because trailing axes 3 and 2 are unequal and neither is 1.
+
+## Quiz with answer explanations
+`numpy-shape-quiz`: which reduction gives one mean per feature for shape `(20,4)`? A: axis 0; B: axis 1; C: no axis. Answer A. Axis 0 collapses the 20 observations and returns four feature means; axis 1 returns 20 row means; no axis returns one overall mean.
+
+## Real-world mini-project
+Create a train-only centering utility with `fit` and `transform` behavior. Deliver the learned means, shape checks and a test that transforming held-out rows does not alter the learned statistics. Grade correctness 50%, leakage prevention 30% and documentation 20%.
+
+## Interview questions
+Why can `y - prediction` unexpectedly create an $n\times n$ matrix? Answer: `(n,1)` and `(n,)` broadcast over different axes. Align shapes explicitly and assert the residual shape before computing a loss.
+
+## Revision summary
+An array's shape is part of its meaning. Reduce the intended axis, distinguish `*` from `@`, understand views, and carry training statistics forward unchanged.
+
+## Further reading
+- [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html).
+- [NumPy indexing](https://numpy.org/doc/stable/user/basics.indexing.html).
+- [NumPy linear algebra](https://numpy.org/doc/stable/reference/routines.linalg.html).
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html).

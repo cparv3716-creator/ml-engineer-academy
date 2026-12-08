@@ -1,0 +1,142 @@
+---
+id: mlops-model-serialization
+title: "Model serialization and reproducible inference"
+status: published
+---
+
+# Model serialization and reproducible inference
+
+## Introduction
+A fitted model is more than a file of coefficients. Its predictions depend on preprocessing, feature order, code, versions and input contracts. Serialization stores state; reproducible inference verifies that loading that state preserves the intended behavior. This lesson creates a local artifact in a temporary directory and deploys no service.
+
+## Learning objectives
+- `artifact-apply`: save and reload a bounded model artifact with schema metadata and prediction parity checks.
+- Explain trusted deserialization, version compatibility and the difference between integrity and authenticity.
+
+## Prerequisites
+Python files, context managers, JSON, NumPy shapes, regression and train-only preprocessing. Read the leakage lesson. The library example uses Joblib through a trusted local artifact only.
+
+## Why the concept exists
+Training and inference often occur in different processes or at different times. Recomputing training inside every prediction is wasteful and can produce different fitted state. A versioned artifact provides a stable unit to test, register and roll back.
+
+## Real-world motivation
+A batch scoring job receives columns in a different order from training. The file loads successfully but predictions are wrong. Bundling feature names, preprocessing and a strict schema makes this failure visible before scores reach users.
+
+## Intuitive explanation
+A recipe needs ingredient order, quantities and preparation instructions. Coefficients alone are incomplete without the feature contract and transformations that gave them meaning.
+
+## Detailed theory
+Record model version, feature names and order, input types and allowed missingness, target semantics, training-data reference, code revision, dependency versions, preprocessing state, evaluation evidence and license restrictions. Avoid embedding private training records or secrets in metadata. A registry adds lifecycle metadata and approval state; a directory of files is not automatically a registry.
+
+Python pickle-based formats, including common Joblib loading paths, can execute code while loading. Load only trusted artifacts from a controlled source. A checksum detects accidental changes when compared against a separately trusted digest; an attacker who can replace both file and digest defeats that check. Signed provenance and access controls address different trust requirements.
+
+Plain JSON can safely represent a narrow linear model state without executing Python objects, but your application must still validate it. Do not use eval on fields. Cross-version compatibility is not guaranteed by serialization; retain the serving environment and test loading before rollout. Never claim that one prediction parity test proves full equivalence.
+
+## Mathematical formulation
+For a simple stored linear model, $\hat y_i=\sum_{j=1}^{d}w_jx_{ij}+b$. To check a serialization round trip on fixed test inputs, require $|\hat y_i^{before}-\hat y_i^{after}|\le a+r|\hat y_i^{before}|$ with chosen absolute tolerance $a\ge0$ and relative tolerance $r\ge0$.
+
+## Explanation of every symbol
+$i$ indexes input rows, $j$ features and $d$ the expected feature count. $x_{ij}$ is the named feature value in the declared order, $w_j$ its coefficient and $b$ the intercept. The superscripts before/after refer to save/load timing. $a$ protects near-zero comparisons and $r$ scales permissible error with prediction magnitude.
+
+## Step-by-step derivation
+Serialization should preserve the parameters and input interpretation. If coefficients, intercept and inputs are exactly unchanged, each product and sum is unchanged mathematically. Floating-point execution or alternative runtimes can introduce small differences, so compare against justified tolerances rather than a universal decimal threshold. Also check the schema; equal-sized but reordered inputs can violate semantics while passing shape checks.
+
+## Solved numerical example
+For features [area,rooms], weights [2,5] and bias 1, input [10,3] produces 20+15+1=36. Reordering it to [3,10] produces 6+50+1=57. Both vectors have length two. This demonstrates why feature order belongs in the artifact and request contract.
+
+## Python implementation from scratch
+```python
+import json
+state = {'schemaVersion': '1.0.0', 'features': ['area','rooms'],
+         'weights': [2.,5.], 'intercept': 1.}
+loaded = json.loads(json.dumps(state, allow_nan=False))
+record = {'area': 10., 'rooms': 3.}
+if set(record) != set(loaded['features']):
+    raise ValueError('feature mismatch')
+prediction = sum(record[name]*w for name,w in
+                 zip(loaded['features'],loaded['weights'],strict=True)) + loaded['intercept']
+assert prediction == 36.
+```
+
+## NumPy implementation
+```python
+import numpy as np
+weights = np.array([2.,5.]); x = np.array([[10.,3.]])
+assert x.shape[1] == weights.shape[0]
+if not np.isfinite(x).all():
+    raise ValueError('finite features required')
+before = x @ weights+1.
+after = x @ weights.copy()+1.
+np.testing.assert_allclose(after,before,rtol=1e-12,atol=1e-12)
+assert before.tolist() == [36.]
+```
+
+## Professional library implementation
+```python
+import tempfile
+from pathlib import Path
+import joblib
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+model = make_pipeline(StandardScaler(),LinearRegression())
+model.fit([[1.],[2.],[3.]],[2.,3.,4.])
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory)/'trusted-local.joblib'
+    joblib.dump(model,path)
+    restored = joblib.load(path)  # Only our own just-written trusted artifact.
+    np.testing.assert_allclose(restored.predict([[4.]]),model.predict([[4.]]))
+```
+
+## Output interpretation
+All checks pass without output, and temporary files are removed automatically. The explicit linear state produces 36. The library pipeline retains its scaler and estimator together. This is a local round-trip check, not a deployed endpoint, registry integration or security sandbox.
+
+## Visualization
+```text
+versioned data + code + environment → train → evaluate → artifact + contract
+artifact + same feature contract → load in tested environment → parity checks → serve
+prior artifact + prior environment ← rollback plan
+```
+Keep the previous tested version available before replacing a production one.
+
+## Practical implications
+Build a release checklist around artifact provenance, schema validation, baseline prediction fixtures and a rollback path. For batch jobs, record input dataset IDs, row counts, model version and output checks. For online inference, additionally test latency, concurrency, failure responses and resource limits in the actual serving system.
+
+## Assumptions
+The JSON example's fields are locally authored and trusted; it is not a complete external-artifact parser. The Joblib file is created and loaded in one controlled environment. Production validation must reject unknown versions, wrong lengths, nonfinite values and unauthorized sources.
+
+## Advantages
+Persisted fitted state makes reproducible scoring and rollback possible. Bundling preprocessing with a model reduces feature-transformation mismatch.
+
+## Limitations
+Files can be incompatible with new dependencies or platforms. Checksums do not prove authenticity. A successful load does not validate business semantics, input quality or deployment behavior.
+
+## Common mistakes
+Loading arbitrary pickle files, saving only the estimator after training with a scaler, silently reordering columns and replacing an artifact without the corresponding environment all create avoidable failures.
+
+## Comparison with alternatives
+JSON is transparent for narrowly defined state. Joblib preserves many Python objects but inherits trust and compatibility concerns. ONNX and other interoperable formats can help serving portability when model operators are supported; conversion still requires numerical and semantic validation.
+
+## Coding exercises
+`artifact-coding` (intermediate): add a validator for the JSON state. Answer: require schemaVersion 1.0.0, unique string feature names, equal nonzero feature/weight lengths, numeric finite weights/intercept and an exact feature-key match. Test wrong version, duplicate name, NaN and missing input.
+
+## Mathematical exercises
+`artifact-math` (intermediate): if a prediction is 100, a=0.001 and r=0.0001, what difference is allowed? Answer: 0.001+0.0001×100=0.011. At prediction zero only the absolute tolerance remains.
+
+## Quiz with answer explanations
+`artifact-quiz`: does storing a SHA-256 hash next to a model make an untrusted Joblib file safe to load? A: yes; B: no. Answer B. A malicious source may replace both; hashing does not remove executable deserialization behavior or establish a trusted origin.
+
+## Real-world mini-project
+Package a trained pipeline with metadata and a tested inference contract. Deliver a versioned artifact, environment record, parity fixtures and a rollback runbook. Treat model registration and deployment as separate planned integrations until actually implemented and verified.
+
+## Interview questions
+What would you investigate if predictions changed after reload? Answer: compare preprocessing state, feature order, dtypes, library versions, runtime, random behavior and artifact identity before assuming the fitted coefficients changed.
+
+## Revision summary
+Persist the complete inference procedure and its contract. Trust the source before deserialization, test parity in the serving environment and maintain a practical rollback path.
+
+## Further reading
+- [Scikit-learn model persistence](https://scikit-learn.org/stable/model_persistence.html).
+- [Joblib persistence](https://joblib.readthedocs.io/en/latest/persistence.html).
+- [Python JSON documentation](https://docs.python.org/3/library/json.html).

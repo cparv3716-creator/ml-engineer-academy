@@ -1,0 +1,486 @@
+# Complete master curriculum taxonomy
+
+The manifest is authoritative. Status is shown for each lesson; a planned entry is not a delivered lesson.
+
+## Track 0: Computer and Development Fundamentals
+
+### Computer systems
+
+- `development-computer-fundamentals` — Computer fundamentals (planned)
+- `development-cpu-ram-storage-and-gpu` — CPU, RAM, storage and GPU (planned)
+- `development-operating-system-basics` — Operating system basics (planned)
+- `development-file-systems` — File systems (planned)
+
+### Developer workflow
+
+- `development-terminal-and-command-line` — Terminal and command line (planned)
+- `development-vs-code` — VS Code (planned)
+- `development-python-installation` — Python installation (planned)
+- `development-jupyter` — Jupyter (planned)
+- `development-google-colab` — Google Colab (planned)
+- `development-git-and-github` — Git and GitHub (planned)
+- `development-virtual-environments` — Virtual environments (planned)
+- `development-package-management` — Package management (planned)
+
+## Track 1: Python Programming
+
+### Python foundations
+
+- `python-python-introduction` — Python introduction (published)
+- `python-installation-and-environment-setup` — Installation and environment setup (published)
+- `python-variables` — Variables (published)
+- `python-data-types-and-type-conversion` — Data types and type conversion (published)
+- `python-operators` — Operators (published)
+- `python-conditions` — Conditions (published)
+- `python-loops` — Loops (published)
+- `python-strings` — Strings (published)
+
+### Collections and functions
+
+- `python-lists` — Lists (published)
+- `python-tuples` — Tuples (published)
+- `python-sets` — Sets (published)
+- `python-dictionaries` — Dictionaries (published)
+- `python-functions` — Functions (published)
+- `python-comprehensions` — Comprehensions (published)
+- `python-basic-problem-solving` — Basic problem solving (published)
+
+### Program design
+
+- `python-lambda` — Lambda (planned)
+- `python-recursion` — Recursion (planned)
+- `python-oop-classes-and-objects` — OOP, classes and objects (planned)
+- `python-inheritance-and-polymorphism` — Inheritance and polymorphism (planned)
+- `python-encapsulation-and-abstraction` — Encapsulation and abstraction (planned)
+- `python-modules-and-packages` — Modules and packages (planned)
+- `python-exception-handling` — Exception handling (planned)
+- `python-file-handling-and-context-managers` — File handling and context managers (planned)
+
+### Reliable Python
+
+- `python-iterables-and-iterators` — Iterables and iterators (planned)
+- `python-generators` — Generators (planned)
+- `python-decorators` — Decorators (planned)
+- `python-type-hints` — Type hints (planned)
+- `python-logging` — Logging (planned)
+- `python-debugging` — Debugging (planned)
+- `python-unit-testing` — Unit testing (planned)
+- `python-advanced-python-descriptors-and-concurrency` — Advanced Python, descriptors and concurrency (planned)
+
+## Track 2: Python Libraries and Data Handling
+
+### NumPy
+
+- `data-tools-array-creation-dimensions-and-shape` — Array creation, dimensions and shape (published)
+- `data-tools-reshaping-indexing-and-slicing` — Reshaping, indexing and slicing (planned)
+- `data-tools-broadcasting-and-vectorization` — Broadcasting and vectorization (planned)
+- `data-tools-aggregation-and-matrix-operations` — Aggregation and matrix operations (planned)
+- `data-tools-random-operations-and-linear-algebra` — Random operations and linear algebra (planned)
+- `data-tools-performance-comparisons` — Performance comparisons (planned)
+
+### Pandas
+
+- `data-tools-series-dataframes-and-inspection` — Series, DataFrames and inspection (published)
+- `data-tools-csv-excel-json-and-sql-integration` — CSV, Excel, JSON and SQL integration (planned)
+- `data-tools-filtering-sorting-loc-and-iloc` — Filtering, sorting, loc and iloc (planned)
+- `data-tools-missing-values-and-duplicates` — Missing values and duplicates (planned)
+- `data-tools-groupby-apply-and-transform` — GroupBy, apply and transform (planned)
+- `data-tools-merge-join-and-concat` — Merge, join and concat (planned)
+- `data-tools-pivot-tables-and-datetime-operations` — Pivot tables and datetime operations (planned)
+- `data-tools-memory-optimization` — Memory optimization (planned)
+
+### Scientific ecosystem
+
+- `data-tools-matplotlib` — Matplotlib (planned)
+- `data-tools-seaborn` — Seaborn (planned)
+- `data-tools-plotly` — Plotly (planned)
+- `data-tools-scipy` — SciPy (planned)
+- `data-tools-statsmodels` — Statsmodels (planned)
+- `data-tools-sympy` — SymPy (planned)
+- `data-tools-scikit-learn` — Scikit-learn (planned)
+- `data-tools-joblib` — Joblib (planned)
+
+### Data acquisition
+
+- `data-tools-requests-and-apis` — Requests and APIs (planned)
+- `data-tools-beautifulsoup-and-web-scraping` — BeautifulSoup and web scraping (planned)
+- `data-tools-sqlalchemy` — SQLAlchemy (planned)
+- `data-tools-csv-and-json` — CSV and JSON (planned)
+- `data-tools-excel-and-parquet` — Excel and Parquet (planned)
+- `data-tools-sql` — SQL (planned)
+
+## Track 3: Mathematics for ML
+
+### Algebra and notation
+
+- `mathematics-basic-algebra-and-functions` — Basic algebra and functions (planned)
+- `mathematics-exponents-and-logarithms` — Exponents and logarithms (planned)
+- `mathematics-summation-notation` — Summation notation (planned)
+
+### Linear algebra
+
+- `mathematics-scalars-vectors-matrices-and-tensors` — Scalars, vectors, matrices and tensors (planned)
+- `mathematics-dot-products-and-matrix-multiplication` — Dot products and matrix multiplication (planned)
+- `mathematics-transpose-and-inverse` — Transpose and inverse (planned)
+- `mathematics-determinants-and-rank` — Determinants and rank (planned)
+- `mathematics-vector-spaces` — Vector spaces (planned)
+- `mathematics-eigenvalues-and-eigenvectors` — Eigenvalues and eigenvectors (planned)
+- `mathematics-svd` — SVD (planned)
+
+### Calculus and optimization
+
+- `mathematics-limits-and-derivatives` — Limits and derivatives (published)
+- `mathematics-partial-derivatives-and-chain-rule` — Partial derivatives and chain rule (planned)
+- `mathematics-gradients-jacobians-and-hessians` — Gradients, Jacobians and Hessians (planned)
+- `mathematics-optimization` — Optimization (planned)
+
+### Probability
+
+- `mathematics-conditional-probability-and-bayes-theorem` — Conditional probability and Bayes theorem (published)
+- `mathematics-random-variables-and-probability-distributions` — Random variables and probability distributions (planned)
+- `mathematics-expected-value-and-variance` — Expected value and variance (planned)
+
+### Statistics
+
+- `mathematics-sampling-and-central-limit-theorem` — Sampling and Central Limit Theorem (planned)
+- `mathematics-hypothesis-testing-and-p-values` — Hypothesis testing and p-values (planned)
+- `mathematics-confidence-intervals` — Confidence intervals (planned)
+- `mathematics-maximum-likelihood-estimation` — Maximum Likelihood Estimation (planned)
+
+### Information theory
+
+- `mathematics-entropy-and-cross-entropy` — Entropy and cross entropy (planned)
+- `mathematics-kl-divergence-and-mutual-information` — KL divergence and mutual information (planned)
+
+## Track 4: Data Analysis and EDA
+
+### Data understanding
+
+- `eda-data-types-and-dataset-understanding` — Data types and dataset understanding (planned)
+- `eda-data-quality` — Data quality (planned)
+- `eda-missing-data` — Missing data (planned)
+- `eda-outliers-and-distribution-analysis` — Outliers and distribution analysis (planned)
+
+### Exploration
+
+- `eda-univariate-analysis` — Univariate analysis (planned)
+- `eda-bivariate-analysis` — Bivariate analysis (planned)
+- `eda-multivariate-analysis` — Multivariate analysis (planned)
+- `eda-skewness-and-kurtosis` — Skewness and kurtosis (planned)
+- `eda-correlation-and-covariance` — Correlation and covariance (planned)
+- `eda-visualization` — Visualization (planned)
+- `eda-data-leakage` — Data leakage (published)
+- `eda-eda-reports` — EDA reports (planned)
+
+## Track 5: Machine Learning Fundamentals
+
+### Learning paradigms
+
+- `ml-foundations-ai-vs-ml-vs-dl` — AI vs ML vs DL (planned)
+- `ml-foundations-traditional-programming-vs-ml` — Traditional programming vs ML (planned)
+- `ml-foundations-supervised-learning` — Supervised learning (planned)
+- `ml-foundations-unsupervised-learning` — Unsupervised learning (planned)
+- `ml-foundations-semi-supervised-learning` — Semi-supervised learning (planned)
+- `ml-foundations-self-supervised-learning` — Self-supervised learning (planned)
+- `ml-foundations-reinforcement-learning` — Reinforcement learning (planned)
+
+### Problem framing
+
+- `ml-foundations-regression-classification-and-clustering` — Regression, classification and clustering (planned)
+- `ml-foundations-features-labels-parameters-and-hyperparameters` — Features, labels, parameters and hyperparameters (planned)
+- `ml-foundations-training-validation-and-testing` — Training, validation and testing (planned)
+- `ml-foundations-generalization-overfitting-and-underfitting` — Generalization, overfitting and underfitting (planned)
+- `ml-foundations-bias-variance-trade-off-and-regularization` — Bias-variance trade-off and regularization (planned)
+- `ml-foundations-ml-lifecycle-and-problem-framing` — ML lifecycle and problem framing (planned)
+
+## Track 6: Data Preprocessing and Feature Engineering
+
+### Missingness and outliers
+
+- `preprocessing-mcar-mar-and-mnar` — MCAR, MAR and MNAR (planned)
+- `preprocessing-mean-median-and-mode-imputation` — Mean, median and mode imputation (planned)
+- `preprocessing-knn-and-iterative-imputation` — KNN and iterative imputation (planned)
+- `preprocessing-z-score-and-iqr-outlier-handling` — Z-score and IQR outlier handling (planned)
+
+### Transformations
+
+- `preprocessing-label-ordinal-and-one-hot-encoding` — Label, ordinal and one-hot encoding (planned)
+- `preprocessing-target-encoding` — Target encoding (planned)
+- `preprocessing-standardization-normalization-and-robust-scaling` — Standardization, normalization and robust scaling (planned)
+- `preprocessing-log-box-cox-and-yeo-johnson-transformations` — Log, Box-Cox and Yeo-Johnson transformations (planned)
+- `preprocessing-binning` — Binning (planned)
+
+### Feature design
+
+- `preprocessing-feature-creation-selection-and-extraction` — Feature creation, selection and extraction (planned)
+- `preprocessing-polynomial-and-interaction-features` — Polynomial and interaction features (planned)
+- `preprocessing-scikit-learn-pipelines` — Scikit-learn pipelines (planned)
+
+## Track 7: Dimensionality Reduction
+
+### Linear representations
+
+- `dimensionality-curse-of-dimensionality` — Curse of dimensionality (planned)
+- `dimensionality-feature-selection-vs-extraction` — Feature selection vs extraction (planned)
+- `dimensionality-pca-covariance-matrix-and-principal-components` — PCA, covariance matrix and principal components (planned)
+- `dimensionality-eigenvectors-eigenvalues-and-explained-variance` — Eigenvectors, eigenvalues and explained variance (planned)
+- `dimensionality-svd` — SVD (planned)
+- `dimensionality-lda` — LDA (planned)
+
+### Nonlinear representations
+
+- `dimensionality-t-sne` — t-SNE (planned)
+- `dimensionality-umap` — UMAP (planned)
+
+## Track 8: Supervised Machine Learning
+
+### Regression
+
+- `supervised-simple-linear-regression` — Simple Linear Regression (published)
+- `supervised-multiple-linear-regression-and-ordinary-least-squares` — Multiple Linear Regression and Ordinary Least Squares (planned)
+- `supervised-polynomial-regression` — Polynomial Regression (planned)
+- `supervised-ridge-lasso-and-elasticnet` — Ridge, Lasso and ElasticNet (planned)
+- `supervised-gradient-descent` — Gradient Descent (planned)
+- `supervised-sgd-and-mini-batch-gradient-descent` — SGD and Mini-batch Gradient Descent (planned)
+
+### Classification
+
+- `supervised-perceptron` — Perceptron (planned)
+- `supervised-logistic-regression-sigmoid-and-log-odds` — Logistic Regression, sigmoid and log odds (planned)
+- `supervised-maximum-likelihood-and-binary-cross-entropy` — Maximum Likelihood and Binary Cross Entropy (planned)
+- `supervised-multiclass-classification-and-softmax` — Multiclass Classification and softmax (planned)
+- `supervised-decision-thresholds` — Decision Thresholds (planned)
+
+### Additional supervised models
+
+- `supervised-k-nearest-neighbors` — K-Nearest Neighbors (planned)
+- `supervised-support-vector-machines-and-kernels` — Support Vector Machines and kernels (planned)
+- `supervised-naive-bayes` — Naive Bayes (planned)
+
+### Regression metrics
+
+- `supervised-mae-mse-and-rmse` — MAE, MSE and RMSE (planned)
+- `supervised-r-squared-and-adjusted-r-squared` — R-squared and Adjusted R-squared (planned)
+
+### Classification metrics
+
+- `supervised-confusion-matrix-accuracy-and-specificity` — Confusion Matrix, accuracy and specificity (planned)
+- `supervised-precision-recall-and-f1` — Precision, recall and F1 (planned)
+- `supervised-roc-auc-and-pr-auc` — ROC-AUC and PR-AUC (planned)
+
+## Track 9: Trees and Ensemble Learning
+
+### Trees
+
+- `ensembles-decision-trees` — Decision Trees (planned)
+- `ensembles-entropy-gini-and-information-gain` — Entropy, Gini and Information Gain (planned)
+- `ensembles-tree-pruning` — Tree pruning (planned)
+
+### Bagging
+
+- `ensembles-voting` — Voting (planned)
+- `ensembles-bootstrap-sampling-and-bagging` — Bootstrap sampling and bagging (planned)
+- `ensembles-random-forest-and-out-of-bag-evaluation` — Random Forest and out-of-bag evaluation (planned)
+
+### Boosting and combination
+
+- `ensembles-adaboost` — AdaBoost (planned)
+- `ensembles-gradient-boosting` — Gradient Boosting (planned)
+- `ensembles-stacking-and-blending` — Stacking and blending (planned)
+- `ensembles-xgboost` — XGBoost (planned)
+- `ensembles-lightgbm` — LightGBM (planned)
+- `ensembles-catboost` — CatBoost (planned)
+
+## Track 10: Unsupervised Learning
+
+### Clustering
+
+- `unsupervised-distance-metrics` — Distance metrics (planned)
+- `unsupervised-k-means` — K-Means (planned)
+- `unsupervised-elbow-method-and-silhouette-score` — Elbow method and silhouette score (planned)
+- `unsupervised-hierarchical-clustering-and-dendrogram` — Hierarchical clustering and dendrogram (planned)
+- `unsupervised-dbscan` — DBSCAN (planned)
+- `unsupervised-gaussian-mixture-models` — Gaussian Mixture Models (planned)
+
+### Anomaly detection
+
+- `unsupervised-isolation-forest` — Isolation Forest (planned)
+- `unsupervised-local-outlier-factor` — Local Outlier Factor (planned)
+- `unsupervised-one-class-svm` — One-Class SVM (planned)
+
+## Track 11: Model Evaluation and Optimization
+
+### Validation
+
+- `evaluation-train-validation-test-splitting` — Train-validation-test splitting (planned)
+- `evaluation-k-fold-and-stratified-k-fold` — K-Fold and Stratified K-Fold (planned)
+- `evaluation-time-series-validation` — Time-series validation (planned)
+- `evaluation-cross-validation` — Cross-validation (planned)
+- `evaluation-learning-curves-and-validation-curves` — Learning curves and validation curves (planned)
+
+### Search and decisions
+
+- `evaluation-grid-search-and-random-search` — Grid Search and Random Search (planned)
+- `evaluation-bayesian-optimization-and-optuna` — Bayesian Optimization and Optuna (planned)
+- `evaluation-class-imbalance-and-class-weights` — Class imbalance and class weights (planned)
+- `evaluation-undersampling-oversampling-and-smote` — Undersampling, oversampling and SMOTE (planned)
+- `evaluation-threshold-tuning` — Threshold tuning (planned)
+- `evaluation-calibration` — Calibration (planned)
+- `evaluation-model-selection` — Model selection (planned)
+
+## Track 12: Deep Learning
+
+### Neural foundations
+
+- `deep-learning-artificial-neurons-and-perceptrons` — Artificial neurons and perceptrons (planned)
+- `deep-learning-neural-networks-and-forward-propagation` — Neural networks and forward propagation (planned)
+- `deep-learning-backpropagation-and-chain-rule` — Backpropagation and chain rule (published)
+- `deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax` — Sigmoid, tanh, ReLU, Leaky ReLU, GELU and softmax (planned)
+- `deep-learning-loss-functions` — Loss functions (planned)
+
+### Training
+
+- `deep-learning-sgd-momentum-and-rmsprop` — SGD, Momentum and RMSProp (planned)
+- `deep-learning-adam-and-adamw` — Adam and AdamW (planned)
+- `deep-learning-weight-initialization` — Weight initialization (planned)
+- `deep-learning-dropout-and-regularization` — Dropout and regularization (planned)
+- `deep-learning-batch-normalization-and-layer-normalization` — Batch normalization and layer normalization (planned)
+- `deep-learning-pytorch` — PyTorch (planned)
+- `deep-learning-tensorflow-and-keras` — TensorFlow and Keras (planned)
+
+### Architectures
+
+- `deep-learning-cnn` — CNN (planned)
+- `deep-learning-rnn` — RNN (planned)
+- `deep-learning-lstm-and-gru` — LSTM and GRU (planned)
+- `deep-learning-attention` — Attention (planned)
+- `deep-learning-transformers` — Transformers (planned)
+
+## Track 13: NLP and Generative AI
+
+### Classical NLP
+
+- `nlp-generative-text-preprocessing-stemming-and-lemmatization` — Text preprocessing, stemming and lemmatization (planned)
+- `nlp-generative-tokenization-and-n-grams` — Tokenization and N-grams (planned)
+- `nlp-generative-bag-of-words-and-tf-idf` — Bag of Words and TF-IDF (planned)
+- `nlp-generative-word2vec-glove-and-embeddings` — Word2Vec, GloVe and embeddings (planned)
+- `nlp-generative-text-classification-and-sentiment-analysis` — Text classification and sentiment analysis (planned)
+
+### Language models
+
+- `nlp-generative-transformers-and-bert` — Transformers and BERT (planned)
+- `nlp-generative-llm-fundamentals-and-tokenization` — LLM fundamentals and tokenization (planned)
+- `nlp-generative-attention-and-pretraining` — Attention and pretraining (planned)
+- `nlp-generative-fine-tuning` — Fine-tuning (planned)
+- `nlp-generative-prompt-engineering` — Prompt engineering (planned)
+
+### Retrieval systems
+
+- `nlp-generative-semantic-search-and-vector-databases` — Semantic search and vector databases (planned)
+- `nlp-generative-rag-architecture` — RAG architecture (planned)
+- `nlp-generative-chunking-and-retrieval` — Chunking and retrieval (planned)
+- `nlp-generative-reranking` — Reranking (planned)
+- `nlp-generative-rag-evaluation` — RAG evaluation (published)
+- `nlp-generative-hallucinations-and-guardrails` — Hallucinations and guardrails (planned)
+- `nlp-generative-llm-deployment` — LLM deployment (planned)
+
+## Track 14: Specialized ML
+
+### Computer Vision
+
+- `specialized-image-processing-pixels-and-channels` — Image processing, pixels and channels (planned)
+- `specialized-convolution-kernels-and-pooling` — Convolution, kernels and pooling (planned)
+- `specialized-cnn-classification` — CNN classification (planned)
+- `specialized-object-detection` — Object detection (planned)
+- `specialized-segmentation` — Segmentation (planned)
+- `specialized-transfer-learning` — Transfer learning (planned)
+
+### Time Series
+
+- `specialized-trend-seasonality-and-stationarity` — Trend, seasonality and stationarity (planned)
+- `specialized-autocorrelation-and-differencing` — Autocorrelation and differencing (planned)
+- `specialized-lag-features` — Lag features (planned)
+- `specialized-arima-and-sarima` — ARIMA and SARIMA (planned)
+- `specialized-forecasting-and-evaluation` — Forecasting and evaluation (planned)
+
+### Recommendation Systems
+
+- `specialized-content-based-filtering` — Content-based filtering (planned)
+- `specialized-collaborative-filtering-and-user-item-matrices` — Collaborative filtering and user-item matrices (planned)
+- `specialized-similarity` — Similarity (planned)
+- `specialized-matrix-factorization` — Matrix factorization (planned)
+- `specialized-ranking-metrics` — Ranking metrics (planned)
+
+### Reinforcement Learning
+
+- `specialized-agent-environment-states-actions-and-rewards` — Agent, environment, states, actions and rewards (planned)
+- `specialized-policies-and-mdp` — Policies and MDP (planned)
+- `specialized-q-learning` — Q-learning (planned)
+- `specialized-exploration-and-exploitation` — Exploration and exploitation (planned)
+- `specialized-deep-q-networks` — Deep Q Networks (planned)
+
+## Track 15: Software Engineering for ML
+
+### Engineering foundations
+
+- `software-engineering-data-structures` — Data structures (planned)
+- `software-engineering-algorithms-and-big-o` — Algorithms and Big O (planned)
+- `software-engineering-git-and-github` — Git and GitHub (planned)
+- `software-engineering-clean-code-and-project-architecture` — Clean code and project architecture (planned)
+- `software-engineering-unit-tests-and-integration-tests` — Unit tests and integration tests (planned)
+
+### Service engineering
+
+- `software-engineering-apis-and-rest` — APIs and REST (planned)
+- `software-engineering-fastapi-and-pydantic` — FastAPI and Pydantic (planned)
+- `software-engineering-logging-and-configuration` — Logging and configuration (planned)
+- `software-engineering-dependency-management` — Dependency management (planned)
+- `software-engineering-debugging` — Debugging (planned)
+
+## Track 16: MLOps and Production Engineering
+
+### Artifacts and inference
+
+- `mlops-ml-lifecycle-in-production` — ML lifecycle in production (planned)
+- `mlops-model-serialization` — Model serialization (published)
+- `mlops-batch-inference-and-real-time-inference` — Batch inference and real-time inference (planned)
+- `mlops-docker-and-containers` — Docker and containers (planned)
+- `mlops-mlflow-experiment-tracking-and-model-registry` — MLflow, experiment tracking and model registry (planned)
+- `mlops-dvc-and-dataset-versioning` — DVC and dataset versioning (planned)
+
+### Delivery infrastructure
+
+- `mlops-ci-cd-and-deployment` — CI/CD and deployment (planned)
+- `mlops-cloud-fundamentals-aws-azure-and-google-cloud` — Cloud fundamentals, AWS, Azure and Google Cloud (planned)
+- `mlops-workflow-orchestration-airflow-and-prefect` — Workflow orchestration, Airflow and Prefect (planned)
+
+### Operations and systems
+
+- `mlops-model-monitoring-data-drift-and-concept-drift` — Model monitoring, data drift and concept drift (planned)
+- `mlops-retraining` — Retraining (planned)
+- `mlops-logging-and-alerting` — Logging and alerting (planned)
+- `mlops-model-rollback` — Model rollback (planned)
+- `mlops-feature-stores` — Feature stores (planned)
+- `mlops-ml-system-design-and-scalability` — ML system design and scalability (planned)
+- `mlops-security-and-responsible-ai` — Security and Responsible AI (planned)
+
+## Track 17: Projects and Interviews
+
+### Practice projects
+
+- `portfolio-python-projects` — Python projects (planned)
+- `portfolio-data-analysis-projects` — Data analysis projects (planned)
+- `portfolio-sql-projects` — SQL projects (planned)
+- `portfolio-regression-projects` — Regression projects (planned)
+- `portfolio-classification-projects` — Classification projects (planned)
+- `portfolio-clustering-projects` — Clustering projects (planned)
+- `portfolio-nlp-projects` — NLP projects (planned)
+- `portfolio-deep-learning-projects` — Deep Learning projects (planned)
+- `portfolio-time-series-projects` — Time Series projects (planned)
+- `portfolio-production-ml-projects` — Production ML projects (planned)
+
+### Career preparation
+
+- `portfolio-ml-system-design` — ML system design (planned)
+- `portfolio-interview-questions` — Interview questions (planned)
+- `portfolio-resume-projects-and-github-portfolio` — Resume projects and GitHub portfolio (planned)

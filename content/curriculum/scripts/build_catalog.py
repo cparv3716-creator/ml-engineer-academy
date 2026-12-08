@@ -43,6 +43,7 @@ Nonlinear representations|t-SNE; UMAP
 supervised|Supervised Machine Learning
 Regression|Simple Linear Regression; Multiple Linear Regression and Ordinary Least Squares; Polynomial Regression; Ridge, Lasso and ElasticNet; Gradient Descent; SGD and Mini-batch Gradient Descent
 Classification|Perceptron; Logistic Regression, sigmoid and log odds; Maximum Likelihood and Binary Cross Entropy; Multiclass Classification and softmax; Decision Thresholds
+Additional supervised models|K-Nearest Neighbors; Support Vector Machines and kernels; Naive Bayes
 Regression metrics|MAE, MSE and RMSE; R-squared and Adjusted R-squared
 Classification metrics|Confusion Matrix, accuracy and specificity; Precision, recall and F1; ROC-AUC and PR-AUC
 ensembles|Trees and Ensemble Learning
@@ -100,7 +101,13 @@ def build():
             for title in right.split('; '):
                 lid = f"{t['id']}-{slug(title)}"
                 lesson = dict(id=lid, title=title, slug=lid, level='beginner' if t['order'] < 3 else 'intermediate' if t['order'] < 12 else 'advanced', estimatedMinutes=60, status='planned', prerequisites=[], path=f"lessons/{t['id']}/{lid}.mdx", topics=[x.strip() for x in title.split(',')])
-                module['lessons'].append(authored.get(lid, lesson))
+                if lid == 'python-python-introduction':
+                    lesson['topics'] = ['Python introduction','Python syntax','Source code and interpreter','Scripts and notebooks']
+                elif lid == 'data-tools-sql':
+                    lesson['topics'] = ['SQL','SELECT and filtering','GROUP BY and HAVING','Joins','NULL semantics','Window functions','Indexes and query plans','Parameterized queries']
+                selected = authored.get(lid, lesson)
+                selected['topics'] = lesson['topics']
+                module['lessons'].append(selected)
             t['modules'].append(module)
     # Prerequisites mean prior instruction, not a claim that all preceding tracks are mandatory.
     anchors = {t['id']: t['modules'][-1]['lessons'][-1]['id'] for t in tracks}
@@ -113,11 +120,19 @@ def build():
                     l['prerequisites'] = [previous] if previous else [anchors[x] for x in dependencies.get(t['id'], [])]
                 previous = l['id']
         (ROOT / 'tracks').mkdir(exist_ok=True)
-        (ROOT / 'tracks' / f"{t['id']}.json").write_text(json.dumps(t, indent=2) + '\n', encoding='utf-8')
+        (ROOT / 'tracks' / f"{t['id']}.json").write_text(json.dumps(t, indent=2) + '\n', encoding='utf-8', newline='\n')
     manifest = dict(schemaVersion='1.0.0', tracks=tracks)
-    old_path.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    old_path.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8', newline='\n')
     graph = {l['id']: l['prerequisites'] for t in tracks for m in t['modules'] for l in m['lessons']}
-    (ROOT / 'prerequisites.json').write_text(json.dumps(graph, indent=2) + '\n', encoding='utf-8')
+    (ROOT / 'prerequisites.json').write_text(json.dumps(graph, indent=2) + '\n', encoding='utf-8', newline='\n')
+    lines = ['# Complete master curriculum taxonomy', '', 'The manifest is authoritative. Status is shown for each lesson; a planned entry is not a delivered lesson.', '']
+    for t in tracks:
+        lines.extend([f"## Track {t['order']}: {t['title']}", ''])
+        for m in t['modules']:
+            lines.extend([f"### {m['title']}", ''])
+            lines.extend(f"- `{l['id']}` — {l['title']} ({l['status']})" for l in m['lessons'])
+            lines.append('')
+    (ROOT/'taxonomy.md').write_text('\n'.join(lines),encoding='utf-8', newline='\n')
     return manifest
 
 

@@ -1,0 +1,163 @@
+---
+id: supervised-simple-linear-regression
+title: "Simple linear regression: derive, fit and diagnose"
+status: published
+---
+
+# Simple linear regression: derive, fit and diagnose
+
+## Introduction
+Linear regression fits a straight-line relationship between one numeric feature and a numeric target. We derive least squares, solve a tiny example by hand and compare closed-form fitting with gradient descent. A perfect fit on three teaching points is a calculation check, not evidence of predictive quality.
+
+## Learning objectives
+- `linear-regression-apply`: derive intercept and slope, compute both gradients, and verify equivalent fitted predictions across implementations.
+- State the assumptions needed for fitting versus statistical inference and evaluate on held-out data.
+
+## Prerequisites
+Functions, arithmetic means, NumPy arrays and derivatives. Read `mathematics-limits-and-derivatives`. The matrix formulation is explained here; later linear-algebra lessons deepen numerical rank and SVD.
+
+## Why the concept exists
+Rules such as “every extra unit adds the same expected amount” provide a simple baseline. Fitting their coefficients from data gives an interpretable starting point before more flexible models. A baseline reveals whether complexity is helping.
+
+## Real-world motivation
+Predicting energy usage from a temperature measurement can guide planning, but weather, building size and season can confound a one-feature model. Start with a transparent relationship, inspect residuals and expand the model only when justified.
+
+## Intuitive explanation
+A slope tilts the line; an intercept moves it vertically. Each point leaves a vertical residual between its observed value and the line. Least squares chooses the line whose squared vertical gaps have the smallest average.
+
+## Detailed theory
+Squaring makes positive and negative residuals contribute positively and penalizes large errors strongly. It yields a smooth convex objective for a linear model. It is not universally optimal: absolute error is less sensitive to extreme residuals. Under independent Gaussian errors with constant variance, minimizing squared error is also maximum likelihood for the regression coefficients.
+
+Ordinary least squares can be fit without assuming Gaussian errors. Normality becomes relevant to particular finite-sample inferential statements. Reliable uncertainty statements also require attention to dependence, heteroscedasticity, sampling and model specification. Prediction alone still requires representative validation.
+
+## Mathematical formulation
+For observations $(x_i,y_i)$, predict $\hat y_i=wx_i+b$. Minimize
+
+$$J(w,b)=\frac1n\sum_{i=1}^{n}(y_i-wx_i-b)^2.$$
+
+Its gradients are
+
+$$\frac{\partial J}{\partial w}=\frac2n\sum_i(wx_i+b-y_i)x_i,\qquad
+\frac{\partial J}{\partial b}=\frac2n\sum_i(wx_i+b-y_i).$$
+
+When feature variance is positive, the solution is
+
+$$w=\frac{\sum_i(x_i-\bar x)(y_i-\bar y)}{\sum_i(x_i-\bar x)^2},\qquad b=\bar y-w\bar x.$$
+
+## Explanation of every symbol
+$n>0$ is the observation count; $i$ indexes observations; $x_i$ is the feature; $y_i$ is the observed target; $\hat y_i$ is its prediction. $w$ is slope, $b$ intercept and $J$ mean squared error. $\bar x$ and $\bar y$ are sample means. Partial derivatives vary one parameter while holding the other fixed. $\eta$ below is a positive learning rate.
+
+## Step-by-step derivation
+Define $r_i=wx_i+b-y_i$. Squared error is unchanged by reversing residual sign. Differentiating $r_i^2$ by the chain rule gives $2r_ix_i$ with respect to $w$, and $2r_i$ with respect to $b$. Sum and divide by $n$ to obtain the gradients.
+
+Set the intercept gradient to zero: $\sum_i(wx_i+b-y_i)=0$. Thus $nw\bar x+nb-n\bar y=0$, or $b=\bar y-w\bar x$. Substitute into the slope condition. Each residual becomes $w(x_i-\bar x)-(y_i-\bar y)$. Since centered values sum to zero, the slope equation reduces to $w\sum_i(x_i-\bar x)^2=\sum_i(x_i-\bar x)(y_i-\bar y)$. Divide by the strictly positive denominator.
+
+For multiple features, augment the design matrix with a column of ones: $A\theta\approx y$, where $\theta$ contains intercept and slopes. Stationarity gives $A^TA\theta=A^Ty$. The expression $(A^TA)^{-1}A^Ty$ requires full column rank. In software prefer QR/SVD-based least squares rather than forming an inverse; the normal equations can worsen conditioning.
+
+Gradient descent instead repeatedly uses $w\leftarrow w-\eta\partial J/\partial w$ and $b\leftarrow b-\eta\partial J/\partial b$, using both gradients evaluated at the old parameters. It approaches a solution iteratively, depends on learning rate and scaling, and extends to models without a convenient closed-form minimizer.
+
+## Solved numerical example
+Use $x=[1,2,3]$ and $y=[2,3,4]$. Means are 2 and 3. Centered feature values are -1,0,1, matching centered targets. The numerator is 2 and denominator 2, so $w=1$ and $b=1$. Predictions are 2,3,4 and MSE is zero.
+
+At $w=b=0$, slope gradient is $(2/3)(-2-6-12)=-40/3$ and intercept gradient is $(2/3)(-2-3-4)=-6$. With $\eta=0.1$, the first simultaneous update gives $w=4/3$ and $b=0.6$. This is an intermediate point, not the exact solution. A later update can change both parameters in different directions.
+
+## Python implementation from scratch
+```python
+x, y = [1., 2., 3.], [2., 3., 4.]
+mx, my = sum(x)/len(x), sum(y)/len(y)
+denominator = sum((v-mx)**2 for v in x)
+if denominator == 0:
+    raise ValueError('slope is not identified for a constant feature')
+w = sum((a-mx)*(b-my) for a,b in zip(x,y,strict=True)) / denominator
+b = my-w*mx
+assert (w,b) == (1.,1.)
+assert [w*v+b for v in x] == y
+```
+
+## NumPy implementation
+```python
+import numpy as np
+x = np.array([1., 2., 3.]); y = x+1
+a = np.column_stack([np.ones_like(x), x])
+theta, _, rank, _ = np.linalg.lstsq(a,y,rcond=None)
+assert rank == 2
+np.testing.assert_allclose(theta,[1,1],atol=1e-12)
+v = np.zeros(2)
+for _ in range(5000):
+    gradient = 2 * a.T @ (a @ v-y) / len(y)
+    v -= 0.05*gradient
+np.testing.assert_allclose(v,theta,atol=1e-6)
+h = 1e-5
+start = np.array([0.3, -0.2])
+def loss(t):
+    return np.mean((a @ t-y)**2)
+numeric = np.array([(loss(start+h*np.eye(2)[j])-loss(start-h*np.eye(2)[j]))/(2*h) for j in range(2)])
+np.testing.assert_allclose(numeric,2*a.T@(a@start-y)/len(y),rtol=1e-8)
+```
+
+## Professional library implementation
+```python
+import numpy as np
+from sklearn.linear_model import LinearRegression
+x = np.array([1.,2.,3.]).reshape(-1,1)
+y = np.array([2.,3.,4.])
+model = LinearRegression().fit(x,y)
+np.testing.assert_allclose(model.coef_,[1.])
+np.testing.assert_allclose(model.intercept_,1.)
+np.testing.assert_allclose(model.predict([[4.]]),[5.])
+```
+
+## Output interpretation
+Each block passes silently. Slope 1 means a one-unit feature increase changes the fitted target by one unit. Intercept 1 is the prediction at zero, which lies outside these training features and may lack a meaningful real-world interpretation. The value 5 at feature 4 is extrapolation from three perfectly aligned teaching points.
+
+## Visualization
+```text
+y
+4 |       ●
+3 |    ●       fitted line y=x+1
+2 | ●
+  +---------- x
+    1  2  3
+```
+On real data plot observed versus predicted values and residuals versus fitted values. A curve in residuals suggests missing structure; changing spread suggests nonconstant variance. Neither chart alone proves causality or model validity.
+
+## Practical implications
+Split before learning transformations. Use cross-validation for model selection and reserve a final test set. Report MAE or RMSE with target units; MSE has squared units. Compare against a mean-prediction baseline, inspect subgroup errors and avoid deploying solely because training loss is small.
+
+## Assumptions
+Identifying a unique simple-regression slope requires a nonconstant feature. The fit minimizes squared residuals for the provided observations. Interpreting coefficients causally needs additional identification assumptions. Classical inferential guarantees require stronger error and sampling conditions than merely obtaining an OLS fit.
+
+## Advantages
+Fast fitting, transparent coefficients and a convex objective make linear regression a useful baseline and a foundation for learning optimization.
+
+## Limitations
+Outliers can dominate squared loss. Collinearity destabilizes coefficients. A straight-line form can underfit nonlinear relationships. Extrapolation may fail even with a strong interpolation fit.
+
+## Common mistakes
+Do not compute an inverse just because a textbook writes one. Do not confuse correlation with causation. Do not update the intercept gradient using an already-updated slope in a supposedly simultaneous step. Do not infer generalization from the perfect teaching fit.
+
+## Comparison with alternatives
+Ridge penalizes squared coefficient size and helps unstable fits; Lasso can produce zeros. Polynomial features expand the representation while remaining linear in coefficients. Trees learn nonlinear partitions with different extrapolation behavior. Use validation to compare, with consistent preprocessing and metrics.
+
+## Coding exercises
+`linear-regression-coding` (intermediate): replace targets with [2,2,5]. Derive the hand solution and compare all three implementations. Answer: mean target is 3, cross-product numerator 3, denominator 2, so slope 1.5 and intercept 0. Predictions are [1.5,3,4.5]; MSE is 0.5.
+
+## Mathematical exercises
+`linear-regression-math` (advanced): why is the objective convex? Answer: in matrix form its Hessian is $2A^TA/n$. For any vector $z$, $z^T(2A^TA/n)z=2\|Az\|^2/n\ge0$. It is positive definite, hence the minimizer unique, when columns of $A$ are linearly independent.
+
+## Quiz with answer explanations
+`linear-regression-quiz`: if every feature value is 2, is the slope uniquely determined? A: yes; B: no. Answer B. Only the combination $2w+b$ affects predictions. Infinitely many slope/intercept pairs give the same fitted constant, and the centered feature denominator is zero.
+
+## Real-world mini-project
+Build a leakage-safe regression baseline using a public dataset with recorded provenance. Deliver train/validation/test policy, baseline comparison, coefficients, residual plots and error analysis. Explain sampling limits and avoid treating coefficients as causal effects.
+
+## Interview questions
+Why can normal equations be numerically fragile? Answer: forming $A^TA$ can square the condition number in the 2-norm for full-rank designs. QR or SVD-based least squares avoids explicitly constructing its inverse and handles rank information more reliably.
+
+## Revision summary
+Squared residuals yield explicit gradients. Set both gradients to zero for the closed form; descend iteratively when useful. Check rank, numerical behavior and held-out performance separately.
+
+## Further reading
+- [Scikit-learn linear models](https://scikit-learn.org/stable/modules/linear_model.html).
+- [An Introduction to Statistical Learning](https://www.statlearning.com/), linear regression chapter.
+- [CampusX: mathematical formulation and scratch coding](https://www.youtube.com/watch?v=dXHIDLPKdmA), supplementary viewing; no transcript copied.

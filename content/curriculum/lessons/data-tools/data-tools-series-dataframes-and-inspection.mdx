@@ -1,0 +1,184 @@
+---
+id: data-tools-series-dataframes-and-inspection
+title: "Pandas: trustworthy tabular analysis"
+status: published
+---
+
+# Pandas: trustworthy tabular analysis
+
+## Introduction
+Pandas adds labels, mixed column types and missing-value operations to numerical computation. This consolidated guide follows the supplied CSV from loading to a checked report. It also introduces joins, grouping, reshaping, date operations and storage formats. The other Pandas catalog entries reserve deeper standalone labs.
+
+## Learning objectives
+- `pandas-audit-apply`: load a CSV, inspect its schema, preserve missingness and produce verified grouped summaries.
+- Explain label versus positional selection, join cardinality and aggregation versus transform.
+
+## Prerequisites
+Python dictionaries, lists, functions, file paths and basic means. Install Pandas into your active environment. Run blocks from `content/curriculum`, the working directory used by the validator. The fixture is synthetic and described in `datasets/README.md`.
+
+## Why the concept exists
+A raw nested list does not name columns or align records by key. A DataFrame provides a two-dimensional labeled table; a Series provides a one-dimensional labeled array. Each column has a dtype and can represent missingness. Explicit structure makes analysis more inspectable, but implicit alignment can also surprise you.
+
+## Real-world motivation
+Suppose an educator wants a cohort summary of observed study minutes. A missing duration is unknown; zero means no recorded study time. Counting both as zero changes the answer. Repeated learners mean sessions are not independent people. An honest report distinguishes all three issues.
+
+## Intuitive explanation
+Think of a DataFrame as named columns sharing a row index. The index labels rows; it is not necessarily a unique database key. Operations between Series align by index labels. Use `reset_index` or explicit keys deliberately rather than hoping current row positions match.
+
+## Detailed theory
+`read_csv` infers types unless told otherwise; inspect `head()`, `info()`, `dtypes`, `shape`, `describe()` and `isna().sum()` before analysis. `df['minutes']` returns a Series; `df[['minutes']]` returns a DataFrame. `loc` selects by labels and includes both endpoints in a label slice. `iloc` selects positions with an exclusive stop. Boolean filtering combines parenthesized conditions with `&`/`|`.
+
+`drop_duplicates(subset=...)` requires a domain-specific policy: duplicated people are not necessarily duplicated events. `groupby().agg()` reduces rows to groups; `transform()` broadcasts group results back to original rows. `apply()` handles custom logic but often costs more and hides structure compared with vectorized arithmetic and dedicated aggregation.
+
+`merge` matches explicit keys; `join` is often index-oriented; `concat` stacks objects along an axis. Many-to-many merges can multiply rows. Use `validate='many_to_one'` or another expected cardinality and `indicator=True` for audits. `pivot` requires unique index/column combinations; `pivot_table` aggregates duplicates with an explicit aggregation function.
+
+Parse dates with `to_datetime` or `read_csv(parse_dates=...)`; use `.dt` to extract fields. Define timezone semantics for timestamps before combining systems. For memory, select needed columns, use nullable integers when missing values matter, categorize repeated labels after inspection, and measure `memory_usage(deep=True)`. Downcasting without range and precision checks can corrupt values.
+
+## Mathematical formulation
+For group $g$, summarize only observed values:
+
+$$\bar{x}_g=\frac{\sum_{i\in O_g} x_i}{|O_g|}.$$
+
+The missing fraction is $m_g=(N_g-|O_g|)/N_g$ when $N_g>0$.
+
+## Explanation of every symbol
+$g$ is a cohort; $N_g$ counts all its rows; $O_g$ is the set of rows with observed minutes; $|O_g|$ is its size; $x_i$ is observed minutes for row $i$. $\bar{x}_g$ is the observed-value mean, not necessarily the mean of the unobserved population. $m_g$ describes missingness, not why it occurred.
+
+## Step-by-step derivation
+Count all rows for the denominator of missingness. Separately count observed durations. Sum those durations and divide by the observed count to compute the observed mean. This gives each known observation equal weight and avoids inventing a value for an empty field. If no duration is observed, the mean is undefined; Pandas represents that as missing. Estimating a population mean from this statistic needs assumptions about sampling and missingness.
+
+## Solved numerical example
+Cohort A has minutes 30,45,missing: sum 75, observed count 2, mean 37.5 and missing fraction 1/3. Cohort B has 60,0,45: sum 105, observed count 3 and mean 35. Overall observed mean is 180/5=36, not the unweighted mean of cohort means 36.25. Group sizes differ.
+
+## Python implementation from scratch
+```python
+import csv
+with open('datasets/study_sessions.csv', encoding='utf-8', newline='') as handle:
+    rows = list(csv.DictReader(handle))
+observed = [float(row['minutes']) for row in rows if row['minutes'] != '']
+assert len(rows) == 6
+assert len(observed) == 5
+assert sum(observed) / len(observed) == 36.0
+```
+
+## NumPy implementation
+```python
+import numpy as np
+minutes = np.array([30, 45, np.nan, 60, 0, 45], dtype=float)
+assert np.isnan(minutes).sum() == 1
+assert np.nanmean(minutes) == 36.0
+assert np.isnan(minutes.mean())
+```
+
+## Professional library implementation
+```python
+import pandas as pd
+df = pd.read_csv('datasets/study_sessions.csv', parse_dates=['date'])
+assert df.shape == (6, 6)
+preview = df.head(2)
+assert preview['session_id'].tolist() == ['s1', 's2']
+description = df.describe()
+assert description.loc['count', 'minutes'] == 5
+missing_counts = df.isna().sum()
+assert missing_counts['minutes'] == 1 and missing_counts['score'] == 1
+assert df['session_id'].is_unique
+assert df['minutes'].count() == 5
+assert df['minutes'].mean() == 36.0
+assert df.loc[0, 'learner'] == 'Ada'
+assert df.iloc[1, 1] == 'Bo'
+selected = df.loc[(df['minutes'] >= 30) & df['score'].notna()]
+assert len(selected) == 3
+ordered = df.sort_values(['date', 'session_id'])
+assert ordered.iloc[0]['session_id'] == 's1'
+summary = df.groupby('cohort').agg(rows=('session_id', 'size'),
+    observed=('minutes', 'count'), mean_minutes=('minutes', 'mean'))
+assert summary.loc['A', 'mean_minutes'] == 37.5
+assert summary.loc['B', 'mean_minutes'] == 35.0
+df['cohort_mean'] = df.groupby('cohort')['minutes'].transform('mean')
+assert df.loc[2, 'cohort_mean'] == 37.5
+metadata = pd.DataFrame({'cohort': ['A', 'B'], 'mentor': ['M1', 'M2']})
+joined = df.merge(metadata, on='cohort', how='left', validate='many_to_one', indicator=True)
+assert len(joined) == len(df) and joined['_merge'].eq('both').all()
+indexed = df.set_index('cohort').join(metadata.set_index('cohort'), how='left', validate='many_to_one')
+assert indexed['mentor'].notna().all()
+restacked = pd.concat([df.iloc[:3], df.iloc[3:]], ignore_index=True)
+pd.testing.assert_frame_equal(restacked, df)
+pivot = df.pivot_table(index='date', columns='cohort', values='minutes', aggfunc='sum')
+assert pivot.loc[pd.Timestamp('2026-01-01'), 'A'] == 75
+assert df['date'].dt.day.tolist() == [1, 1, 2, 2, 3, 3]
+assert df.duplicated(subset=['session_id']).sum() == 0
+assert df['minutes'].apply(lambda x: x * 2).equals(df['minutes'] * 2)
+assert df.memory_usage(deep=True).sum() > 0
+```
+
+Keep cleaning policies explicit. This example removes an intentionally duplicated event, retains true zero, and demonstrates an inspected categorical representation. The imputation mean below is illustrative EDA only; model preprocessing must fit on training rows.
+
+```python
+import pandas as pd
+df = pd.read_csv('datasets/study_sessions.csv')
+duplicated = pd.concat([df, df.iloc[[0]]], ignore_index=True)
+assert len(duplicated) == 7
+restored = duplicated.drop_duplicates(subset=['session_id'], keep='first')
+assert len(restored) == 6
+assert df.dropna(subset=['minutes']).shape[0] == 5
+filled = df['minutes'].fillna(df['minutes'].mean())
+assert filled.iloc[2] == 36 and filled.iloc[4] == 0
+category = df['cohort'].astype('category')
+assert len(category.cat.categories) == 2
+df.loc[df['minutes'].eq(0), 'learner'] = 'Dee'
+assert df.loc[4, 'learner'] == 'Dee'
+```
+
+## Output interpretation
+All assertions complete without printing. The key outputs are six sessions, five observed durations, an observed mean of 36 and cohort means 37.5/35. `cohort_mean` is known for the row with missing minutes because transform repeats its group's statistic. This is an illustration, not an endorsement of filling missing training features with full-dataset statistics.
+
+## Visualization
+```text
+CSV → inspect types and keys → audit missingness → select → group → report
+cohort A: 30 45 ?      mean of known values = 37.5
+cohort B: 60  0 45     mean of known values = 35.0
+```
+For a report, plot observed minutes by cohort and display missing counts separately. A bar of means alone conceals sample sizes and repeated learners. The visualization project supplies runnable plotting code.
+
+## Practical implications
+Use `to_csv(path, index=False)` and `to_json(path, orient='records', date_format='iso')` for common interchange. Read records JSON with `read_json(path, orient='records')`. Excel uses `read_excel`/`to_excel` and an engine such as openpyxl, which is an optional dependency. Parquet uses `read_parquet`/`to_parquet` and an engine such as pyarrow; it usually preserves types more faithfully than CSV. Verify round-tripped types and missing values rather than assuming equality. The project code tests JSON and SQL round trips; optional Excel/Parquet engines are not required by the core checks.
+
+For SQL, use parameterized queries with a supported connection. `pd.read_sql_query(query, connection, params=...)` returns a DataFrame; `to_sql` writes a table. Never interpolate untrusted values into SQL. SQLAlchemy manages database dialects and connections; SQLite suffices for the included offline project.
+
+## Assumptions
+The fixture uses decimal numeric fields, UTF-8 text and ISO dates. Empty numeric fields indicate missing observations. Each session key is unique. No claim of representative sampling or independent learners is made.
+
+## Advantages
+Named columns, labeled selection and built-in missingness operations make small-to-medium tabular analyses concise and auditable. Group operations express the intended level of aggregation directly.
+
+## Limitations
+Pandas is primarily an in-memory tool. Use column projection, chunks, database aggregation or another execution engine for data beyond available memory. An index does not enforce all database constraints. Accurate syntax cannot repair invalid sampling or leaked labels.
+
+## Common mistakes
+Use `.loc[mask, 'column'] = value` for explicit assignment rather than chained indexing. GroupBy `size` counts rows while `count` excludes missing values; DataFrame `size` instead counts all cells. Sums of all-missing groups can default to zero: choose a `min_count=1` policy where missingness must remain visible. Do not drop all rows with missing values without examining bias. Do not merge on accidental common column names; supply `on` explicitly. Group means computed before a split can leak held-out information.
+
+## Comparison with alternatives
+`csv` streams lightweight records with explicit parsing. NumPy provides typed numerical operations without column semantics. SQL provides declarative joins and aggregation near stored data. Pandas is useful for exploration and local transformations; use the storage and computation layer appropriate to the data size.
+
+## Coding exercises
+`pandas-audit-coding` (intermediate): report missing scores by cohort and export the report to CSV without an index column. Answer: group by cohort and aggregate `size` and score `count`, subtract observed from total; B has one missing score and A has none. Keep a unique session count alongside row count to catch duplicated joins.
+
+## Mathematical exercises
+`pandas-audit-math` (intermediate): how do you recover the overall mean from cohort means? Answer: weight each mean by its observed count: $(2\cdot37.5+3\cdot35)/5=36$. Weighting by total rows would be wrong for this observed-value statistic.
+
+## Quiz with answer explanations
+`pandas-audit-quiz`: to return one group mean per original row, choose A: agg, B: transform, C: drop_duplicates. Answer B. Transform preserves the original row alignment; aggregation reduces to one record per group, and deduplication does not compute a mean.
+
+## Real-world mini-project
+Complete `projects/csv-analysis`. Deliver a provenance note, schema checks, missingness report, grouped summary and reproducible command. Explain why six sessions do not imply six independent learners. Reject duplicate session IDs rather than silently discarding them.
+
+## Interview questions
+Why can a join change an analysis mean? Answer: duplicate keys can multiply selected rows and implicitly reweight observations. Check cardinality, unmatched records and row counts before aggregating.
+
+## Revision summary
+Inspect before transforming. Preserve zero-versus-missing semantics, select by the intended coordinate system, validate joins and show the denominator of every reported mean.
+
+## Further reading
+- [Pandas user guide](https://pandas.pydata.org/docs/user_guide/index.html), especially indexing, missing data, merging and groupby.
+- [Pandas IO tools](https://pandas.pydata.org/docs/user_guide/io.html).
+- [Python CSV documentation](https://docs.python.org/3/library/csv.html).

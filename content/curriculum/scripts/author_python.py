@@ -1,5 +1,6 @@
 """Reviewed first-fortnight lesson sources. Run after build_catalog.py."""
 import json
+import re
 from pathlib import Path
 from build_catalog import ROOT, build
 
@@ -70,8 +71,8 @@ dict(slug='conditions', goal='Write mutually exclusive branches and test boundar
 why='Input validation and model thresholds turn numeric values into actions. Boundary choices change how many cases are accepted.',
 intuition='A decision tree in code asks questions in order and follows the first true branch.',
 theory='if condition: starts a block. elif adds another test only when earlier tests failed; else handles all remaining cases. Four spaces are the conventional indentation. Truthiness treats zero, empty collections, None and False as false. Prefer explicit comparisons when zero is a meaningful observation. Validate preconditions before applying a business rule.',
-code='def decide(score):\n    if not 0 <= score <= 1:\n        return "invalid"\n    if score >= 0.7:\n        return "review"\n    elif score >= 0.3:\n        return "watch"\n    else:\n        return "pass"\n\nprint([decide(x) for x in [0.2, 0.3, 0.7, 1.1]])', output="['pass', 'watch', 'review', 'invalid']\n",
-interpret='The comparisons include 0.3 in watch and 0.7 in review. The returned decisions are illustrative policy outputs, not calibrated risk predictions.',
+code='score = 0.7\nif not 0 <= score <= 1:\n    decision = "invalid"\nelif score >= 0.7:\n    decision = "review"\nelif score >= 0.3:\n    decision = "watch"\nelse:\n    decision = "pass"\nprint(decision)', output='review\n',
+interpret='The score 0.7 belongs to review because the comparison includes equality. Change score to 0.2, 0.3 and 1.1 and rerun: expected decisions are pass, watch and invalid. These are illustrative policy outputs, not calibrated risk predictions.',
 mistake='Independent if blocks can all run; an if/elif chain selects one branch. IndentationErrors prevent execution. A NaN requires an explicit policy in production.',
 compare='Use a dictionary for exact category lookup; use branches for ranges and overlapping predicates with intentional priority.',
 exercise='Add tests for scores 0, 0.299, 0.3, 0.699, 0.7 and 1.', solution='Expected results are pass, pass, watch, watch, review, review. Test just below, exactly at and just above each threshold.',
@@ -326,15 +327,19 @@ Answer guidance: use the exact behavior in this lesson, give a concrete countere
 - [Built-in functions](https://docs.python.org/3/library/functions.html): signatures and return contracts.
 - Local reference: `references/python-builtins.md`.
 '''
-        path = ROOT / l['path']; path.parent.mkdir(parents=True, exist_ok=True); path.write_text(text, encoding='utf-8')
+        # MDX treats bare braces as JavaScript and '<' as JSX. Escape prose,
+        # leaving fenced examples and inline code byte-for-byte unchanged.
+        parts = re.split(r'(```[\s\S]*?```|`[^`\n]*`)', text)
+        text = ''.join(part if i % 2 else part.replace('{', r'\{').replace('}', r'\}').replace('<', '&lt;') for i,part in enumerate(parts))
+        path = ROOT / l['path']; path.parent.mkdir(parents=True, exist_ok=True); path.write_text(text, encoding='utf-8', newline='\n')
         examples.append(dict(id=lid+'-example', lesson=lid, code=d['code'], stdout=d['output'], dependencies=[]))
         questions.append(dict(id=lid+'-quiz', type='output-prediction', prompt=d['question'], answer=d['answer'], explanation=d['explanation'], difficulty='intermediate', lesson=lid, learningObjective=objective))
         for suffix, kind, prompt, answer in [('coding','coding',d['exercise'],d['solution']),('reasoning','mathematical',d['math'],d['math_answer']),('debug','debugging',d['mistake'],'Repair the specified mistake and show a failing case followed by a passing assertion. '+d['mistake'])]:
             exercises.append(dict(id=lid+'-'+suffix, type=kind, prompt=prompt, answer=answer, explanation=d['theory'], difficulty='beginner' if suffix!='debug' else 'intermediate', lesson=lid, learningObjective=objective))
     (ROOT/'quizzes').mkdir(exist_ok=True)
     for name, value in [('python-topic.json',questions),('python-exercises.json',exercises),('python-examples.json',examples)]:
-        (ROOT/'quizzes'/name).write_text(json.dumps(value,indent=2)+'\n',encoding='utf-8')
-    (ROOT/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+        (ROOT/'quizzes'/name).write_text(json.dumps(value,indent=2)+'\n',encoding='utf-8', newline='\n')
+    (ROOT/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8', newline='\n')
     build()  # Synchronize track mirrors and graph while preserving authored entries.
 
 

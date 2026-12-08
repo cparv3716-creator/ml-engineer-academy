@@ -37,7 +37,7 @@ pytestmark = [
 
 
 @pytest.fixture(scope="module")
-def live_api(tmp_path_factory):
+def live_api(tmp_path_factory, request):
     directory = tmp_path_factory.mktemp("live-api")
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = (
@@ -60,6 +60,12 @@ def live_api(tmp_path_factory):
         "MLEA_CONCURRENCY": "2",
         "MLEA_CORS_ORIGINS": '["http://localhost:3000"]',
     }
+    failure_mode = getattr(request, "param", None)
+    if failure_mode == "missing-image":
+        # A missing prebuilt image must fail closed; requests must never pull it.
+        environment["MLEA_PYTHON_IMAGE"] = f"mlea-missing-integration:{uuid4().hex}"
+    elif failure_mode == "missing-identity":
+        environment["MLEA_JWT_PUBLIC_KEY"] = ""
     processes = []
     handles = []
     api_root = Path(__file__).parents[1]
@@ -119,7 +125,11 @@ def live_api(tmp_path_factory):
                     directory,
                 )
                 try:
-                    if client.get("/api/v1/health/ready").status_code == 200:
+                    readiness = client.get("/api/v1/health/ready")
+                    expected = 503 if failure_mode == "missing-image" else 200
+                    if readiness.status_code == expected:
+                        assert readiness.json()["database"] is True
+                        assert readiness.json()["execution"] is (expected == 200)
                         break
                 except httpx.TransportError:
                     pass
@@ -189,7 +199,17 @@ def test_authenticated_http_execution(live_api, language, source):
 
 def test_live_auth_cors_and_artifact_ownership(live_api):
     client, bearer, _ = live_api
-    assert client.get("/api/v1/users/me").status_code == 401
+    browser = {"Origin": "http://localhost:3000"}
+    unauthorized = client.post(
+        "/api/v1/code/run", headers=browser, json={"language": "python", "code": "print(1)"}
+    )
+    assert unauthorized.status_code == 401
+    assert unauthorized.headers["www-authenticate"] == "Bearer"
+    assert unauthorized.headers["access-control-allow-origin"] == browser["Origin"]
+    invalid = client.get(
+        "/api/v1/users/me", headers=browser | {"Authorization": "Bearer invalid-jwt"}
+    )
+    assert invalid.status_code == 401
     assert (
         client.post(
             "/api/v1/code/run",
@@ -211,6 +231,8 @@ def test_live_auth_cors_and_artifact_ownership(live_api):
     )
     assert preflight.status_code == 200
     assert preflight.headers["access-control-allow-origin"] == "http://localhost:3000"
+    allowed_headers = preflight.headers["access-control-allow-headers"].lower()
+    assert "authorization" in allowed_headers and "content-type" in allowed_headers
     denied = client.options(
         "/api/v1/code/run",
         headers={
@@ -265,19 +287,102 @@ def test_live_http_concurrency_and_cleanup(live_api):
                 time.sleep(0.05)
             rejected = client.post(
                 "/api/v1/code/run",
-                headers=bearer(),
+                headers=bearer() | {"Origin": "http://localhost:3000"},
                 json={
                     "language": "python",
                     "code": "print('overflow')",
                 },
             )
             assert rejected.status_code == 429 and rejected.headers["retry-after"] == "1"
+            assert rejected.json()["status"] == "rejected"
+            assert rejected.headers["access-control-allow-origin"] == "http://localhost:3000"
+            assert "retry-after" in rejected.headers["access-control-expose-headers"].lower()
             for job in jobs:
                 response = job.result(timeout=40)
                 assert response.status_code == 200 and response.json()["stdout"].strip() == "done"
         assert not engine.containers.list(all=True, filters={"label": f"{LABEL}=v1"})
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize(
+    "resource,body,update",
+    [
+        ("progress", {"lesson_id": "intro", "percent": 25}, {"percent": 50}),
+        ("quiz-results", {"quiz_id": "q", "score": 1, "maximum": 2}, {"score": 2}),
+        ("bookmarks", {"lesson_id": "intro"}, {"lesson_id": "next"}),
+        ("notes", {"lesson_id": "intro", "text": "private"}, {"text": "updated"}),
+        (
+            "study-sessions",
+            {"started_at": "2026-12-09T00:00:00Z", "duration_seconds": 60},
+            {"duration_seconds": 120},
+        ),
+        ("goals", {"title": "Learn ML"}, {"completed": True}),
+    ],
+)
+def test_live_learning_crud_and_owner_isolation(live_api, resource, body, update):
+    client, bearer, _ = live_api
+    owner = bearer(f"owner-{resource}")
+    foreign = bearer(f"foreign-{resource}")
+    collection = f"/api/v1/me/{resource}"
+    created = client.post(collection, headers=owner, json=body)
+    assert created.status_code == 201, created.text
+    record = created.json()
+    item = f"{collection}/{record['id']}"
+    assert record["resource"] == resource
+    assert client.get(item, headers=owner).json() == record
+    assert client.get(collection, headers=owner).json() == [record]
+    assert client.get(collection, headers=foreign).json() == []
+    assert client.get(item).status_code == 401
+    assert client.get(item, headers=foreign).status_code == 404
+    assert client.patch(item, headers=foreign, json=update).status_code == 404
+    assert client.delete(item, headers=foreign).status_code == 404
+    patched = client.patch(item, headers=owner, json=update)
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["data"].items() >= update.items()
+    assert client.get(item, headers=owner).json() == patched.json()
+    assert client.delete(item, headers=owner).status_code == 204
+    assert client.get(item, headers=owner).status_code == 404
+    assert client.get(collection, headers=owner).json() == []
+
+
+def test_live_profile_and_private_dataset(live_api):
+    client, bearer, _ = live_api
+    owner, foreign = bearer("dataset-owner"), bearer("dataset-foreign")
+    profile = client.patch(
+        "/api/v1/users/me", headers=owner, json={"display_name": "Learner", "bio": "ML"}
+    )
+    assert profile.status_code == 200
+    assert client.get("/api/v1/users/me", headers=owner).json() == profile.json()
+    assert client.get("/api/v1/users/me", headers=foreign).json()["id"] != profile.json()["id"]
+    content = b"x,y\n1,2\n"
+    upload = client.post(
+        "/api/v1/artifacts?kind=dataset&filename=data.csv",
+        headers=owner | {"Content-Type": "application/octet-stream"},
+        content=content,
+    )
+    assert upload.status_code == 201, upload.text
+    artifact = upload.json()
+    assert "storage_key" not in artifact
+    item = f"/api/v1/artifacts/{artifact['id']}"
+    assert client.get(item, headers=owner).json() == artifact
+    assert client.get("/api/v1/artifacts", headers=owner).json() == [artifact]
+    assert client.get("/api/v1/artifacts", headers=foreign).json() == []
+    for path in (item, item + "/content"):
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers=foreign).status_code == 404
+    metadata = {"format": "csv", "rows": 1, "columns": ["x", "y"]}
+    assert client.put(item + "/dataset", headers=foreign, json=metadata).status_code == 404
+    updated = client.put(item + "/dataset", headers=owner, json=metadata)
+    assert updated.status_code == 200
+    assert all(updated.json()["dataset_metadata"][key] == value for key, value in metadata.items())
+    download = client.get(item + "/content", headers=owner)
+    assert download.status_code == 200 and download.content == content
+    assert download.headers["cache-control"] == "private, no-store"
+    assert "attachment" in download.headers["content-disposition"]
+    assert client.delete(item, headers=foreign).status_code == 404
+    assert client.delete(item, headers=owner).status_code == 204
+    assert client.get(item + "/content", headers=owner).status_code == 404
 
 
 def test_supervised_reaper_removes_expired_container(live_api):
@@ -316,3 +421,22 @@ def test_supervised_reaper_removes_expired_container(live_api):
             except docker.errors.NotFound:
                 pass
         engine.close()
+
+
+@pytest.mark.parametrize("live_api", ["missing-image", "missing-identity"], indirect=True)
+def test_live_frontend_unavailable_responses(live_api, request):
+    client, bearer, _ = live_api
+    response = client.post(
+        "/api/v1/code/run",
+        headers=bearer() | {"Origin": "http://localhost:3000"},
+        json={"language": "python", "code": "print('must not run')"},
+    )
+    assert response.status_code == 503, response.text
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert response.headers["content-type"].startswith("application/json")
+    if request.node.callspec.params["live_api"] == "missing-image":
+        body = response.json()
+        assert body["status"] == "unavailable" and body["stdout"] == ""
+        assert body["exit_code"] is None and body["artifacts"] == []
+    else:
+        assert response.json() == {"detail": "Identity provider is not configured"}

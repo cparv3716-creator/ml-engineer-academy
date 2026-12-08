@@ -6,6 +6,9 @@ ephemeral Docker execution. Never run the sandbox harness on your workstation.
 See [deployment](../docs/deployment.md) for complete setup, test commands and
 monorepo integration, [contract](../docs/api-contract.md) for route behavior,
 and [security](../docs/security.md) for the actual isolation boundary.
+The [unified backend integration record](../docs/backend/INTEGRATION_STATUS.md)
+includes exact PowerShell commands, identity-provider requirements and fresh
+Docker/PostgreSQL/HTTP verification evidence.
 
 Quick start from this directory after installing Python 3.12 and a working Linux
 Docker engine:

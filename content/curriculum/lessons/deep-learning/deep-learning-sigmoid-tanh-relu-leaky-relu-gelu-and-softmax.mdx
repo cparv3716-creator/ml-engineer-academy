@@ -1,0 +1,131 @@
+---
+id: deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax
+title: "Activation functions: gates, saturation and probability maps"
+status: published
+---
+
+# Activation functions: gates, saturation and probability maps
+
+## Introduction
+An activation changes what a layer can represent and how derivatives travel backward. Hidden activations and output probability maps serve different roles. We compare six common choices using values, local derivatives and stable numerical computations.
+
+## Learning objectives
+- `deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax-apply`: compute activations and derivatives, implement stable softmax and choose an activation consistent with a task loss.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-artificial-neurons-and-perceptrons`, `mathematics-exponents-and-logarithms`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Stacking affine maps alone remains affine. Hidden nonlinearities enable richer functions; output mappings can enforce the range or normalization required by a probabilistic model.
+
+## Real-world motivation
+A binary escalation model can use sigmoid probabilities, while an exclusive category classifier uses softmax across categories. A multilabel classifier instead needs one sigmoid per label because several labels may be true simultaneously.
+
+## Intuitive explanation
+ReLU is a switch with a straight positive branch. Sigmoid and tanh smoothly saturate. Leaky ReLU keeps a small negative slope. GELU smoothly weights an input using its magnitude. Softmax compares scores within one group rather than processing each score independently.
+
+## Detailed theory
+Sigmoid has derivative p(1-p), at most one quarter, so repeated saturated derivatives can shrink gradients. Tanh is zero-centered but also saturates. ReLU has derivative one for positive inputs and zero for negative inputs; it is not ordinarily differentiable at zero. Leaky ReLU uses a chosen negative slope. Exact GELU is x times the standard Gaussian cumulative distribution; approximation settings may differ across frameworks. Softmax preserves score ordering but produces coupled probabilities. Subtracting the largest logit prevents exponential overflow without changing the normalized ratios.
+
+## Mathematical formulation
+$\sigma(x)=1/(1+e^{-x})$, $\tanh(x)=2\sigma(2x)-1$, $\operatorname{ReLU}(x)=\max(0,x)$, $\operatorname{LReLU}(x)=\max(\alpha x,x)$ for $0<\alpha<1$, and $\operatorname{GELU}(x)=x\Phi(x)$. Softmax is $p_j=e^{z_j-m}/\sum_k e^{z_k-m}$ with $m=\max_k z_k$.
+
+## Explanation of every symbol
+x is a scalar activation input. z is a vector of logits; j and k index categories. p is a probability vector and m the largest score. Alpha is the chosen negative slope. $\Phi$ is the cumulative distribution function of a zero-mean unit-variance Gaussian.
+
+## Step-by-step derivation
+Divide numerator and denominator of ordinary softmax by $e^m$ to obtain the stable form. For sigmoid, differentiate the reciprocal and collect the result as $\sigma(x)(1-\sigma(x))$. For tanh the derivative is $1-\tanh^2(x)$. For GELU the product rule gives $\Phi(x)+x\phi(x)$, where $\phi$ is the standard Gaussian density.
+
+## Solved numerical example
+At zero, sigmoid is 0.5 with derivative 0.25; tanh is zero with derivative one. ReLU(-2)=0 and LeakyReLU(-2)=-0.2 with alpha=0.1. For logits [1000,1000], subtract 1000 to get [0,0], giving probabilities [0.5,0.5] without overflow.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+def softmax(z):
+    m=max(z); e=[math.exp(v-m) for v in z]
+    return [v/sum(e) for v in e]
+assert softmax([1000.,1000.])==[.5,.5]
+assert max(0.,-2.)==0.
+assert abs(max(.1*-2.,-2.)+.2)<1e-12
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+from scipy.special import expit, ndtr
+x=np.array([-2.,0.,2.])
+np.testing.assert_allclose(expit(x)+expit(-x),1.)
+gelu=x*ndtr(x)
+assert gelu[0]<0 and gelu[1]==0 and gelu[2]>1.9
+z=np.array([[1000.,1000.],[0.,1.]])
+e=np.exp(z-z.max(axis=1,keepdims=True)); p=e/e.sum(axis=1,keepdims=True)
+np.testing.assert_allclose(p.sum(axis=1),1.)
+```
+
+## Professional library implementation
+SciPy provides stable expit and softmax routines. PyTorch nn.GELU and nn.LeakyReLU are hidden-layer modules; use BCEWithLogitsLoss or CrossEntropyLoss on logits when those losses already include the required stable normalization.
+
+```python
+from scipy.special import softmax
+import numpy as np
+np.testing.assert_allclose(softmax([1000.,1000.]),[.5,.5])
+```
+
+## Output interpretation
+The checks verify normalization, symmetry of sigmoid and the small negative GELU response. GELU is not a hard nonnegative gate. Softmax sums to one along the selected class axis, not across unrelated examples.
+
+## Visualization
+```text
+hidden score -> ReLU / tanh / GELU -> representation
+class logits -> stable softmax across classes -> probabilities
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Inspect activation and gradient distributions during debugging. Select softmax dimensions explicitly, and avoid an extra probability transformation before a logits-based loss.
+
+## Assumptions
+The softmax group contains mutually exclusive outcomes. Logits are finite. Leaky ReLU slope is fixed; framework conventions at nonsmooth points must be documented.
+
+## Advantages
+ReLU is inexpensive, tanh is bounded and centered, GELU supplies a smooth gate, and stable softmax provides normalized comparisons across a finite category set.
+
+## Limitations
+No activation prevents all optimization failures. Softmax confidence does not establish calibration; saturated sigmoids can produce tiny derivatives.
+
+## Common mistakes
+Do not use softmax for independent multilabel outputs, normalize across the batch, or assume the derivative at a ReLU kink is an ordinary derivative.
+
+## Comparison with alternatives
+A linear output suits unconstrained regression; sigmoid suits independent binary outcomes. ReLU and GELU are generally representation choices rather than final categorical probability models.
+
+## Coding exercises
+Add the same constant to every softmax logit. Answer: probabilities remain unchanged because the common exponential factor cancels. Test both a moderate constant and 1000 using the stable implementation.
+
+## Mathematical exercises
+Compute the diagonal softmax derivative. Answer: differentiating a normalized exponential gives p_j(1-p_j); the off-diagonal derivative is -p_j p_k, demonstrating coupling between classes.
+
+## Quiz with answer explanations
+Can exact GELU output a negative value? A: yes; B: no. Answer A. A negative input multiplied by a positive Gaussian cumulative probability remains negative.
+
+## Real-world mini-project
+Create an activation comparison notebook plotting values and local slopes over [-6,6]. Include an extreme-logit stability test and a two-row softmax axis test. Explain which plots concern hidden representations and which concern output probabilities.
+
+## Interview questions
+Why subtract the maximum logit? Answer: ratios stay unchanged while the largest exponent becomes one. Why can ReLU units stop learning? Answer: persistently negative inputs have zero local slope.
+
+## Revision summary
+Activation choice changes representation and gradient flow. Stable output normalization and an appropriate loss are as important as hidden-layer choice.
+
+## Further reading
+- [Keras activations](https://keras.io/api/layers/activations/).
+- [SciPy softmax](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.softmax.html).

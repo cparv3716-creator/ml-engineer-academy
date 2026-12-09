@@ -1,0 +1,35 @@
+# Advanced AI publication — 2026-12-09
+
+Worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`. Branch: `content/advanced-ai`.
+Baseline: `5d35571` on main, which contains curriculum commit `ba93b4e`.
+Only assigned-track lesson entries are changed. No application infrastructure is changed.
+
+## Batch 1 — eight Deep Learning lessons
+
+Published neurons/perceptrons, forward propagation, activations, losses,
+SGD/momentum/RMSProp, Adam/AdamW, initialization and dropout/regularization.
+The prior 24 published units remain intact: catalog now has 32 published and 253 planned.
+Each new unit contains 29 educational sections, worked mathematics, two or more
+assertion-based CPU blocks, coding/mathematical solutions, an explicit MCQ and
+professional library guidance. Sources: `scripts/author_advanced_batch1.py`.
+
+Validation: 84 executable blocks passed (63 published, 21 existing draft blocks);
+32 catalog units plus ten existing editorial drafts compiled with strict KaTeX and
+static MDX; 51 existing tests passed. Added publication-boundary tests are checked
+before the batch commit. Eighteen new CPU checks and 24 worked assessment items.
+
+Optional framework blocks are labeled `python optional`: parsed for syntax but
+not represented as executed evidence. The first isolated CPU PyTorch installation
+attempt timed out while downloading dependencies; a second attempt is in progress.
+No GPU, pretrained-model download or paid API is needed for the executed core labs.
+
+## Active and pending work
+
+Next: remaining eight Deep Learning lessons, then sixteen NLP/Generative AI units.
+Specialized ML, software engineering, MLOps and portfolio publication remains pending.
+Existing prerequisite availability outside the assigned tracks is preserved rather
+than bypassed. This is an authoring increment, not a repeat general curriculum audit.
+
+`scripts/publish_advanced.py` registers only real reviewed sources, extracts exact
+CPU code/assessment banks and updates assigned track mirrors and taxonomy statuses.
+`scripts/rebuild.py` re-registers these sources. Shared JSON schema is unchanged.

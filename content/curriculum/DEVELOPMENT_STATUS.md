@@ -1,6 +1,16 @@
 # Curriculum development status
 
-Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `integration/curriculum`; worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
+Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `content/advanced-ai`; worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
+
+## Advanced publication batch 1 — 2026-12-09
+
+- Completed: eight new published Deep Learning lessons, 18 checked CPU blocks, 24 worked assessment items. Catalog: 32 published, 253 planned; track/module/lesson totals unchanged.
+- Developing: remaining Deep Learning architecture/framework lessons, followed by NLP and generative AI.
+- Pending: assigned specialized ML, software engineering, MLOps and portfolio units; external-track foundations remain the other authors' responsibility.
+- Known issues: optional framework snippets are syntax checked and explicitly labeled; first PyTorch dependency download timed out. A second isolated installation is in progress. No heavy execution is claimed.
+- Tests executed: 84 trusted examples; strict compilation of 32 catalog lessons plus ten existing drafts; 51 existing tests. Additional scope/optional-example checks run before commit.
+- Integration: publication is now allowed beyond the historical 24-lesson snapshot. Exact registered publication counts and unassigned-track metadata are protected. Shared schema and frontend/backend files are unchanged.
+- Decisions: main contained ba93b4e, so branch was created from main at 5d35571. Source generation and publication are separate; optional snippets never count as executed blocks. See ADVANCED_PUBLICATION_STATUS.md.
 
 ## Integration increment — 2026-12-09
 

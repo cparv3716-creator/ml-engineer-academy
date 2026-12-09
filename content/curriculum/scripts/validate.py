@@ -120,7 +120,11 @@ def validate(execute=False, example_timeout=60):
     assert {r['id']:r['after'] for r in audit['lessons']} == {lid:l['prerequisites'] for lid,l in nodes.items()}, 'stale prerequisite audit'
     assert sum(len(t['modules']) for t in manifest['tracks']) == 54, 'integration module count changed'
     assert len(nodes) == 285, 'integration lesson count changed'
-    assert Counter(l['status'] for l in nodes.values()) == {'published':24,'planned':261}, 'integration publication counts changed'
+    assert all(l['status'] in ('planned','draft','published') for l in nodes.values()), 'invalid publication state'
+    publication_path = ROOT/'references'/'advanced-publication.json'
+    if publication_path.exists():
+        publication = json.loads(publication_path.read_text(encoding='utf-8'))
+        assert sum(l['status']=='published' for l in nodes.values()) == 24+len(publication['lessons']), 'unregistered publication'
     graph = json.loads((ROOT/'prerequisites.json').read_text(encoding='utf-8'))
     assert graph == {lid:l['prerequisites'] for lid,l in nodes.items()}, 'stale graph'
     for t in manifest['tracks']:

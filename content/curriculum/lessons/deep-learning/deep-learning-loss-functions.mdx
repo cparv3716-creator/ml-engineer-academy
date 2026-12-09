@@ -1,0 +1,130 @@
+---
+id: deep-learning-loss-functions
+title: "Loss functions: likelihoods, reductions and stable logits"
+status: published
+---
+
+# Loss functions: likelihoods, reductions and stable logits
+
+## Introduction
+A loss translates a prediction error into an optimization objective. Selecting it defines which errors the learner emphasizes. We derive squared error and cross entropy from simple probability models, then verify stable logits-based evaluation.
+
+## Learning objectives
+- `deep-learning-loss-functions-apply`: derive MSE and categorical cross entropy, select correct target encodings and diagnose reduction or broadcasting errors.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`, `mathematics-entropy-and-cross-entropy`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Accuracy is discontinuous with respect to model scores, so small useful score changes may leave it unchanged. A differentiable surrogate gives the optimizer a local signal while the evaluation metric measures task consequences.
+
+## Real-world motivation
+An expensive missed fraud case may require weighted training and a separate decision threshold. A house-price error has a numeric magnitude. These objectives are different; choosing an inappropriate loss can optimize the wrong behavior even when the code runs.
+
+## Intuitive explanation
+A loss is a scoring rule for predictions. Squared error charges disproportionately for large residuals. Log loss charges for assigning low probability to the observed outcome. Reduction decides how individual charges become one training number.
+
+## Detailed theory
+MSE corresponds to a Gaussian conditional model with fixed variance when its mean is predicted. Cross entropy corresponds to categorical negative log likelihood. Binary cross entropy treats one binary target, or independent binary targets in a multilabel task. A multiclass target is typically an integer class index; one-hot targets are a different supported interface in some frameworks. Mean reduction averages over specified elements, while sum reduction changes gradient scale with batch size. Padding tokens require masks and a denominator counting valid positions. Training loss and business metrics need not match numerically.
+
+## Mathematical formulation
+$L_{MSE}=n^{-1}\sum_i(\hat y_i-y_i)^2$. For a true class t, $L_{CE}=\log\sum_j e^{z_j}-z_t$. For one binary label, $L_{BCE}=\log(1+e^z)-yz$. Evaluate both log sums with stable log-sum-exp rather than naive exponentials.
+
+## Explanation of every symbol
+n counts examples, $\hat y_i$ is a predicted numeric value, $y_i$ its target, z a logit or logit vector, j a class index and t the observed class. In BCE, y is 0 or 1. Natural logarithms measure log loss in nats.
+
+## Step-by-step derivation
+The Gaussian density has a negative log proportional to squared residual plus a constant when variance is fixed. For categorical probabilities, $-\log p_t$ and the softmax definition give $-z_t+\log\sum_j e^{z_j}$. Substituting sigmoid into binary log loss gives the softplus expression, avoiding explicit logarithms of rounded zero probabilities.
+
+## Solved numerical example
+For numeric predictions [1,3] and targets [2,1], squared errors are [1,4] and MSE=2.5. Two equal class logits give CE=log(2), about 0.6931. A binary positive target at logit 1000 has a loss near zero using a stable implementation.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+y=[2.,1.]; pred=[1.,3.]
+mse=sum((a-b)**2 for a,b in zip(pred,y))/len(y)
+assert mse==2.5
+assert abs(math.log(2.)-.6931471805599453)<1e-12
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+from scipy.special import logsumexp
+z=np.array([[0.,0.],[1000.,-1000.]])
+t=np.array([1,0]); loss=logsumexp(z,axis=1)-z[np.arange(2),t]
+np.testing.assert_allclose(loss,[np.log(2),0])
+bce=np.logaddexp(0.,1000.)-1000.
+assert np.isfinite(bce) and bce==0.
+```
+
+## Professional library implementation
+PyTorch CrossEntropyLoss consumes raw class logits and integer targets. Do not apply softmax first.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+z=torch.tensor([[0.,0.],[1000.,-1000.]])
+y=torch.tensor([1,0],dtype=torch.long)
+loss=torch.nn.CrossEntropyLoss(reduction='none')(z,y)
+assert torch.allclose(loss,torch.tensor([.69314718,0.]))
+```
+
+## Output interpretation
+The exact hand MSE and equal-logit CE agree with code. The extreme-logit case tests stability, not predictive skill. A tiny training loss can coexist with poor validation performance or miscalibrated confidence.
+
+## Visualization
+```text
+scores + targets -> per-example loss -> mask / weights -> scalar reduction
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Assert target dtype, allowed labels, prediction shape and the intended averaging denominator. Log both optimization loss and relevant held-out decision metrics.
+
+## Assumptions
+The likelihood describes the target type. Fixed Gaussian variance motivates unweighted MSE; varying noise or asymmetric costs may require a different objective. Class weights alter the statistical target.
+
+## Advantages
+Smooth surrogate losses support gradient-based training and provide a consistent objective across batches when reductions are explicit.
+
+## Limitations
+MSE is sensitive to extreme residuals. Cross entropy can reward overconfident fits to noisy labels. A lower surrogate loss does not guarantee improved utility at a fixed threshold.
+
+## Common mistakes
+Passing probabilities to a logits loss, giving floating class indices, averaging padded positions, and broadcasting [n] targets against [n,1] outputs are common silent errors.
+
+## Comparison with alternatives
+MAE is less sensitive to large residuals but nonsmooth at zero. Huber blends quadratic and linear regimes. Focal loss changes the weighting of easy examples and requires careful tuning and evaluation.
+
+## Coding exercises
+Compare sum and mean reduction on a duplicated batch. Answer: the sum doubles and the mean remains unchanged; gradients follow the same scaling when the duplicated examples have identical contributions.
+
+## Mathematical exercises
+Differentiate MSE with respect to one prediction. Answer: the derivative is 2(prediction-target)/n. The factor two comes from the square and the denominator from averaging.
+
+## Quiz with answer explanations
+Should softmax precede CrossEntropyLoss on raw class scores? A: yes; B: no. Answer B. The loss already computes stable log normalization; applying softmax changes the intended logits objective.
+
+## Real-world mini-project
+Build a loss-debugging worksheet with binary, multiclass, multilabel and regression tensors. Deliver shape assertions, stable extreme-input tests, masked sequence reduction and numerical gradient checks on smooth cases.
+
+## Interview questions
+Why can loss improve while accuracy stays constant? Answer: correct-class probabilities can change without crossing a decision boundary. What does reduction control? Answer: how individual terms and their gradients are combined.
+
+## Revision summary
+Match loss to target semantics, derive its likelihood meaning and control numerical stability, masks and reductions explicitly.
+
+## Further reading
+- [PyTorch loss functions](https://docs.pytorch.org/docs/stable/nn.html#loss-functions).
+- [SciPy logsumexp](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.logsumexp.html).

@@ -332,18 +332,18 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Neural foundations
 
-- `deep-learning-artificial-neurons-and-perceptrons` — Artificial neurons and perceptrons (planned)
-- `deep-learning-neural-networks-and-forward-propagation` — Neural networks and forward propagation (planned)
+- `deep-learning-artificial-neurons-and-perceptrons` — Artificial neurons and perceptrons (published)
+- `deep-learning-neural-networks-and-forward-propagation` — Neural networks and forward propagation (published)
 - `deep-learning-backpropagation-and-chain-rule` — Backpropagation and chain rule (published)
-- `deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax` — Sigmoid, tanh, ReLU, Leaky ReLU, GELU and softmax (planned)
-- `deep-learning-loss-functions` — Loss functions (planned)
+- `deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax` — Sigmoid, tanh, ReLU, Leaky ReLU, GELU and softmax (published)
+- `deep-learning-loss-functions` — Loss functions (published)
 
 ### Training
 
-- `deep-learning-sgd-momentum-and-rmsprop` — SGD, Momentum and RMSProp (planned)
-- `deep-learning-adam-and-adamw` — Adam and AdamW (planned)
-- `deep-learning-weight-initialization` — Weight initialization (planned)
-- `deep-learning-dropout-and-regularization` — Dropout and regularization (planned)
+- `deep-learning-sgd-momentum-and-rmsprop` — SGD, Momentum and RMSProp (published)
+- `deep-learning-adam-and-adamw` — Adam and AdamW (published)
+- `deep-learning-weight-initialization` — Weight initialization (published)
+- `deep-learning-dropout-and-regularization` — Dropout and regularization (published)
 - `deep-learning-batch-normalization-and-layer-normalization` — Batch normalization and layer normalization (planned)
 - `deep-learning-pytorch` — PyTorch (planned)
 - `deep-learning-tensorflow-and-keras` — TensorFlow and Keras (planned)

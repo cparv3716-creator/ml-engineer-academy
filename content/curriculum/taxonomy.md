@@ -72,11 +72,11 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 ### NumPy
 
 - `data-tools-array-creation-dimensions-and-shape` — Array creation, dimensions and shape (published)
-- `data-tools-reshaping-indexing-and-slicing` — Reshaping, indexing and slicing (planned)
-- `data-tools-broadcasting-and-vectorization` — Broadcasting and vectorization (planned)
-- `data-tools-aggregation-and-matrix-operations` — Aggregation and matrix operations (planned)
-- `data-tools-random-operations-and-linear-algebra` — Random operations and linear algebra (planned)
-- `data-tools-performance-comparisons` — Performance comparisons (planned)
+- `data-tools-reshaping-indexing-and-slicing` — Reshaping, indexing and slicing (published)
+- `data-tools-broadcasting-and-vectorization` — Broadcasting and vectorization (published)
+- `data-tools-aggregation-and-matrix-operations` — Aggregation and matrix operations (published)
+- `data-tools-random-operations-and-linear-algebra` — Random operations and linear algebra (published)
+- `data-tools-performance-comparisons` — Performance comparisons (published)
 
 ### Pandas
 
@@ -85,7 +85,7 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 - `data-tools-filtering-sorting-loc-and-iloc` — Filtering, sorting, loc and iloc (planned)
 - `data-tools-missing-values-and-duplicates` — Missing values and duplicates (planned)
 - `data-tools-groupby-apply-and-transform` — GroupBy, apply and transform (planned)
-- `data-tools-merge-join-and-concat` — Merge, join and concat (planned)
+- `data-tools-merge-join-and-concat` — Merge, join and concat (published)
 - `data-tools-pivot-tables-and-datetime-operations` — Pivot tables and datetime operations (planned)
 - `data-tools-memory-optimization` — Memory optimization (planned)
 
@@ -107,7 +107,7 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 - `data-tools-sqlalchemy` — SQLAlchemy (planned)
 - `data-tools-csv-and-json` — CSV and JSON (planned)
 - `data-tools-excel-and-parquet` — Excel and Parquet (planned)
-- `data-tools-sql` — SQL (planned)
+- `data-tools-sql` — SQL (published)
 
 ## Track 3: Mathematics for ML
 

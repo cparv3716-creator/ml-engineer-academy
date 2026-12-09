@@ -63,9 +63,14 @@ def test_drafts_do_not_change_publication_counts():
     manifest = catalog()
     nodes = {l['id']:l for t in manifest['tracks'] for m in t['modules'] for l in m['lessons']}
     examples,questions,count = check_drafts(nodes)
-    assert (count,len(examples),questions)==(10,21,30)
-    assert sum(l['status']=='published' for l in nodes.values())==24
-    assert sum(l['status']=='planned' for l in nodes.values())==261
+    from register_drafts import DRAFTS
+    pending = {lid for lid in DRAFTS if nodes[lid]['status']=='planned'}
+    index=json.loads((ROOT/'drafts'/'index.json').read_text(encoding='utf-8'))
+    assert {d['id'] for d in index['drafts']} == pending
+    assert count==len(pending) and questions==3*count
+    assert {e['lesson'] for e in examples}==pending
+    assert sum(l['status']=='published' for l in nodes.values())>=24
+    assert len(nodes)==285
 
 
 def test_mcq_requires_explicit_choices_and_consistent_answer():

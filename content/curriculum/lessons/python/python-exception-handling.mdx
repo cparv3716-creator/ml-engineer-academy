@@ -1,0 +1,141 @@
+---
+id: python-exception-handling
+title: "Exceptions: failure contracts and useful diagnostics"
+status: published
+---
+
+# Exceptions: failure contracts and useful diagnostics
+
+## Introduction
+Exceptions communicate that normal execution cannot produce its promised result. A reliable ML pipeline must distinguish malformed records, missing files and programming bugs. Silently turning every failure into a plausible numeric value creates misleading training data and reports.
+
+## Learning objectives
+- `python-exceptions-apply`: raise and catch specific exceptions, preserve their causes and separate expected rejection from unexpected bugs.
+- Explain `try`, `except`, `else` and `finally` without assuming cleanup means success.
+
+## Prerequisites
+Required lesson IDs: `python-functions`.
+
+Know type conversion, conditions and dictionaries. No object-oriented exception hierarchy design is required; the examples use standard built-in exception classes.
+
+## Why the concept exists
+A function returning an ordinary zero cannot tell its caller whether the true measurement was zero or parsing failed. An exception lets the function reject invalid input while preserving the meaning of every valid return value.
+
+## Real-world motivation
+An ingestion job reads numeric study durations. Empty text means missing, negative minutes are outside the domain and arbitrary words are malformed. The caller may quarantine rejected rows with line numbers, but it should not hide a bug such as using an undefined variable.
+
+## Intuitive explanation
+The normal return path is a completed delivery. Raising an exception sends a failure notice up the call stack until a matching handler accepts responsibility. A handler should either repair the problem, translate it with context or report it clearly; merely discarding the notice does not make the delivery valid.
+
+## Detailed theory
+Place the smallest operation that can produce an expected failure inside `try`. Catch the narrow exception type you intend to handle. `else` runs when the try suite completes without an exception; `finally` runs as control leaves the construct, including after a return or exception under normal interpreter execution.
+
+An exception raised inside an `except` or `else` block is not handled by a sibling handler for the original try suite. Use `raise` to preserve the current exception, or `raise NewError(...) from error` to retain causal context while translating a low-level error. Avoid broad `except Exception: return 0`; it hides unrelated defects. `KeyboardInterrupt` and `SystemExit` do not normally belong in application error recovery.
+
+## Mathematical formulation
+Validation defines a domain rather than an optimization formula. For duration m, require a finite real number with $m\ge0$, or an explicit missing marker. A missing value is not an element equal to zero and should not silently enter an observed-value mean.
+
+## Explanation of every symbol
+$m$ is a parsed duration. The inequality encodes a domain rule, not a property of every possible measurement system. `None` is this function's missing marker; an exception represents rejection rather than a third numeric output.
+
+## Step-by-step derivation
+First recognize the declared missing token. Otherwise attempt numeric conversion. Translate conversion failure into a domain-specific message while preserving its cause. Next check finiteness and nonnegativity. Return a number only after these checks succeed. The caller can now count valid, missing and rejected records separately.
+
+## Solved numerical example
+Inputs `'0'`, `''`, `'12.5'`, `'oops'` and `'-2'` yield 0.0, None, 12.5, a conversion-related ValueError and a range-related ValueError. The mean of the two observed valid values is 6.25. Dividing by five would treat missing and invalid records as implicit zeros.
+
+## Python implementation from scratch
+```python
+import math
+def parse_minutes(text):
+    if text.strip() == '':
+        return None
+    try:
+        value = float(text)
+    except ValueError as error:
+        raise ValueError(f'invalid minutes: {text!r}') from error
+    if not math.isfinite(value) or value < 0:
+        raise ValueError('minutes must be finite and nonnegative')
+    return value
+assert parse_minutes('0') == 0.0
+assert parse_minutes('') is None
+assert parse_minutes('12.5') == 12.5
+for text in ['oops', '-2', 'nan', 'inf']:
+    try:
+        parse_minutes(text)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('invalid duration accepted')
+```
+
+## NumPy implementation
+NumPy is not needed for exception control flow. In a numerical pipeline, a vectorized validity mask can flag nonfinite values, but a conversion option that coerces every error to NaN loses the distinction between malformed and originally missing inputs unless an audit trail is retained.
+
+## Professional library implementation
+Python's standard exception machinery is the professional implementation for this contract. The following example verifies cleanup and error chaining rather than suppressing the exception indiscriminately.
+
+```python
+events = []
+try:
+    try:
+        int('bad')
+    except ValueError as error:
+        raise ValueError('row 7: invalid count') from error
+    finally:
+        events.append('cleanup')
+except ValueError as error:
+    assert str(error) == 'row 7: invalid count'
+    assert isinstance(error.__cause__, ValueError)
+assert events == ['cleanup']
+```
+
+## Output interpretation
+Assertions pass silently. Invalid durations are rejected, true zero survives and the translated count error retains its original conversion cause. The cleanup event runs even though conversion failed; it is not evidence that parsing succeeded.
+
+## Visualization
+```text
+text → missing? → None
+       otherwise → convert → validate → numeric return
+                    failure ↘ contextual exception → caller's recovery policy
+```
+
+## Practical implications
+At a batch boundary, record rejected row IDs and reasons and define whether the job fails immediately or produces a report with an explicit rejection count. Avoid logging private raw records. Keep operational errors separate from target labels so a failed pipeline cannot masquerade as a negative prediction.
+
+## Assumptions
+The parser accepts strings. A non-string input is a caller contract error and is intentionally not hidden. The domain permits zero and rejects negative/nonfinite durations. Exception messages are teaching examples, not localized user-interface strings.
+
+## Advantages
+Specific errors preserve valid result semantics and make failures diagnosable. Chaining adds context without discarding the original traceback.
+
+## Limitations
+Exception handling cannot replace data-quality policy or monitoring. Catching an error does not prove that a partial result is usable. Abrupt process termination can prevent normal cleanup, so durable systems also need transactional and restart policies.
+
+## Common mistakes
+Using `assert` as the only external-input validation, returning a value from `finally` that suppresses another return/error, catching overly broad exceptions and continuing without a rejection count can all conceal failures.
+
+## Comparison with alternatives
+A sentinel such as None works for an explicitly expected absence. A structured result can carry several validation errors for a batch. Exceptions suit a failure that prevents the function from honoring its normal return contract. Choose one consistent interface and document it.
+
+## Coding exercises
+`exceptions-coding`: add row-number context around `parse_minutes` without changing its domain rule. Answer: catch ValueError at the row boundary and raise a new ValueError containing the row ID `from error`; preserve None and zero on success. Test that a programming TypeError is not swallowed.
+
+## Mathematical exercises
+`exceptions-reasoning`: three rows contain 0, missing and 10. What is the observed mean? Answer: (0+10)/2=5. Rejection/missingness counts must be reported independently from this two-observation denominator.
+
+## Quiz with answer explanations
+`exceptions-quiz`: does `finally` running imply the try block succeeded? A: yes; B: no. Answer B. Cleanup runs on both normal and exceptional exits; use explicit success state or the else path when needed.
+
+## Real-world mini-project
+Build a duration-ingestion report with valid, missing and rejected counts plus an error file containing only permitted identifiers and error categories. Deliver tests for zero, whitespace, negative values, malformed text and nonfinite numbers.
+
+## Interview questions
+Why is `except Exception: return 0` dangerous in feature code? Answer: it can convert syntax/interface/data bugs into a valid-looking measurement, contaminating training and hiding the cause from monitoring.
+
+## Revision summary
+Define the return domain, reject deliberately, catch narrowly and preserve context. Cleanup is separate from success, and every partial-result policy needs an explicit denominator and audit trail.
+
+## Further reading
+- [Python errors and exceptions](https://docs.python.org/3.12/tutorial/errors.html).
+- [Built-in exception hierarchy](https://docs.python.org/3.12/library/exceptions.html).

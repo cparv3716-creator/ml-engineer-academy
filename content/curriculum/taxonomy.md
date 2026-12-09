@@ -47,19 +47,19 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Program design
 
-- `python-lambda` — Lambda (planned)
-- `python-recursion` — Recursion (planned)
+- `python-lambda` — Lambda (published)
+- `python-recursion` — Recursion (published)
 - `python-oop-classes-and-objects` — OOP, classes and objects (planned)
 - `python-inheritance-and-polymorphism` — Inheritance and polymorphism (planned)
 - `python-encapsulation-and-abstraction` — Encapsulation and abstraction (planned)
-- `python-modules-and-packages` — Modules and packages (planned)
-- `python-exception-handling` — Exception handling (planned)
-- `python-file-handling-and-context-managers` — File handling and context managers (planned)
+- `python-modules-and-packages` — Modules and packages (published)
+- `python-exception-handling` — Exception handling (published)
+- `python-file-handling-and-context-managers` — File handling and context managers (published)
 
 ### Reliable Python
 
-- `python-iterables-and-iterators` — Iterables and iterators (planned)
-- `python-generators` — Generators (planned)
+- `python-iterables-and-iterators` — Iterables and iterators (published)
+- `python-generators` — Generators (published)
 - `python-decorators` — Decorators (planned)
 - `python-type-hints` — Type hints (planned)
 - `python-logging` — Logging (planned)

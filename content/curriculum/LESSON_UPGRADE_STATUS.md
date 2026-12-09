@@ -58,3 +58,9 @@ or modifying that unfinished classical lesson.
 Ten lessons now have reviewed teaching additions, line-by-line walkthroughs and v1 sidecars. Eight have mathematical walkthroughs; five have supported experiment data. All ten have source-hashed execution receipts. Browser verification remains pending for all lessons.
 
 Validation: all 556 registered curriculum example blocks executed successfully in the curriculum venv; 77 tests passed. All 226 published MDX files and 45 sidecar mathematical steps compiled. The earlier missing-Seaborn environment issue is resolved by installing the declared validation dependencies in the isolated venv. Manifest remains unchanged: 226 published, 59 planned. Next: the thirteen remaining first-fortnight Python lessons.
+
+## Milestone 3: thirteen foundational Python lessons
+
+Reviewed and improved thirteen additional published lessons: introduction/setup, types, operators, conditions, strings, collections, functions, comprehensions and problem solving. Each retains its original teaching content and adds a precise trace, debugging guidance, progressive hints, worked solution and explanatory knowledge check. All core and optional code fences have line walkthroughs. No unsupported Python experiment preset is used.
+
+Cumulative tracker: 23 reviewed/improved, 23 code walkthroughs/configurations/executed lesson receipts, eight math walkthroughs, five supported experiments, zero browser-verified interactions. Validation: 226 published MDX sources and 45 sidecar equations compiled; 77 tests passed, including regeneration preservation. A set-notation MDX-expression error was corrected in both source and generated lesson before acceptance. Publication totals remain 226/59.

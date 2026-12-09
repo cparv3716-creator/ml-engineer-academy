@@ -77,3 +77,9 @@ Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `
 - Pending: 261 lesson entries, 21 project implementations, weeks 3–18 assessment authoring, complete mock interview bank, broader CampusX mapping/membership verification and optional Excel/Parquet execution labs. Advanced foundation lessons do not imply completed advanced tracks.
 - Integration requirements: consumers must respect planned/draft/published; support static MDX math and code without executing it; provide independent UI/accessibility checks. No frontend, API, runner, registry, cloud or real generator integration was added. See `docs/curriculum/CONTENT_CONTRACT.md`.
 - Decisions for other agents: synthetic CSV is explicitly labeled CC0 teaching data; Iris is actual bundled data with provenance links. No fabricated benchmark results or live-service claims. Changes stay inside curriculum ownership; no root configuration, merge or push.
+
+## Milestone 3: thirteen foundational Python lessons
+
+Reviewed and improved thirteen additional published lessons: introduction/setup, types, operators, conditions, strings, collections, functions, comprehensions and problem solving. Each retains its original teaching content and adds a precise trace, debugging guidance, progressive hints, worked solution and explanatory knowledge check. All core and optional code fences have line walkthroughs. No unsupported Python experiment preset is used.
+
+Cumulative tracker: 23 reviewed/improved, 23 code walkthroughs/configurations/executed lesson receipts, eight math walkthroughs, five supported experiments, zero browser-verified interactions. Validation: 226 published MDX sources and 45 sidecar equations compiled; 77 tests passed, including regeneration preservation. A set-notation MDX-expression error was corrected in both source and generated lesson before acceptance. Publication totals remain 226/59.

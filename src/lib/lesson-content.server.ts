@@ -50,6 +50,7 @@ export const approvedCodeLanguages = [
   "yaml",
   "yml",
   "bash",
+  "dockerfile",
   "sh",
   "shell",
   "console",

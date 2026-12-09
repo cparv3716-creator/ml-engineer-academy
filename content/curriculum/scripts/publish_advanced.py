@@ -17,6 +17,7 @@ EXISTING = {'deep-learning-backpropagation-and-chain-rule', 'nlp-generative-rag-
 def publish():
     manifest = json.loads((ROOT/'manifest.json').read_text(encoding='utf-8'))
     examples, exercises, quizzes, records = [], [], [], []
+    changed_tracks=[]
     taxonomy = (ROOT/'taxonomy.md').read_text(encoding='utf-8')
     for track in manifest['tracks']:
         if track['id'] not in OWNED:
@@ -36,7 +37,7 @@ def publish():
                 assert blocks, 'a published lesson needs an executed CPU example'
                 for i, code in enumerate(blocks, 1):
                     ast.parse(code)
-                    assert 'assert ' in code or 'assert_allclose(' in code, 'independent result check required'
+                    assert re.search(r'\bassert\s|\bassert_(?:allclose|array_equal)\(',code), 'independent result check required'
                     examples.append(dict(id=f'{prefix}-check-{i}',lesson=prefix,code=code,stdout='',dependencies=['numpy','scipy','scikit-learn']))
                 optional = re.findall(r'```python optional\n(.*?)\n```',text,re.S)
                 for code in optional:
@@ -56,7 +57,10 @@ def publish():
                 taxonomy = re.sub(rf'(`{re.escape(prefix)}`[^\n]*\()(planned|draft)(\))',r'\g<1>published\3',taxonomy)
                 records.append(dict(id=prefix,path=lesson['path'],cpuBlocks=len(blocks),optionalFrameworkBlocks=len(optional)))
         if changed:
-            write(ROOT/'tracks'/f"{track['id']}.json",track)
+            changed_tracks.append(track)
+    # Do not write partial mirrors when a later source fails preflight.
+    for track in changed_tracks:
+        write(ROOT/'tracks'/f"{track['id']}.json",track)
     write(ROOT/'manifest.json',manifest)
     (ROOT/'taxonomy.md').write_text(taxonomy,encoding='utf-8',newline='\n')
     for name, data in [('advanced-examples',examples),('advanced-exercises',exercises),('advanced-topic',quizzes)]:

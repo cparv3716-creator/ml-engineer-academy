@@ -118,3 +118,12 @@ lessons; catalog 87 published, 198 planned. Thirteen new CPU checks and fifteen
 worked items. Validation: 218 blocks executed, 87 catalog plus ten draft sources
 compiled, 53 tests passed. Framework service examples are explicitly optional and
 not represented as live endpoints. Next: fifteen remaining MLOps units.
+
+## Batch 10 — five MLOps packaging/versioning units
+
+Published lifecycle, batch/real-time inference, containers, MLflow and DVC.
+Sixty-eight new lessons; catalog 92 published, 193 planned. Twelve new CPU checks,
+fifteen worked items. Validation: 230 executed blocks, 92 catalog plus ten drafts
+compiled, 53 tests passed. Docker, MLflow and DVC runtime commands are explicitly
+optional/unexecuted; no registry, remote upload or deployment is invented.
+Publication preflight now checks every source before writing any track mirror.

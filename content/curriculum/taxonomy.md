@@ -441,12 +441,12 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Artifacts and inference
 
-- `mlops-ml-lifecycle-in-production` — ML lifecycle in production (planned)
+- `mlops-ml-lifecycle-in-production` — ML lifecycle in production (published)
 - `mlops-model-serialization` — Model serialization (published)
-- `mlops-batch-inference-and-real-time-inference` — Batch inference and real-time inference (planned)
-- `mlops-docker-and-containers` — Docker and containers (planned)
-- `mlops-mlflow-experiment-tracking-and-model-registry` — MLflow, experiment tracking and model registry (planned)
-- `mlops-dvc-and-dataset-versioning` — DVC and dataset versioning (planned)
+- `mlops-batch-inference-and-real-time-inference` — Batch inference and real-time inference (published)
+- `mlops-docker-and-containers` — Docker and containers (published)
+- `mlops-mlflow-experiment-tracking-and-model-registry` — MLflow, experiment tracking and model registry (published)
+- `mlops-dvc-and-dataset-versioning` — DVC and dataset versioning (published)
 
 ### Delivery infrastructure
 

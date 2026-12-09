@@ -136,3 +136,13 @@ and fifteen worked items. All 242 blocks passed; 97 catalog plus ten drafts
 compiled; 53 tests passed. Cloud prices are explicitly hypothetical arithmetic,
 drift tests make no unlabeled concept-drift claim, and no external workflow or
 deployment is represented as running. Developing the last five MLOps units.
+
+## Batch 12 — complete MLOps track
+
+Published alerting, rollback, feature stores, system design/scalability and security/
+responsible AI. All sixteen MLOps entries are now published, including the existing
+serialization lesson. Seventy-eight new lessons; catalog 102 published, 183 planned.
+Fifteen new CPU blocks and fifteen worked items. Validation: 257 blocks, 102 catalog
+plus ten draft compilations, 53 tests passed. Local pointer changes and point-in-time
+SQL joins are actually checked; distributed rollout and external stores are not claimed.
+Next: thirteen portfolio lessons and complete offline capstones with observed results.

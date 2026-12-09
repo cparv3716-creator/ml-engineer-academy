@@ -1,0 +1,130 @@
+---
+id: mlops-feature-stores
+title: "Feature stores: reusable definitions and point-in-time correctness"
+status: published
+---
+
+# Feature stores: reusable definitions and point-in-time correctness
+
+## Introduction
+A feature store manages reusable feature definitions and their historical or serving values. Its value comes from consistent semantics, entity keys and availability-aware retrieval, not merely storing a table under a product name.
+
+## Learning objectives
+- `mlops-feature-stores-apply`: perform a point-in-time feature selection, distinguish event and availability timestamps and explain offline/online consistency.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `mlops-ml-lifecycle-in-production`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Teams can compute the same feature differently in training and serving. Historical joins can also use values that were not yet known at prediction time, producing leakage.
+
+## Real-world motivation
+A credit-risk feature may describe an event that occurred on Monday but was ingested on Thursday. A Tuesday training example must not use the Thursday-arriving value simply because its event date is earlier.
+
+## Intuitive explanation
+A historical feature lookup should recreate what the system actually knew at that moment, not what the database knows today about the past.
+
+## Detailed theory
+Entity keys identify who or what a feature belongs to. Event time records when the underlying event occurred; availability/ingestion time records when the system could use it. Point-in-time joins must respect both where delays or revisions matter. Offline storage supports historical training retrieval, while online storage supports low-latency current lookup. Shared definitions reduce training-serving skew but materialization lag, defaults and TTL policies can still differ. Late events and corrections require versioned rules. A feature registry describes definitions and ownership; it does not guarantee every materialized value is fresh, correct or permitted. Access and deletion policies apply to feature values as data.
+
+## Mathematical formulation
+For origin t, select eligible records with $t_{event}\leq t$ and $t_{available}\leq t$, then choose the latest record under the documented version/tie policy. A freshness constraint may additionally require $t-t_{event}\leq TTL$.
+
+## Explanation of every symbol
+t is prediction origin, event/available timestamps describe each record and TTL a maximum permitted age. Entity equality is also required. Corrections may use additional revision timestamps, so the simplified rule must be extended explicitly.
+
+## Step-by-step derivation
+Filter records to the requested entity. Remove future events and values not yet available. Apply freshness and revision policy, then select the latest eligible record deterministically. If none exists, use a documented missing-feature rule rather than reaching into future records. Reuse the same semantics when creating training rows and serving features.
+
+## Solved numerical example
+For origin day three, a value with event day two and availability day four is ineligible. A prior value with event day one and availability day one remains the latest known value, even though its event is older.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def lookup(rows,entity,origin):
+    candidates=[r for r in rows if r['entity']==entity and r['event']<=origin and r['available']<=origin]
+    return max(candidates,key=lambda r:(r['event'],r['available']))['value'] if candidates else None
+rows=[{'entity':'u1','event':1,'available':1,'value':10.},{'entity':'u1','event':2,'available':4,'value':20.}]
+assert lookup(rows,'u1',3)==10.
+assert lookup(rows,'u1',4)==20.
+assert lookup(rows,'u2',4) is None
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+event=np.array([1,2]); available=np.array([1,4]); origin=3
+eligible=(event<=origin)&(available<=origin)
+assert eligible.tolist()==[True,False]
+assert not np.array_equal(event<=origin,eligible)
+```
+
+## Professional library implementation
+SQL can express point-in-time retrieval with entity and both timestamp constraints plus a deterministic ordering. Test on historical fixtures before adopting a store product.
+
+```python
+import sqlite3
+with sqlite3.connect(":memory:") as db:
+    db.execute("CREATE TABLE f(entity TEXT,event INTEGER,available INTEGER,value REAL)")
+    db.executemany("INSERT INTO f VALUES (?,?,?,?)",[("u1",1,1,10.),("u1",2,4,20.)])
+    row=db.execute("SELECT value FROM f WHERE entity=? AND event<=? AND available<=? ORDER BY event DESC,available DESC LIMIT 1",("u1",3,3)).fetchone()
+    assert row==(10.,)
+```
+
+## Output interpretation
+The local and SQL lookups exclude a late-arriving record. This verifies a historical availability rule, not a live online feature store or full revision-management system.
+
+## Visualization
+```text
+versioned feature definitions -> historical event/availability records -> point-in-time training joins
+                           -> materialization -> bounded-freshness online lookup
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Document owner, entity key, units, default, TTL and update cadence for each feature. Compare online/offline values under the same time/definition and track materialization lag.
+
+## Assumptions
+Availability timestamps are trustworthy and the latest-record policy is appropriate. Ties and corrections require explicit deterministic rules.
+
+## Advantages
+Shared definitions and historical retrieval can reduce duplicate computation and training-serving inconsistencies.
+
+## Limitations
+A store cannot fix incorrect feature semantics or missing timestamps. Freshness, permissions and late-event handling add complexity.
+
+## Common mistakes
+Joining only on event time, filling missing history with future values, confusing current lookup with historical retrieval and assuming shared names imply shared definitions create leakage.
+
+## Comparison with alternatives
+A data warehouse stores analytical history; an online key-value store serves current values; a feature-store workflow coordinates definitions and retrieval semantics across those roles.
+
+## Coding exercises
+Set a TTL of one day at origin three. Answer: the event-day-one value is too old and the event-day-two value is not yet available, so return the documented missing result.
+
+## Mathematical exercises
+Can a corrected historical value be used in a training simulation before its correction was released? Answer: not when reproducing actual information availability; retain revision/availability history.
+
+## Quiz with answer explanations
+Is event time alone always sufficient for leakage-safe historical joins? A: yes; B: no. Answer B. Delayed ingestion and corrections can make values unavailable at the origin.
+
+## Real-world mini-project
+Create a synthetic feature-history table with late arrivals and corrections. Deliver point-in-time joins, TTL/default policies, SQL equality and online/offline comparison fixtures. Label all store-product integrations separately.
+
+## Interview questions
+Why two timestamps? Answer: occurrence and knowledge are different. What is skew? Answer: training and serving compute or retrieve different representations for the same intended feature.
+
+## Revision summary
+Feature reuse requires consistent definitions and time-aware retrieval. Recreate what was known, with explicit freshness and revision policies.
+
+## Further reading
+- [Feast point-in-time joins](https://docs.feast.dev/getting-started/concepts/point-in-time-joins).
+- [SQLite SELECT](https://www.sqlite.org/lang_select.html).

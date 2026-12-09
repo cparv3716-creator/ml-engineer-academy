@@ -4,6 +4,11 @@ Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `
 
 ## Advanced publication batch 1 — 2026-12-09
 
+Latest milestone: batch 12 completes MLOps, sixteen of sixteen entries published.
+Seventy-eight new lessons; catalog 102 published/183 planned. Tests: 257 trusted
+blocks, 102 catalog + ten draft compilations, 53 tests. Developing thirteen portfolio
+units plus ten runnable offline capstones. External deployment remains unclaimed.
+
 Latest milestone: batch 11 adds delivery/cloud/orchestration/monitoring/retraining.
 Seventy-three new lessons; catalog 97 published/188 planned. Checks: 242 examples,
 97 catalog + ten draft sources, 53 tests. Developing the final five MLOps units;

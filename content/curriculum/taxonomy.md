@@ -458,11 +458,11 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 - `mlops-model-monitoring-data-drift-and-concept-drift` — Model monitoring, data drift and concept drift (published)
 - `mlops-retraining` — Retraining (published)
-- `mlops-logging-and-alerting` — Logging and alerting (planned)
-- `mlops-model-rollback` — Model rollback (planned)
-- `mlops-feature-stores` — Feature stores (planned)
-- `mlops-ml-system-design-and-scalability` — ML system design and scalability (planned)
-- `mlops-security-and-responsible-ai` — Security and Responsible AI (planned)
+- `mlops-logging-and-alerting` — Logging and alerting (published)
+- `mlops-model-rollback` — Model rollback (published)
+- `mlops-feature-stores` — Feature stores (published)
+- `mlops-ml-system-design-and-scalability` — ML system design and scalability (published)
+- `mlops-security-and-responsible-ai` — Security and Responsible AI (published)
 
 ## Track 17: Projects and Interviews
 

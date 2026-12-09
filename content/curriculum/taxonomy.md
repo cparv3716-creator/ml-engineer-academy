@@ -81,13 +81,13 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 ### Pandas
 
 - `data-tools-series-dataframes-and-inspection` — Series, DataFrames and inspection (published)
-- `data-tools-csv-excel-json-and-sql-integration` — CSV, Excel, JSON and SQL integration (planned)
-- `data-tools-filtering-sorting-loc-and-iloc` — Filtering, sorting, loc and iloc (planned)
-- `data-tools-missing-values-and-duplicates` — Missing values and duplicates (planned)
-- `data-tools-groupby-apply-and-transform` — GroupBy, apply and transform (planned)
+- `data-tools-csv-excel-json-and-sql-integration` — CSV, Excel, JSON and SQL integration (published)
+- `data-tools-filtering-sorting-loc-and-iloc` — Filtering, sorting, loc and iloc (published)
+- `data-tools-missing-values-and-duplicates` — Missing values and duplicates (published)
+- `data-tools-groupby-apply-and-transform` — GroupBy, apply and transform (published)
 - `data-tools-merge-join-and-concat` — Merge, join and concat (published)
-- `data-tools-pivot-tables-and-datetime-operations` — Pivot tables and datetime operations (planned)
-- `data-tools-memory-optimization` — Memory optimization (planned)
+- `data-tools-pivot-tables-and-datetime-operations` — Pivot tables and datetime operations (published)
+- `data-tools-memory-optimization` — Memory optimization (published)
 
 ### Scientific ecosystem
 

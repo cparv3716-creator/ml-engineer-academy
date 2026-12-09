@@ -450,14 +450,14 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Delivery infrastructure
 
-- `mlops-ci-cd-and-deployment` — CI/CD and deployment (planned)
-- `mlops-cloud-fundamentals-aws-azure-and-google-cloud` — Cloud fundamentals, AWS, Azure and Google Cloud (planned)
-- `mlops-workflow-orchestration-airflow-and-prefect` — Workflow orchestration, Airflow and Prefect (planned)
+- `mlops-ci-cd-and-deployment` — CI/CD and deployment (published)
+- `mlops-cloud-fundamentals-aws-azure-and-google-cloud` — Cloud fundamentals, AWS, Azure and Google Cloud (published)
+- `mlops-workflow-orchestration-airflow-and-prefect` — Workflow orchestration, Airflow and Prefect (published)
 
 ### Operations and systems
 
-- `mlops-model-monitoring-data-drift-and-concept-drift` — Model monitoring, data drift and concept drift (planned)
-- `mlops-retraining` — Retraining (planned)
+- `mlops-model-monitoring-data-drift-and-concept-drift` — Model monitoring, data drift and concept drift (published)
+- `mlops-retraining` — Retraining (published)
 - `mlops-logging-and-alerting` — Logging and alerting (planned)
 - `mlops-model-rollback` — Model rollback (planned)
 - `mlops-feature-stores` — Feature stores (planned)

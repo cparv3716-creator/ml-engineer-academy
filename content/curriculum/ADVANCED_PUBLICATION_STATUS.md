@@ -127,3 +127,12 @@ fifteen worked items. Validation: 230 executed blocks, 92 catalog plus ten draft
 compiled, 53 tests passed. Docker, MLflow and DVC runtime commands are explicitly
 optional/unexecuted; no registry, remote upload or deployment is invented.
 Publication preflight now checks every source before writing any track mirror.
+
+## Batch 11 — delivery and operations foundations
+
+Published CI/CD/deployment, cloud, orchestration, monitoring/drift and retraining.
+Seventy-three new lessons; catalog 97 published, 188 planned. Twelve new CPU checks
+and fifteen worked items. All 242 blocks passed; 97 catalog plus ten drafts
+compiled; 53 tests passed. Cloud prices are explicitly hypothetical arithmetic,
+drift tests make no unlabeled concept-drift claim, and no external workflow or
+deployment is represented as running. Developing the last five MLOps units.

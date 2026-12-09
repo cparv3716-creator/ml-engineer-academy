@@ -1,0 +1,139 @@
+---
+id: mlops-workflow-orchestration-airflow-and-prefect
+title: "Workflow orchestration: dependencies, retries and idempotent partitions"
+status: published
+---
+
+# Workflow orchestration: dependencies, retries and idempotent partitions
+
+## Introduction
+An orchestrator schedules tasks, tracks their state and manages dependency execution and retries. Airflow and Prefect provide implementations with different workflow models. Correct orchestration still depends on deterministic inputs and safe task side effects.
+
+## Learning objectives
+- `mlops-workflow-orchestration-airflow-and-prefect-apply`: construct a dependency order, detect cycles and design retry-safe versioned task outputs.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `mlops-model-serialization`, `software-engineering-clean-code-and-project-architecture`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A training workflow has dependencies: data validation must precede training and evaluation must precede release selection. Manual sequencing and unrecorded retries become unreliable as workflows grow.
+
+## Real-world motivation
+A daily feature pipeline can validate a specific date partition, create features and train a candidate. Retrying a failed task must not duplicate rows or silently read a newer partition.
+
+## Intuitive explanation
+The scheduler manages a checklist with prerequisites. Each task should behave like a well-defined transaction: either publish a complete result for its input identity or report failure.
+
+## Detailed theory
+Represent dependencies as a directed acyclic graph when tasks have a static dependency structure. Topological order is not unique; it only requires every parent before its child. Retries imply at-least-once attempts, so tasks should be idempotent or use deduplication/transactional writes. Read explicit partition/version inputs rather than latest or current time. Write temporary results and atomically publish references under the storage system's actual semantics. Pass small artifact references between tasks rather than huge in-memory tables through scheduler metadata. Airflow supports scheduled dependency workflows; Prefect supports Python-centric flows and tasks. Neither automatically proves data quality or model suitability.
+
+## Mathematical formulation
+For dependency graph G=(V,E), a valid order places u before v for every edge u to v. A task idempotence goal is f(f_effect(s)) producing no additional externally visible effect on a repeated identical input, under a clearly defined output/key policy.
+
+## Explanation of every symbol
+V is the task set, E prerequisite edges, u a parent task and v a dependent task. The idempotence statement concerns observable side effects, not merely returning the same Python value.
+
+## Step-by-step derivation
+Define task input/output identities and dependencies. Check for unknown parents and cycles. Schedule ready tasks, store completion evidence and retry only under the declared policy. On retry, resolve the same source partition and overwrite/upsert or recognize the same completed output key safely. Keep release promotion separate from a merely completed training task.
+
+## Solved numerical example
+Tasks validate, train and evaluate require order validate before train before evaluate. Running the same partition twice should leave one complete output reference, not two duplicate append rows.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def order(graph):
+    done=[]; remaining=set(graph)
+    if any(not set(parents)<=set(graph) for parents in graph.values()): raise ValueError('unknown parent')
+    while remaining:
+        ready=sorted(n for n in remaining if set(graph[n])<=set(done))
+        if not ready: raise ValueError('cycle')
+        done.extend(ready); remaining.difference_update(ready)
+    return done
+assert order({'validate':[],'train':['validate'],'evaluate':['train']})==['validate','train','evaluate']
+store={}; key=('data-v1','partition-1'); store[key]='complete'; store[key]='complete'
+assert len(store)==1
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+attempt_durations=np.array([2.,3.,1.])
+assert attempt_durations.sum()==6.
+completed=np.array([False,False,True]); assert completed.sum()==1
+```
+
+## Professional library implementation
+Prefect local flow mechanics can wrap pure tasks. This illustrative flow performs no network or deployment action; package behavior must be verified in its environment. Airflow equivalents require a configured scheduler and version-appropriate DAG API.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+from prefect import flow,task
+@task(retries=1)
+def validate(values):
+    if not values: raise ValueError('empty')
+    return tuple(values)
+@task
+def summarize(values): return sum(values)/len(values)
+@flow
+def local_flow(values): return summarize(validate(values))
+assert local_flow([1.,3.])==2.
+```
+
+## Output interpretation
+The local graph establishes one valid order and a stable-key simulation avoids duplicate references. It is not a persistent workflow engine or proof of transactional writes in a remote object store.
+
+## Visualization
+```text
+explicit partition -> validation task -> feature / training task -> evaluation task -> reviewed promotion
+                              retries reuse input identity and output key
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Bound retries and timeouts, classify transient versus permanent failures and preserve failed-task diagnostics. Test reruns on the same partition and recovery after partial output.
+
+## Assumptions
+Dependencies are acyclic and task input identities are stable. Actual storage supplies the chosen atomicity or transaction mechanisms.
+
+## Advantages
+Orchestration makes dependencies, attempts and failures observable and supports repeatable scheduled work.
+
+## Limitations
+Schedulers add operational dependencies and cannot make nonidempotent side effects safe automatically.
+
+## Common mistakes
+Reading latest data on retry, appending duplicates, hiding partial outputs as success and putting large datasets in task-state metadata cause unreliable workflows.
+
+## Comparison with alternatives
+A shell script can sequence simple work; an orchestrator adds scheduling and state. Data validation and experiment tracking remain separate components linked by artifacts.
+
+## Coding exercises
+Create a cycle train depends on evaluate and evaluate on train. Answer: no ready task exists, so reject the graph with an explicit cycle error instead of hanging.
+
+## Mathematical exercises
+Why can now() as a critical input break reruns? Answer: the same logical task attempt can select different data or output partitions at a later clock time.
+
+## Quiz with answer explanations
+Does retrying guarantee exactly one external side effect? A: yes; B: no. Answer B. Idempotency or transactional deduplication must be implemented at the task boundary.
+
+## Real-world mini-project
+Build a local three-stage partitioned workflow with a deliberately failing first attempt. Deliver retry-safe outputs, unknown/cycle rejection, artifact references and actual rerun evidence. Optional Airflow/Prefect execution must be labeled separately.
+
+## Interview questions
+Why task references instead of huge payloads? Answer: scheduler metadata is not a data lake. Why separate permanent validation errors? Answer: repeating unchanged invalid input will not repair it.
+
+## Revision summary
+Orchestration coordinates tasks; explicit input identity and idempotent publication make retries meaningful. Validate dependencies and observe real attempts.
+
+## Further reading
+- [Airflow best practices](https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html).
+- [Prefect workflows](https://docs.prefect.io/v3/concepts/flows).

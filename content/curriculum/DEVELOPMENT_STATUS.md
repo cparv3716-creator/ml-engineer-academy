@@ -115,3 +115,7 @@ Completed every published EDA lesson. Added explicit reasoning for observation u
 ## Milestone 11: thirteen ML foundations lessons
 
 Completed all published ML foundations: learning paradigms, task framing, parameters, evaluation boundaries, generalization, bias/variance and cost-sensitive decisions. Added actual intermediate arithmetic, source-preserving readable code, derivations and misconception feedback. Cumulative: 111 reviewed/improved/code/configuration/executed lessons, 63 mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources, 264 sidecar equations and targeted core execution. Next: twelve preprocessing publications, then the remaining advanced and development publications. No publication metadata changed.
+
+## Milestone 12: twelve preprocessing lessons
+
+Completed all published preprocessing lessons with explicit training-only state, cross-fitted target statistics, missing-overlap/zero-scale policies, exact bin edges, and representation meaning. Added worked mathematical and code walkthroughs without changing the published IDs or statuses. Cumulative: 123 reviewed/improved/code/configuration/executed lessons, 75 mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources and targeted core execution; strict sidecar KaTeX passed. Next: fourteen remaining deep-learning publications, preserving optional framework execution limitations.

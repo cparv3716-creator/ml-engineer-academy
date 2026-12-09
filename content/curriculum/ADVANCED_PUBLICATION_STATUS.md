@@ -44,3 +44,14 @@ All 100 trusted blocks passed; 40 catalog lessons plus ten drafts compiled;
 53 tests passed. The second PyTorch installation attempt also timed out during
 the 126.6 MB CPU wheel download. Framework blocks remain syntax checked and
 explicitly unexecuted; no GPU or paid-service validation is claimed.
+
+## Batch 3 — eight NLP foundations
+
+Published preprocessing/stemming/lemmatization, tokenization/N-grams, Bag of
+Words/TF-IDF, Word2Vec/GloVe/embeddings, text classification/sentiment, BERT,
+LLM/tokenization and attention/pretraining. Catalog: 48 published, 237 planned.
+All 120 executable blocks passed, 48 catalog plus ten draft sources compiled,
+and 53 tests passed. Added twenty CPU blocks and 24 worked assessment items.
+Synthetic embeddings, random architecture configs and tiny corpora are explicitly
+distinguished from useful pretrained-model results. Current work: remaining eight
+adaptation/retrieval/serving lessons, including LoRA and QLoRA in fine-tuning.

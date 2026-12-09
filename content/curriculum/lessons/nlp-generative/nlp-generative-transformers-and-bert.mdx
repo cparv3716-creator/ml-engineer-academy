@@ -1,0 +1,131 @@
+---
+id: nlp-generative-transformers-and-bert
+title: "BERT and Transformer encoders: contextual token representations"
+status: published
+---
+
+# BERT and Transformer encoders: contextual token representations
+
+## Introduction
+BERT is an encoder-style pretrained Transformer family using bidirectional context in its masked-token objective. It produces contextual token representations that can support classification, token labeling and other supervised heads. It is not simply a left-to-right text generator.
+
+## Learning objectives
+- `nlp-generative-transformers-and-bert-apply`: distinguish masked and causal objectives, construct valid attention masks and select an encoder task head.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-transformers`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Static word vectors cannot change a token representation according to its sentence context. Bidirectional encoder pretraining lets a token representation incorporate surrounding evidence before a downstream head predicts a label.
+
+## Real-world motivation
+A document classifier may use an encoder summary to identify topic. A token labeler needs predictions aligned to token positions, including rules for subword pieces and ignored padding.
+
+## Intuitive explanation
+Hide a few words and ask a reader to recover them using both sides of the sentence. Learning this task shapes representations, but the pretrained reader still needs a task-specific output rule and suitable evaluation.
+
+## Detailed theory
+Original BERT combines masked language modeling with next-sentence prediction; later encoder variants change the recipe. Only selected masked-token targets contribute to the masked objective. Attention masks prevent padding from participating, while bidirectional context remains available among valid tokens. Special classification tokens and pooler outputs have architecture-specific meanings and are not guaranteed universal sentence embeddings. Fine-tuning updates some or all parameters for a downstream task. Token classification requires mapping word-level labels onto subword positions consistently. A randomly initialized BERT configuration tests architecture interfaces but contains no pretrained language knowledge.
+
+## Mathematical formulation
+The masked objective is $L=-|M|^{-1}\sum_{t\in M}\log p(x_t\mid\tilde x)$, where only positions in M are scored. A classification head can use $z=Wh_{cls}+b$ and categorical cross entropy against a document label.
+
+## Explanation of every symbol
+M is the set of selected prediction positions, x_t the original token ID and tilde x the corrupted input sequence. h_cls is a chosen summary-token representation, W,b head parameters and z class logits. Empty M requires explicit handling rather than division by zero.
+
+## Step-by-step derivation
+Choose prediction positions, replace or perturb their visible input according to the pretraining policy, and retain original targets separately. Run bidirectional attention over valid positions. Gather logits only at the selected target positions and average their negative log probabilities. For classification, instead attach a document-level head and optimize that supervised objective.
+
+## Solved numerical example
+Suppose two selected target probabilities are 0.5 and 0.25. Their mean negative log likelihood is (log(2)+log(4))/2, about 1.0397. Unselected tokens may inform attention but do not directly add masked-token loss terms.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+p=[.5,.25]; loss=-sum(math.log(v) for v in p)/len(p)
+assert abs(loss-1.0397207708399179)<1e-12
+mask=[1,1,1,0,0]
+assert sum(mask)==3
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+token_losses=np.array([100.,np.log(2),200.,np.log(4)])
+selected=np.array([False,True,False,True])
+loss=token_losses[selected].mean()
+np.testing.assert_allclose(loss,(np.log(2)+np.log(4))/2)
+assert token_losses[selected].shape==(2,)
+```
+
+## Professional library implementation
+Transformers can instantiate a tiny random BERT without downloading a checkpoint. The local configuration tests shapes only; useful pretrained inference would require an external model and matching tokenizer.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+from transformers import BertConfig, BertModel
+cfg=BertConfig(vocab_size=20,hidden_size=16,num_hidden_layers=1,num_attention_heads=2,intermediate_size=32)
+model=BertModel(cfg).eval()
+ids=torch.tensor([[2,5,7,3,0]]); mask=torch.tensor([[1,1,1,1,0]])
+with torch.no_grad(): out=model(input_ids=ids,attention_mask=mask)
+assert out.last_hidden_state.shape==(1,5,16)
+```
+
+## Output interpretation
+The masked average excludes deliberately large unselected losses. The optional architecture returns one vector per token; its random vectors are not meaningful semantic embeddings.
+
+## Visualization
+```text
+token IDs + positions + padding mask -> bidirectional encoder -> contextual states -> task head
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Use the tokenizer paired with the checkpoint, track sequence truncation and align labels to retained tokens. Compare fine-tuning with a lexical baseline under the same split.
+
+## Assumptions
+Bidirectional context is allowed for the task. Token IDs and special-token conventions match model configuration. Supervised labels are independent of evaluation data.
+
+## Advantages
+Contextual representations distinguish word uses and can transfer pretraining information to labeled tasks with relatively small heads.
+
+## Limitations
+Context windows are finite; pretraining can contain biases or domain gaps. Encoder scores and pooled vectors are not automatically calibrated or optimized for semantic retrieval.
+
+## Common mistakes
+Applying a causal mask to a bidirectional recipe unintentionally, averaging loss over padding, misaligning subword labels and calling random BERT vectors pretrained semantics are common failures.
+
+## Comparison with alternatives
+Decoder-only models train causal continuation; encoder-decoder models condition target generation on a source; BERT-style encoders primarily supply contextual source representations.
+
+## Coding exercises
+Remove an unselected position from the loss vector without changing the two selected probabilities. Answer: the masked average remains unchanged; attention context may still change in a full model if the input token is removed.
+
+## Mathematical exercises
+If only one selected token has probability 0.25, what is its loss? Answer: -log(0.25)=log(4), about 1.3863. Divide by one selected token, not total sequence length.
+
+## Quiz with answer explanations
+Does ordinary BERT masked pretraining forbid all right-hand context? A: yes; B: no. Answer B. Valid surrounding tokens on both sides can inform a masked-token prediction.
+
+## Real-world mini-project
+Create an optional tiny encoder classification experiment with documented tokenizer and licensed data. Deliver label alignment tests, truncation statistics, a lexical baseline, validation curves and a measured test report. Clearly label model downloads and training compute.
+
+## Interview questions
+Why ignore unselected tokens in masked loss? Answer: the selected reconstruction targets define the objective. Is every CLS vector a good sentence embedding? Answer: not without task-specific evidence.
+
+## Revision summary
+BERT-style encoders build contextual states with bidirectional information and a masked objective. Head selection, masking and token alignment define downstream correctness.
+
+## Further reading
+- [BERT paper](https://aclanthology.org/N19-1423/).
+- [Transformers masked language modeling](https://huggingface.co/docs/transformers/tasks/masked_language_modeling).

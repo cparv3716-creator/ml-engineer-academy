@@ -360,17 +360,17 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Classical NLP
 
-- `nlp-generative-text-preprocessing-stemming-and-lemmatization` — Text preprocessing, stemming and lemmatization (planned)
-- `nlp-generative-tokenization-and-n-grams` — Tokenization and N-grams (planned)
-- `nlp-generative-bag-of-words-and-tf-idf` — Bag of Words and TF-IDF (planned)
-- `nlp-generative-word2vec-glove-and-embeddings` — Word2Vec, GloVe and embeddings (planned)
-- `nlp-generative-text-classification-and-sentiment-analysis` — Text classification and sentiment analysis (planned)
+- `nlp-generative-text-preprocessing-stemming-and-lemmatization` — Text preprocessing, stemming and lemmatization (published)
+- `nlp-generative-tokenization-and-n-grams` — Tokenization and N-grams (published)
+- `nlp-generative-bag-of-words-and-tf-idf` — Bag of Words and TF-IDF (published)
+- `nlp-generative-word2vec-glove-and-embeddings` — Word2Vec, GloVe and embeddings (published)
+- `nlp-generative-text-classification-and-sentiment-analysis` — Text classification and sentiment analysis (published)
 
 ### Language models
 
-- `nlp-generative-transformers-and-bert` — Transformers and BERT (planned)
-- `nlp-generative-llm-fundamentals-and-tokenization` — LLM fundamentals and tokenization (planned)
-- `nlp-generative-attention-and-pretraining` — Attention and pretraining (planned)
+- `nlp-generative-transformers-and-bert` — Transformers and BERT (published)
+- `nlp-generative-llm-fundamentals-and-tokenization` — LLM fundamentals and tokenization (published)
+- `nlp-generative-attention-and-pretraining` — Attention and pretraining (published)
 - `nlp-generative-fine-tuning` — Fine-tuning (planned)
 - `nlp-generative-prompt-engineering` — Prompt engineering (planned)
 

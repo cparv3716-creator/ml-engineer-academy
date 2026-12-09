@@ -23,6 +23,8 @@ def register_drafts():
     nodes = {l['id']:l for t in manifest['tracks'] for m in t['modules'] for l in m['lessons']}
     records, examples, questions = [], [], []
     for lid,(objective,minutes) in DRAFTS.items():
+        if nodes[lid]['status'] == 'published':
+            continue  # Retain the editorial source, but retire its draft listing.
         if nodes[lid]['status'] != 'planned':
             raise ValueError(f'Draft source cannot silently promote or replace {lid}')
         path = f'drafts/lessons/{lid}.mdx'

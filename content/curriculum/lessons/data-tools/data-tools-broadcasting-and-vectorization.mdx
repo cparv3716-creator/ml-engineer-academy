@@ -1,0 +1,141 @@
+---
+id: data-tools-broadcasting-and-vectorization
+title: "Broadcasting: shape proofs before fast array code"
+status: published
+---
+
+# Broadcasting: shape proofs before fast array code
+
+## Introduction
+Broadcasting lets array operations combine compatible shapes without explicitly copying a smaller input into every position. It removes many Python loops, but can also produce a large wrong result without an exception. Shape checking is part of mathematical correctness, especially for model losses.
+
+## Learning objectives
+- `broadcasting-apply`: derive an output shape by comparing trailing dimensions and verify a vectorized result against a loop.
+- Diagnose accidental pairwise residuals and estimate output memory before allocating them.
+
+## Prerequisites
+Required lesson IDs: `data-tools-reshaping-indexing-and-slicing`.
+
+Know scalar arithmetic, NumPy axes, slicing and the difference between `(n,)` and `(n,1)`. The standalone reshaping lesson remains planned; the published NumPy guide introduces its core ideas.
+
+## Why the concept exists
+Feature centering repeats the same column mean for every row. Explicitly building a full matrix of repeated means wastes memory and hides the operation. Broadcasting expresses which axes repeat while leaving numerical loops to array kernels.
+
+## Real-world motivation
+A prediction vector stored as a column has shape `(n,1)`, while targets may have shape `(n,)`. Subtracting them creates `(n,n)` pairwise errors rather than n matched errors. Averaging that result still gives a plausible scalar, so an apparently successful run can optimize the wrong objective.
+
+## Intuitive explanation
+Align the shapes at their right edges. Each dimension must be equal or one must be 1. A missing leading dimension behaves like a singleton. A singleton operand can supply the same value at each coordinate of the larger dimension; this is conceptual repetition, not necessarily a copied input buffer.
+
+## Detailed theory
+For `(3,2)` with `(2,)`, trailing dimensions are 2/2 and leading dimensions are 3/1, yielding `(3,2)`. For `(3,2)` with `(3,)`, trailing dimensions 2/3 conflict. To subtract one number per row, reshape the three values to `(3,1)`.
+
+Vectorization applies array operations to many elements through optimized kernels. It does not guarantee constant memory or automatic speedup. Chained expressions may allocate temporaries; `np.vectorize` wraps scalar Python calls for convenience and is not a general compiler. A broadcasted view can share storage and may be read-only, while a computed output still needs its own storage unless a suitable output buffer is used.
+
+## Mathematical formulation
+Column centering is $C_{ij}=X_{ij}-\mu_j$. Matched mean squared error is $J=(1/n)\sum_i(y_i-p_i)^2$. Accidental pairwise subtraction instead forms $E_{ij}=y_j-p_i$, whose mean square averages n² comparisons rather than n matched comparisons.
+
+## Explanation of every symbol
+$X$ is an n-by-d feature matrix, i indexes rows and j indexes features in the centering formula. $\mu_j$ is a training column mean. In the loss formulas, y and p are target and prediction sequences of the same n observations; the pairwise expression uses i and j as independent observation indices. The reused indices have explicitly different roles in these two tasks.
+
+## Step-by-step derivation
+For centering, keep the row axis and select each column's mean, hence shape `(d,)` broadcasts across n rows. For matched residuals, observation i must subtract prediction i, so both arrays must represent that same one-dimensional coordinate. A column prediction and row-shaped target instead introduce two independent axes. Write the desired residual shape `(n,)` before computing it and assert that invariant.
+
+## Solved numerical example
+Targets [1,2,3] and predictions [1,2,4] have residuals [0,0,-1], giving MSE 1/3. With a column prediction, the first pairwise row is [0,1,2], the second [-1,0,1] and third [-3,-2,-1]. Their squared sum is 21, so the wrong mean is 21/9=7/3.
+
+## Python implementation from scratch
+```python
+y, prediction = [1., 2., 3.], [1., 2., 4.]
+if len(y) != len(prediction) or not y:
+    raise ValueError('equal nonempty sequences required')
+matched = [actual-estimate for actual, estimate in zip(y, prediction, strict=True)]
+assert matched == [0., 0., -1.]
+assert sum(error*error for error in matched)/len(y) == 1/3
+```
+
+## NumPy implementation
+```python
+import numpy as np
+y = np.array([1., 2., 3.])
+column = np.array([[1.], [2.], [4.]])
+wrong = y-column
+assert wrong.shape == (3, 3)
+np.testing.assert_allclose(np.mean(wrong**2), 7/3)
+prediction = column.reshape(-1)
+assert y.shape == prediction.shape
+residual = y-prediction
+assert residual.shape == (3,)
+np.testing.assert_allclose(np.mean(residual**2), 1/3)
+x = np.array([[1., 10.], [3., 20.], [5., 30.]])
+np.testing.assert_allclose((x-x.mean(axis=0)).mean(axis=0), [0, 0])
+assert np.broadcast_shapes((3, 1), (2,)) == (3, 2)
+try:
+    np.broadcast_shapes((3, 2), (3,))
+except ValueError:
+    pass
+else:
+    raise AssertionError('incompatible shape accepted')
+```
+
+## Professional library implementation
+An established metric can be an independent comparison after input alignment. Do not rely on library coercion as your only shape specification.
+
+```python
+import numpy as np
+from sklearn.metrics import mean_squared_error
+y = np.array([1., 2., 3.])
+prediction = np.array([1., 2., 4.])
+assert y.ndim == prediction.ndim == 1
+np.testing.assert_allclose(mean_squared_error(y, prediction), 1/3)
+```
+
+## Output interpretation
+Assertions pass silently. The pairwise calculation runs successfully yet differs by a factor of seven from the intended matched MSE in this example. An exception-free array operation is therefore insufficient evidence that the mathematics matches the task.
+
+## Visualization
+```text
+(3,2) -   (2,) → (3,2)  one mean per feature
+(3,1) -   (3,) → (3,3)  independent row and column axes
+(3,)  -   (3,) → (3,)   aligned observations
+```
+
+## Practical implications
+Before an expression producing pairwise distances, estimate the n-by-m-by-d intermediate and its dtype size. An array of one million float64 cells uses 8,000,000 data bytes, excluding overhead. Chunk pairwise work when necessary and test equivalence on a small input first.
+
+## Assumptions
+All observations are aligned, finite and numeric. Reshaping is justified because the column genuinely represents one prediction per row. Flattening an arbitrary multi-output prediction matrix would violate a different contract.
+
+## Advantages
+Broadcasting expresses repeated numeric work clearly and can avoid explicit input copies and Python dispatch for each element.
+
+## Limitations
+Outputs and intermediates can still be large. Shape compatibility does not establish semantic compatibility. Benchmarking must state input sizes, dtype, conversion costs and measured conditions.
+
+## Common mistakes
+Using list repetition as numerical scaling, treating `*` as matrix multiplication, flattening multi-output data indiscriminately and averaging an unintended n-by-n residual matrix can all yield wrong results.
+
+## Comparison with alternatives
+An explicit loop is a useful reference implementation. Broadcasting suits regular numerical structure. Matrix multiplication performs contraction rather than elementwise expansion. Chunked computation trades some overhead for bounded intermediate memory.
+
+## Coding exercises
+`broadcasting-coding`: subtract row means from a `(4,3)` matrix. Answer: use `x-x.mean(axis=1, keepdims=True)`; the means have shape `(4,1)`. Assert each output row has mean approximately zero and compare to a loop.
+
+## Mathematical exercises
+`broadcasting-math`: what shape results from `(5,1,3)` and `(1,7,1)`? Answer: `(5,7,3)`. A float64 output has 105 cells and 840 data bytes. The actual memory footprint also includes object metadata and any temporaries.
+
+## Quiz with answer explanations
+`broadcasting-quiz`: can broadcasting produce a wrong loss without raising an error? A: yes; B: no. Answer A. Shape rules operate on dimensions, not observation identities or the intended mathematical pairing.
+
+## Real-world mini-project
+Implement an audited residual function that rejects unexpected shapes, accepts a declared single-output representation and compares its MSE to Scikit-learn. Include a test that demonstrates the n-by-n bug explicitly.
+
+## Interview questions
+Why can a broadcast operation exhaust memory despite avoiding repeated input copies? Answer: the output or a chained intermediate can be much larger than either input, even when broadcasted operands themselves are views.
+
+## Revision summary
+Prove the output shape first, check observation semantics second, then compare a small vectorized calculation with an independently written loop before measuring speed.
+
+## Further reading
+- [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html).
+- [NumPy copies and views](https://numpy.org/doc/stable/user/basics.copies.html).

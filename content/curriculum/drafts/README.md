@@ -1,8 +1,8 @@
-# Editorial lesson drafts
+# Editorial source archive
 
-These ten substantial learning units expand the accelerated roadmap while preserving the integration contract: **18 tracks, 54 modules, 285 catalog entries, 24 published and 261 planned**. They are not new catalog entries. Each draft corresponds to one existing planned ID and remains outside its manifest lesson path.
+These ten editorial sources were promoted to their existing manifest-defined published paths in the 2026-12-09 Python/data publication session. The source files remain here as history, with their original draft frontmatter. They are not additional catalog entries. Current readiness is recorded only in `manifest.json`; all ten are now published.
 
-`index.json` records draft paths, actual prerequisite IDs, objectives and estimated study time. `examples.json` contains all 21 runnable Python fences. `assessments.json` contains 30 worked items: ten coding exercises, ten reasoning/mathematical exercises and ten MCQs with explicit options and explanations. These counts are separate from published assessment counts.
+The active `index.json`, `examples.json` and `assessments.json` are empty because no pending editorial units remain. Promoted examples and worked questions are registered in `quizzes/python-data-*.json`; the SQL publication includes an additional executable CTE/subquery/join/window exercise. The table below records the sources reused.
 
 | Draft | Focus |
 |---|---|
@@ -17,8 +17,8 @@ These ten substantial learning units expand the accelerated roadmap while preser
 | data-tools-merge-join-and-concat | Cardinality, NULL-key behavior and event identity. |
 | data-tools-sql | CSV loading, NULL denominators, grouping, parameterization and windows. |
 
-All use the same static lesson structure and undergo MDX/KaTeX compilation and trusted Python checks. A passing check does not promote a draft. Editorial prerequisites such as the OOP unit remain real authoring gaps; dependencies are not waived to make a draft appear complete as a whole learning pathway.
+All use the same static lesson structure and undergo MDX/KaTeX compilation and trusted Python checks. A passing check does not promote a draft. The OOP and other prerequisite units in the four owned tracks are now authored; no dependency edges were waived or changed.
 
-Edit the MDX directly, then run `python scripts/rebuild.py` from the curriculum directory to refresh the indexes and answer banks. This also synchronizes requirements with the reviewed policy. The normal validator includes these drafts and `--execute` runs their examples. No learner-uploaded code is accepted.
+Archived draft files are provenance, not the active lesson source. Edit the published MDX under `lessons/<track>/` together with its registered public example/question records. The normal rebuild leaves the retired draft indexes empty and preserves published guide sources. The validator checks published sources and `--execute` runs their registered examples. No learner-uploaded code is accepted.
 
-Promotion is a future deliberate catalog change: move the source to its declared lesson path, review its prerequisite pathway, register examples/questions in the public banks, change status and update integration-count expectations together. It is not authorized by this increment's requirement to preserve publication counts.
+Promotion was explicitly authorized for this session and completed after executable-example, metadata, MDX/math and frontend-resolver checks. The four-track publication report supersedes the historical 24/261 readiness count; the 18-track/54-module/285-entry catalog structure is unchanged.

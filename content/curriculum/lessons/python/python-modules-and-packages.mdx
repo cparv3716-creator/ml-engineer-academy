@@ -1,0 +1,128 @@
+---
+id: python-modules-and-packages
+title: "Modules, packages and import boundaries"
+status: published
+---
+
+# Modules, packages and import boundaries
+
+## Introduction
+As an experiment grows, reusable transformations should move out of scattered notebook cells into importable modules. A module creates a namespace; a package organizes modules. Importing is an execution operation with caching and side effects, not simply pasting some source text into another file.
+
+## Learning objectives
+- `python-modules-apply`: split feature computation from a command-line entry point and explain qualified imports.
+- Diagnose a shadowed module, an import-time side effect and a circular dependency.
+
+## Prerequisites
+Required lesson IDs: `python-functions`.
+
+Know dictionaries and file paths. The example uses a temporary directory so it leaves no package or user file behind. The package layout is teaching source, not an installed frontend/backend integration.
+
+## Why the concept exists
+Copying a function into several notebooks produces divergent implementations and tests. An importable definition gives those callers one reviewed implementation. A namespace also prevents every helper name from occupying the caller's global scope.
+
+## Real-world motivation
+Training and inference must compute a feature consistently. Put a pure feature function in a module, test it independently and import it from both workflows. Keep data downloads, training runs and service startup behind explicit entry points so imports remain predictable.
+
+## Intuitive explanation
+`import features` makes the module available under a name, and `features.center(...)` identifies which module provides the function. `from features import center` binds the function directly in the caller. Neither syntax guarantees that importing is harmless; the module's top-level statements execute on its first normal import.
+
+## Detailed theory
+A `.py` module contains definitions and possibly executable top-level statements. A regular package directory normally has `__init__.py`; namespace packages are an intentional advanced exception. An import searches configured module locations and typically returns a previously loaded module from `sys.modules`. Repeated imports therefore do not necessarily rerun the source.
+
+The `__name__ == '__main__'` guard makes a block run when the file is the program entry point, while an ordinary import uses its module name. `python -m package.module` locates and runs a module in package context, which helps avoid fragile script-directory assumptions. A relative import refers to package structure, not to the current working directory.
+
+Avoid names such as `json.py` or `numpy.py` for local files unless you intend to shadow those libraries. If A imports B while B immediately imports incomplete definitions from A, a circular import can fail. Repair the dependency direction or extract shared contracts into a lower-level module rather than adding arbitrary path edits.
+
+## Mathematical formulation
+Import mechanics do not require a new formula. The feature example centers a value: $c=x-\mu$. Its purpose is to separate an explicitly supplied training mean from the reusable transformation, not to compute a fresh mean at import time.
+
+## Explanation of every symbol
+$x$ is the input measurement, $\mu$ a previously fitted training mean and $c$ the centered result. Module names identify namespaces; they are not mathematical variables or automatic dependency managers.
+
+## Step-by-step derivation
+Define the transformation as a pure function of a value and a mean. Store that definition in a source file. Load the file as a module and access its function through the module object. Importing should define the transformation without opening a dataset or training a model. Only the caller chooses when to execute it.
+
+## Solved numerical example
+With x=7 and a stored training mean of 3, the centered feature is 4. A different process loading the same implementation and mean should obtain the same result. If the module instead recomputes its mean from available local files during import, the process may silently use different fitted state.
+
+## Python implementation from scratch
+```python
+def center(value, training_mean):
+    return value - training_mean
+assert center(7, 3) == 4
+assert center(3, 3) == 0
+```
+
+## NumPy implementation
+The module boundary is independent of array libraries. A numerical module may accept arrays, but it should still declare shapes and learned-state ownership. Importing NumPy inside that module does not install it or select a virtual environment for the caller.
+
+## Professional library implementation
+This standard-library check creates and loads a temporary module without changing the worker's search path. The file contains only reviewed teaching code.
+
+```python
+import importlib.util
+import tempfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / 'features.py'
+    path.write_text('def center(value, mean):\n    return value - mean\n', encoding='utf-8')
+    spec = importlib.util.spec_from_file_location('academy_teaching_features', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.center(7, 3) == 4
+    assert module.__name__ == 'academy_teaching_features'
+```
+
+## Output interpretation
+Both blocks pass silently and the temporary source is removed. The second block illustrates loading a concrete file, not recommended production packaging. Ordinary application code should use a properly installed/importable package rather than repeatedly loading arbitrary paths. Never load a file supplied by an untrusted user this way.
+
+## Visualization
+```text
+project/
+  academy_features/
+    __init__.py
+    transforms.py  ← pure feature functions
+    cli.py         ← imports transforms; guarded entry point
+  tests/           ← imports the same transforms
+```
+
+## Practical implications
+Keep environment setup in installation documentation, not inside import side effects. Use a project configuration and an editable install when developing an actual package. Test execution from a different working directory; accidental dependence on the repository root often appears only in deployment or CI.
+
+## Assumptions
+The source is trusted, UTF-8 text and compatible with the selected interpreter. Package distribution, dependency resolution and runtime import are distinct activities. The miniature module has no relative imports or external resources.
+
+## Advantages
+Modules provide reusable namespaces and enable focused tests. Packages make boundaries explicit and let training/inference share the same feature implementation.
+
+## Limitations
+Module caching can surprise notebook users after edits. Reloading is not a general repair for stale references or complex object state. Imports execute code and do not provide a security boundary.
+
+## Common mistakes
+Shadowing a library with a local filename, launching training at import, relying on the current working directory, using wildcard imports and adding machine-specific absolute search paths all reduce reproducibility.
+
+## Comparison with alternatives
+Notebook cells help exploration but can hide execution order. Modules favor reuse and independent tests. A package is organizational structure; a virtual environment is dependency isolation; a published distribution is an installable artifact. These concepts should not be treated as interchangeable.
+
+## Coding exercises
+`modules-coding`: design a module containing `center` and a CLI printing one result only when executed. Answer: keep the function at top level and put argument parsing/calling inside `main()`, invoked only under the main guard. An import test must produce no output or file writes.
+
+## Mathematical exercises
+`modules-reasoning`: if training and inference use means 3 and 5 on x=7, what is the prediction-input discrepancy? Answer: centered values are 4 and 2, differing by 2. Shared source alone does not guarantee shared fitted parameters.
+
+## Quiz with answer explanations
+`modules-quiz`: does importing a module install its missing dependencies? A: yes; B: no. Answer B. Import searches the current environment; dependency installation is a separate explicit step.
+
+## Real-world mini-project
+Extract a CSV validation function from a notebook into a small package. Deliver a pure module, guarded CLI, tests that import without side effects and commands that work from a second directory after installation. No changes to the academy's application code are required.
+
+## Interview questions
+Why should training not run at module import? Answer: tests, notebook exploration, worker startup and unrelated callers may import the module; hidden expensive side effects make those operations unsafe and unpredictable.
+
+## Revision summary
+Separate reusable definitions, fitted state, installation and execution. Prefer explicit imports and entry points, and test imports for accidental side effects.
+
+## Further reading
+- [Python modules and packages](https://docs.python.org/3.12/tutorial/modules.html).
+- [Python packaging user guide](https://packaging.python.org/en/latest/tutorials/packaging-projects/).

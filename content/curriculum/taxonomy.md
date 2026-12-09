@@ -6,21 +6,21 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Computer systems
 
-- `development-computer-fundamentals` — Computer fundamentals (planned)
-- `development-cpu-ram-storage-and-gpu` — CPU, RAM, storage and GPU (planned)
-- `development-operating-system-basics` — Operating system basics (planned)
-- `development-file-systems` — File systems (planned)
+- `development-computer-fundamentals` — Computer fundamentals (published)
+- `development-cpu-ram-storage-and-gpu` — CPU, RAM, storage and GPU (published)
+- `development-operating-system-basics` — Operating system basics (published)
+- `development-file-systems` — File systems (published)
 
 ### Developer workflow
 
-- `development-terminal-and-command-line` — Terminal and command line (planned)
-- `development-vs-code` — VS Code (planned)
-- `development-python-installation` — Python installation (planned)
-- `development-jupyter` — Jupyter (planned)
-- `development-google-colab` — Google Colab (planned)
-- `development-git-and-github` — Git and GitHub (planned)
-- `development-virtual-environments` — Virtual environments (planned)
-- `development-package-management` — Package management (planned)
+- `development-terminal-and-command-line` — Terminal and command line (published)
+- `development-vs-code` — VS Code (published)
+- `development-python-installation` — Python installation (published)
+- `development-jupyter` — Jupyter (published)
+- `development-google-colab` — Google Colab (published)
+- `development-git-and-github` — Git and GitHub (published)
+- `development-virtual-environments` — Virtual environments (published)
+- `development-package-management` — Package management (published)
 
 ## Track 1: Python Programming
 
@@ -47,67 +47,67 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Program design
 
-- `python-lambda` — Lambda (planned)
-- `python-recursion` — Recursion (planned)
-- `python-oop-classes-and-objects` — OOP, classes and objects (planned)
-- `python-inheritance-and-polymorphism` — Inheritance and polymorphism (planned)
-- `python-encapsulation-and-abstraction` — Encapsulation and abstraction (planned)
-- `python-modules-and-packages` — Modules and packages (planned)
-- `python-exception-handling` — Exception handling (planned)
-- `python-file-handling-and-context-managers` — File handling and context managers (planned)
+- `python-lambda` — Lambda (published)
+- `python-recursion` — Recursion (published)
+- `python-oop-classes-and-objects` — OOP, classes and objects (published)
+- `python-inheritance-and-polymorphism` — Inheritance and polymorphism (published)
+- `python-encapsulation-and-abstraction` — Encapsulation and abstraction (published)
+- `python-modules-and-packages` — Modules and packages (published)
+- `python-exception-handling` — Exception handling (published)
+- `python-file-handling-and-context-managers` — File handling and context managers (published)
 
 ### Reliable Python
 
-- `python-iterables-and-iterators` — Iterables and iterators (planned)
-- `python-generators` — Generators (planned)
-- `python-decorators` — Decorators (planned)
-- `python-type-hints` — Type hints (planned)
-- `python-logging` — Logging (planned)
-- `python-debugging` — Debugging (planned)
-- `python-unit-testing` — Unit testing (planned)
-- `python-advanced-python-descriptors-and-concurrency` — Advanced Python, descriptors and concurrency (planned)
+- `python-iterables-and-iterators` — Iterables and iterators (published)
+- `python-generators` — Generators (published)
+- `python-decorators` — Decorators (published)
+- `python-type-hints` — Type hints (published)
+- `python-logging` — Logging (published)
+- `python-debugging` — Debugging (published)
+- `python-unit-testing` — Unit testing (published)
+- `python-advanced-python-descriptors-and-concurrency` — Advanced Python, descriptors and concurrency (published)
 
 ## Track 2: Python Libraries and Data Handling
 
 ### NumPy
 
 - `data-tools-array-creation-dimensions-and-shape` — Array creation, dimensions and shape (published)
-- `data-tools-reshaping-indexing-and-slicing` — Reshaping, indexing and slicing (planned)
-- `data-tools-broadcasting-and-vectorization` — Broadcasting and vectorization (planned)
-- `data-tools-aggregation-and-matrix-operations` — Aggregation and matrix operations (planned)
-- `data-tools-random-operations-and-linear-algebra` — Random operations and linear algebra (planned)
-- `data-tools-performance-comparisons` — Performance comparisons (planned)
+- `data-tools-reshaping-indexing-and-slicing` — Reshaping, indexing and slicing (published)
+- `data-tools-broadcasting-and-vectorization` — Broadcasting and vectorization (published)
+- `data-tools-aggregation-and-matrix-operations` — Aggregation and matrix operations (published)
+- `data-tools-random-operations-and-linear-algebra` — Random operations and linear algebra (published)
+- `data-tools-performance-comparisons` — Performance comparisons (published)
 
 ### Pandas
 
 - `data-tools-series-dataframes-and-inspection` — Series, DataFrames and inspection (published)
-- `data-tools-csv-excel-json-and-sql-integration` — CSV, Excel, JSON and SQL integration (planned)
-- `data-tools-filtering-sorting-loc-and-iloc` — Filtering, sorting, loc and iloc (planned)
-- `data-tools-missing-values-and-duplicates` — Missing values and duplicates (planned)
-- `data-tools-groupby-apply-and-transform` — GroupBy, apply and transform (planned)
-- `data-tools-merge-join-and-concat` — Merge, join and concat (planned)
-- `data-tools-pivot-tables-and-datetime-operations` — Pivot tables and datetime operations (planned)
-- `data-tools-memory-optimization` — Memory optimization (planned)
+- `data-tools-csv-excel-json-and-sql-integration` — CSV, Excel, JSON and SQL integration (published)
+- `data-tools-filtering-sorting-loc-and-iloc` — Filtering, sorting, loc and iloc (published)
+- `data-tools-missing-values-and-duplicates` — Missing values and duplicates (published)
+- `data-tools-groupby-apply-and-transform` — GroupBy, apply and transform (published)
+- `data-tools-merge-join-and-concat` — Merge, join and concat (published)
+- `data-tools-pivot-tables-and-datetime-operations` — Pivot tables and datetime operations (published)
+- `data-tools-memory-optimization` — Memory optimization (published)
 
 ### Scientific ecosystem
 
-- `data-tools-matplotlib` — Matplotlib (planned)
-- `data-tools-seaborn` — Seaborn (planned)
-- `data-tools-plotly` — Plotly (planned)
-- `data-tools-scipy` — SciPy (planned)
-- `data-tools-statsmodels` — Statsmodels (planned)
-- `data-tools-sympy` — SymPy (planned)
-- `data-tools-scikit-learn` — Scikit-learn (planned)
-- `data-tools-joblib` — Joblib (planned)
+- `data-tools-matplotlib` — Matplotlib (published)
+- `data-tools-seaborn` — Seaborn (published)
+- `data-tools-plotly` — Plotly (published)
+- `data-tools-scipy` — SciPy (published)
+- `data-tools-statsmodels` — Statsmodels (published)
+- `data-tools-sympy` — SymPy (published)
+- `data-tools-scikit-learn` — Scikit-learn (published)
+- `data-tools-joblib` — Joblib (published)
 
 ### Data acquisition
 
-- `data-tools-requests-and-apis` — Requests and APIs (planned)
-- `data-tools-beautifulsoup-and-web-scraping` — BeautifulSoup and web scraping (planned)
-- `data-tools-sqlalchemy` — SQLAlchemy (planned)
-- `data-tools-csv-and-json` — CSV and JSON (planned)
-- `data-tools-excel-and-parquet` — Excel and Parquet (planned)
-- `data-tools-sql` — SQL (planned)
+- `data-tools-requests-and-apis` — Requests and APIs (published)
+- `data-tools-beautifulsoup-and-web-scraping` — BeautifulSoup and web scraping (published)
+- `data-tools-sqlalchemy` — SQLAlchemy (published)
+- `data-tools-csv-and-json` — CSV and JSON (published)
+- `data-tools-excel-and-parquet` — Excel and Parquet (published)
+- `data-tools-sql` — SQL (published)
 
 ## Track 3: Mathematics for ML
 
@@ -156,21 +156,21 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Data understanding
 
-- `eda-data-types-and-dataset-understanding` — Data types and dataset understanding (planned)
-- `eda-data-quality` — Data quality (planned)
-- `eda-missing-data` — Missing data (planned)
-- `eda-outliers-and-distribution-analysis` — Outliers and distribution analysis (planned)
+- `eda-data-types-and-dataset-understanding` — Data types and dataset understanding (published)
+- `eda-data-quality` — Data quality (published)
+- `eda-missing-data` — Missing data (published)
+- `eda-outliers-and-distribution-analysis` — Outliers and distribution analysis (published)
 
 ### Exploration
 
-- `eda-univariate-analysis` — Univariate analysis (planned)
-- `eda-bivariate-analysis` — Bivariate analysis (planned)
-- `eda-multivariate-analysis` — Multivariate analysis (planned)
-- `eda-skewness-and-kurtosis` — Skewness and kurtosis (planned)
-- `eda-correlation-and-covariance` — Correlation and covariance (planned)
-- `eda-visualization` — Visualization (planned)
+- `eda-univariate-analysis` — Univariate analysis (published)
+- `eda-bivariate-analysis` — Bivariate analysis (published)
+- `eda-multivariate-analysis` — Multivariate analysis (published)
+- `eda-skewness-and-kurtosis` — Skewness and kurtosis (published)
+- `eda-correlation-and-covariance` — Correlation and covariance (published)
+- `eda-visualization` — Visualization (published)
 - `eda-data-leakage` — Data leakage (published)
-- `eda-eda-reports` — EDA reports (planned)
+- `eda-eda-reports` — EDA reports (published)
 
 ## Track 5: Machine Learning Fundamentals
 

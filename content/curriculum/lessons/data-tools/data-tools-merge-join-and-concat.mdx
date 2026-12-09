@@ -1,0 +1,132 @@
+---
+id: data-tools-merge-join-and-concat
+title: "Pandas joins: keys, cardinality and missing matches"
+status: published
+---
+
+# Pandas joins: keys, cardinality and missing matches
+
+## Introduction
+A join changes the relationship between records and can change row counts, weights and model labels. Matching keys correctly is only the first step. A trustworthy join also checks expected cardinality, unmatched keys and the meaning of missing keys before computing statistics.
+
+## Learning objectives
+- `pandas-joins-apply`: distinguish merge, index join and concatenation and predict row multiplication by key.
+- Enforce a many-to-one enrichment contract and report unmatched records without silently discarding them.
+
+## Prerequisites
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+
+Review dictionary lookup, missing values and the idea of a unique row key. This draft uses original teaching rows, not a customer dataset or a measured business result.
+
+## Why the concept exists
+Storing each cohort's mentor name on every session row duplicates metadata. Separate tables reduce repeated storage, but analysis must reconnect them using a deliberate key relationship. An incorrect reconnection silently changes the unit of analysis.
+
+## Real-world motivation
+Enrich session records with cohort metadata. Multiple sessions per cohort are expected; multiple mentor records for one cohort are not allowed by this particular contract. If the right table has duplicates, a simple merge can duplicate every associated session and inflate reported counts.
+
+## Intuitive explanation
+For each left record, a join creates one output row for each matching right record. It does not decide which duplicate right record you meant. A left join also retains an unmatched left record, with missing right-side fields.
+
+## Detailed theory
+`merge(..., on='key', how='left')` matches explicit columns. `join` commonly uses indexes and is useful when index relationships are intentional. `concat` stacks objects along an axis; it does not perform a relational key match. Identical lengths do not make two tables safe to concatenate side-by-side by row position.
+
+Use `validate='many_to_one'` when the left table may repeat a key but the right must be unique. `indicator=True` adds match provenance so unmatched records can be counted. Many-to-many validation permits multiplication rather than certifying that it is desirable. Pandas may match null join keys to null join keys, unlike an ordinary SQL equality join; reject or handle missing keys explicitly when that behavior would be wrong.
+
+Sorting a result does not repair misaligned labels. Preserve the event ID through every transformation and check its multiplicity. If a source truly has several valid dimension records per key over time, use an effective-date policy rather than arbitrarily keeping the first duplicate.
+
+## Mathematical formulation
+For an inner equality join on nonmissing keys, the output count is $N=\sum_k L_kR_k$, where each matching pair contributes one row. For a left join, use $N_L=\sum_k L_k\max(R_k,1)$, with the sum over keys present on the left.
+
+## Explanation of every symbol
+k is a key value, $L_k$ the number of left rows with that key and $R_k$ the number of right rows. N and $N_L$ count output rows, not distinct entities. These formulas assume ordinary nonmissing key equality; the null-key policy must be declared separately.
+
+## Step-by-step derivation
+For one key, each of its left rows pairs with every matching right row, giving a product of counts. Different keys form disjoint output groups, so add the products. An unmatched left key contributes zero pairs to an inner join but one retained row per left record in a left join. This explains the max term.
+
+## Solved numerical example
+Left keys are A,A,B and right keys A,A. An inner join returns 2×2=4 rows, all for A. A left join returns 4+1=5 because B is retained unmatched. If the right table instead contains one A and one B, left enrichment returns exactly three rows.
+
+## Python implementation from scratch
+```python
+sessions = [('s1', 'A'), ('s2', 'A'), ('s3', 'B')]
+mentors = {'A': 'M1', 'B': 'M2'}
+enriched = [(session, cohort, mentors.get(cohort)) for session, cohort in sessions]
+assert enriched == [('s1', 'A', 'M1'), ('s2', 'A', 'M1'), ('s3', 'B', 'M2')]
+assert len(enriched) == len(sessions)
+```
+
+## NumPy implementation
+Raw arrays lack named-key relational semantics. Do not horizontally stack arrays merely because row counts match. If a numerical result is needed, first perform and audit the key alignment, then select ordered numeric columns for conversion.
+
+## Professional library implementation
+```python
+import pandas as pd
+left = pd.DataFrame({'session': ['s1', 's2', 's3'], 'cohort': ['A', 'A', 'B']})
+right = pd.DataFrame({'cohort': ['A', 'B'], 'mentor': ['M1', 'M2']})
+assert left['session'].is_unique
+assert left['cohort'].notna().all() and right['cohort'].notna().all()
+out = left.merge(right, on='cohort', how='left', validate='many_to_one', indicator=True)
+assert len(out) == len(left) and out['session'].is_unique
+assert out['_merge'].eq('both').all()
+duplicated_right = pd.DataFrame({'cohort': ['A', 'A'], 'mentor': ['M1', 'M3']})
+assert len(left.merge(duplicated_right, on='cohort', how='inner')) == 4
+assert len(left.merge(duplicated_right, on='cohort', how='left')) == 5
+try:
+    left.merge(duplicated_right, on='cohort', validate='many_to_one')
+except pd.errors.MergeError:
+    pass
+else:
+    raise AssertionError('duplicate dimension key accepted')
+stacked = pd.concat([left.iloc[:1], left.iloc[1:]], ignore_index=True)
+pd.testing.assert_frame_equal(stacked, left)
+```
+
+## Output interpretation
+The assertions verify expected row counts, preserved session identity, complete matching and rejection of duplicate dimension keys. All blocks finish without stdout. Correct cardinality does not prove the mentor assignment itself is true; provenance and effective-date validity still matter.
+
+## Visualization
+```text
+left A,A  × right A,A → four A rows
+left B    × no B     → zero inner rows / one left-join row
+many sessions → exactly one dimension row per cohort → stable row count
+```
+
+## Practical implications
+Before joining, inspect null and duplicate keys on both sides. After joining, inspect match indicators, row count, unique event count and numeric totals. Store the audit alongside downstream training data so later investigators can see whether rows were duplicated or dropped.
+
+## Assumptions
+Session IDs identify unique events, and cohort metadata is one row per cohort in this teaching contract. All key strings are already normalized; real cleaning must check whether normalization causes collisions.
+
+## Advantages
+Relational enrichment preserves normalized source tables and can make alignment explicit. Cardinality validation turns silent multiplication into a useful failure.
+
+## Limitations
+No join option verifies business truth, time validity or data permissions. A valid many-to-many relationship may still be inappropriate for a row-weighted training objective.
+
+## Common mistakes
+Relying on inferred common columns, dropping duplicates arbitrarily, forgetting null-key behavior, filling unmatched categories silently and comparing row counts without distinct event counts can hide join errors.
+
+## Comparison with alternatives
+Dictionary mapping is convenient for a verified unique lookup. Merge handles relational keys and several join types. Concat combines compatible tables along an axis. Grouping aggregates records; it is not a repair for unexplained duplicated events.
+
+## Coding exercises
+`joins-coding`: remove B from the right table and retain every session while reporting unmatched IDs. Answer: left merge with indicator and many-to-one validation, then select rows where `_merge == 'left_only'`; only s3 is unmatched. Decide whether the next pipeline step rejects or quarantines it.
+
+## Mathematical exercises
+`joins-math`: left counts are A:3,B:2 and right counts A:2,B:0. How many inner and left rows? Answer: inner 6; left 8. The two B rows survive only in the left join.
+
+## Quiz with answer explanations
+`joins-quiz`: does a many-to-many merge guarantee correct dataset weighting? A: yes; B: no. Answer B. It permits repeated key matches; business meaning and intended sample weights require a separate review.
+
+## Real-world mini-project
+Enrich the study-session fixture with an original cohort table and emit an audit report. Include duplicate keys, an unmatched cohort and a missing key as separate failing cases. Explain why each session should appear exactly once.
+
+## Interview questions
+How can a join improve a training score while making evaluation less trustworthy? Answer: duplicated or incorrectly aligned records can alter weighting or leak repeated entities across splits; inspect identity and split rules before interpreting scores.
+
+## Revision summary
+Declare keys, null handling and cardinality before merging. Check both row and entity counts afterward, and never treat equal table lengths as proof of alignment.
+
+## Further reading
+- [Pandas merging guide](https://pandas.pydata.org/docs/user_guide/merging.html).
+- [Pandas merge reference](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.merge.html).

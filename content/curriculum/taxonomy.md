@@ -98,15 +98,15 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 - `data-tools-statsmodels` — Statsmodels (published)
 - `data-tools-sympy` — SymPy (published)
 - `data-tools-scikit-learn` — Scikit-learn (published)
-- `data-tools-joblib` — Joblib (planned)
+- `data-tools-joblib` — Joblib (published)
 
 ### Data acquisition
 
-- `data-tools-requests-and-apis` — Requests and APIs (planned)
-- `data-tools-beautifulsoup-and-web-scraping` — BeautifulSoup and web scraping (planned)
-- `data-tools-sqlalchemy` — SQLAlchemy (planned)
-- `data-tools-csv-and-json` — CSV and JSON (planned)
-- `data-tools-excel-and-parquet` — Excel and Parquet (planned)
+- `data-tools-requests-and-apis` — Requests and APIs (published)
+- `data-tools-beautifulsoup-and-web-scraping` — BeautifulSoup and web scraping (published)
+- `data-tools-sqlalchemy` — SQLAlchemy (published)
+- `data-tools-csv-and-json` — CSV and JSON (published)
+- `data-tools-excel-and-parquet` — Excel and Parquet (published)
 - `data-tools-sql` — SQL (published)
 
 ## Track 3: Mathematics for ML

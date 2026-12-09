@@ -1,3 +1,45 @@
+# Curriculum quality and specialist integration — 2026-12-09
+
+Branch: `codex/curriculum-quality-integration`, preserved baseline `46e952a`.
+
+## Completed features
+
+- Safe specialist ZIP staging, exact configured ownership, checksummed comparisons, duplicate/conflict detection and no live writes during dry runs.
+- Static candidate MDX/KaTeX compiler, reviewed-code gate, pinned local Docker execution with expected-output/intentional-runtime-error checking.
+- Explicit teaching-review rubric and per-lesson decisions; reviewed replacement plans, canonical source/example/question reconciliation, external recovery journals and drift-safe rollback.
+- No specialist packages received and no existing lessons regenerated or imported.
+
+## Features currently being developed
+
+- Production/browser acceptance of frontend snapshot `34a84a0` on isolated branch `codex/curriculum-engine-test`.
+- Natural lesson validation migration and source-bound quality/provenance tracking.
+
+## Pending features
+
+- Coordinator-supplied five author ownership assignments and ZIPs; real independent educational reviews.
+- Remaining 59 publications are owned by the backend agent.
+- Complete browser acceptance and specialist package acceptance after arrival.
+
+## Known bugs and limitations
+
+- Production compilation/typechecking succeeds but prerender currently fails: GFM treats bare matrix expressions `B.T@A.T` / `A.T@B.T` as mailto links, rejected by frontend URL policy. Investigating without weakening renderer security.
+- Import CLI deliberately blocks legacy publication of intentional errors, new assessment IDs and unregistered source overlays until coordinated contract updates. Staging and isolated runtime-error verification work.
+- Reviewer records are trusted local attestations, not identity authentication or automatic teaching approval.
+
+## Tests executed
+
+- Initial importer suite: 31 passed (ZIP/path/ownership/sealing, rollback, actual static-MDX and invalid-math rejection). Additional prefix/bomb cases pending rerun.
+- Opt-in real Docker test: 1 passed, two tiny trusted fixtures checked exact stdout and deliberate ValueError in nonroot containers, no network or mounts.
+- Frontend dependency install succeeded; first production build compiled and typechecked but failed at prerender as recorded above. No production success claimed.
+
+## Integration requirements and decisions
+
+- Only curriculum-owned tooling/docs change on this branch. Runtime files are exact frontend snapshot copies in an isolated worktree, never frontend fixes.
+- Specialist imports require explicit review before execution and independent teaching approval before replacement. Dry-run is the default staging operation.
+- Manifest, published sources, sidecars and original branches remain preserved. No push, merge or deploy.
+
+---
+
 # Interactive curriculum upgrade status — 2026-12-09
 
 Branch: `learn/lesson-upgrades`. Worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.

@@ -206,15 +206,15 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 - `preprocessing-label-ordinal-and-one-hot-encoding` — Label, ordinal and one-hot encoding (published)
 - `preprocessing-target-encoding` — Target encoding (published)
-- `preprocessing-standardization-normalization-and-robust-scaling` — Standardization, normalization and robust scaling (planned)
-- `preprocessing-log-box-cox-and-yeo-johnson-transformations` — Log, Box-Cox and Yeo-Johnson transformations (planned)
-- `preprocessing-binning` — Binning (planned)
+- `preprocessing-standardization-normalization-and-robust-scaling` — Standardization, normalization and robust scaling (published)
+- `preprocessing-log-box-cox-and-yeo-johnson-transformations` — Log, Box-Cox and Yeo-Johnson transformations (published)
+- `preprocessing-binning` — Binning (published)
 
 ### Feature design
 
-- `preprocessing-feature-creation-selection-and-extraction` — Feature creation, selection and extraction (planned)
-- `preprocessing-polynomial-and-interaction-features` — Polynomial and interaction features (planned)
-- `preprocessing-scikit-learn-pipelines` — Scikit-learn pipelines (planned)
+- `preprocessing-feature-creation-selection-and-extraction` — Feature creation, selection and extraction (published)
+- `preprocessing-polynomial-and-interaction-features` — Polynomial and interaction features (published)
+- `preprocessing-scikit-learn-pipelines` — Scikit-learn pipelines (published)
 
 ## Track 7: Dimensionality Reduction
 

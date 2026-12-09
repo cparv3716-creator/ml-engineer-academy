@@ -1,5 +1,12 @@
 # Mathematics and classical ML publication
 
+Latest checkpoint: **46 new lessons published in seven batches**. Mathematics,
+ML foundations and preprocessing are fully authored at the manifest-entry level.
+**59 assigned entries remain planned** in the other five tracks. Latest checks:
+158 executed examples, 70 lessons plus 10 drafts compiled, 52 tests passed.
+See batch 7 and the dependency qualifications below; the entire assignment is
+not claimed complete.
+
 Baseline: unified main `5d35571`, containing curriculum audit `ba93b4e`.
 Branch `content/math-ml` is checked out in `C:\Users\hp\projects\ml-ea-int-backend`.
 Backend integration work remains preserved on `integration/backend`.
@@ -157,3 +164,52 @@ with strict KaTeX, **52 tests passed**. See [execution](batch-06-execution.txt).
 Cumulative new publications: **40**; assigned planned remaining: **65**. Catalog:
 64 published / 221 planned; 150 worked exercises and 80 explained quiz questions.
 Reproduce with `author_preprocessing_missing.py`, then the validation commands.
+
+## Batch 7 — transformations and leakage-safe pipelines
+
+Six lessons published: standardization/normalization/robust scaling; log/Box-Cox/
+Yeo-Johnson; binning; feature creation/selection/extraction; polynomial and
+interaction features; scikit-learn pipelines. All **12 preprocessing manifest
+entries are now published**. The pipeline example verifies fitted scaler means
+against each cross-validation fold's actual training indices.
+
+Actual final checks for this batch:
+
+- **158 registered Python blocks executed successfully**, including all **92 new
+  blocks** from this session. See [execution](batch-07-execution.txt).
+- **70 published lessons and 10 editorial drafts** compiled with static MDX and
+  strict KaTeX. Every Python fence has a matching execution fixture.
+- **52 curriculum tests passed**, including rebuild preservation and control-
+  character rejection. Git whitespace checks passed.
+- **92 new worked exercises and 46 explained MCQs**; whole-catalog totals are
+  162 structured exercises and 86 quiz questions.
+- Catalog remains 18 tracks, 54 modules and 285 entries, now **70 published and
+  215 planned**. Scope audit confirms unassigned manifest tracks unchanged and no
+  frontend/backend/infrastructure/shared-schema changes.
+
+Reproduce with `author_preprocessing_transforms.py` and the validation commands.
+To reproduce all seven batches, run the five mathematics/foundations sources
+listed earlier, then the two preprocessing sources in order.
+
+Publication of a unit is not completion of its whole prerequisite pathway.
+The existing reviewed graph still lists planned prerequisites for preprocessing:
+evaluation splitting/CV, unsupervised distance metrics, EDA missing-data/outlier
+units and the data-tools scikit-learn unit. **These edges were preserved rather
+than waived**. EDA and data-tools are outside this assignment's track ownership.
+[The current audit](final-audit.json) lists each affected lesson and prerequisite.
+The initial mathematics/foundations publications have published immediate
+prerequisites; do not generalize that claim to preprocessing.
+
+Remaining owned entries after batch 7:
+
+| Track | Planned |
+|---|---:|
+| Dimensionality reduction | 8 |
+| Supervised learning | 18 |
+| Ensemble learning | 12 |
+| Unsupervised learning | 9 |
+| Model evaluation | 12 |
+| **Total** | **59** |
+
+No stub publication, waived prerequisite or fake optional-library implementation
+is used to reduce these remaining counts. Work remains beyond this checkpoint.

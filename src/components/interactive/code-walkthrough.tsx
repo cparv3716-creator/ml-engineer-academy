@@ -23,16 +23,16 @@ export function CodeWalkthrough({
         {source.split("\n").map((line, i) => (
           <span
             className={
-              i + 1 >= step.lineStart && i + 1 <= step.lineEnd
-                ? "highlight-line"
-                : ""
+              "walkthrough-line" +
+              (i + 1 >= step.lineStart && i + 1 <= step.lineEnd
+                ? " highlight-line"
+                : "")
             }
             data-highlighted={i + 1 >= step.lineStart && i + 1 <= step.lineEnd}
             key={i}
           >
             <span className="line-number">{i + 1}</span>
             {line || " "}
-            <br />
           </span>
         ))}
       </pre>

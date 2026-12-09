@@ -1,3 +1,4 @@
+import { normalizeDisplayMath, protectMatrixAutolinks } from "./markdown-math";
 import "server-only";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -32,7 +33,8 @@ const parser = unified()
   .use(remarkParse)
   .use(remarkGfm)
   .use(remarkMath)
-  .use(remarkMdx);
+  .use(remarkMdx)
+  .use(protectMatrixAutolinks);
 export const approvedCodeLanguages = [
   "text",
   "plaintext",
@@ -166,8 +168,10 @@ export function parseTrustedLesson(
     throw new Error(
       "Lesson frontmatter does not match the published manifest entry.",
     );
-  const body = source.slice(match[0].length),
-    tree = parser.parse(body) as unknown as Node;
+  const body = normalizeDisplayMath(source.slice(match[0].length)).source,
+    tree = parser.runSync(parser.parse(body), {
+      value: body,
+    }) as unknown as Node;
   const components = new Map<Node, LessonContentBlock>(),
     sections: string[] = [];
   const fences: CodeFence[] = [];

@@ -126,3 +126,20 @@ it("preserves walkthrough state across parent rerenders, including text fences",
     container.querySelector('[data-highlighted="true"]'),
   ).toHaveTextContent("second");
 });
+
+it("keeps multiline fractions, matrices, Greek symbols and inline math separate from links", () => {
+  const { container } = render(
+    <Markdown>
+      {
+        "Inline $\\alpha_i$ and B.T@A.T. [Reference](https://example.org)\n\n$$\\frac{\\partial J}{\\partial w}=\\beta_i\n+\\gamma$$\n\n$$\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}$$"
+      }
+    </Markdown>,
+  );
+  expect(container.querySelectorAll(".katex-display")).toHaveLength(2);
+  expect(container.querySelector(".katex-error")).toBeNull();
+  expect(container.querySelector('a[href^="mailto:"]')).toBeNull();
+  expect(
+    container.querySelector('a[href="https://example.org"]'),
+  ).not.toBeNull();
+  expect(container.textContent).toContain("B.T@A.T");
+});

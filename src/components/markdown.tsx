@@ -14,7 +14,10 @@ import {
   isValidElement,
 } from "react";
 import type { CodeFence, InteractionBlock } from "@/lib/interactive-contract";
-import { normalizeDisplayMath } from "@/lib/markdown-math";
+import {
+  normalizeDisplayMath,
+  protectMatrixAutolinks,
+} from "@/lib/markdown-math";
 import { InlineCode } from "./interactive/inline-code";
 import { CodeWalkthrough } from "./interactive/code-walkthrough";
 interface MarkdownContextValue {
@@ -137,7 +140,7 @@ export const Markdown = memo(function Markdown({
     <MarkdownContext.Provider value={context}>
       <div className="prose">
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkMath]}
+          remarkPlugins={[remarkGfm, remarkMath, protectMatrixAutolinks]}
           rehypePlugins={[rehypeKatex, rehypeHighlight]}
           components={components}
         >

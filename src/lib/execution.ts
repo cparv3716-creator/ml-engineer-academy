@@ -53,6 +53,7 @@ export class PythonRunner {
     code: string,
     stdin = "",
     status?: (s: string) => void,
+    options?: { isolated?: boolean },
   ): Promise<ExecutionResult> {
     if (this.cancel)
       return Promise.reject(new Error("A Python cell is already running."));
@@ -75,8 +76,8 @@ export class PythonRunner {
         reject(new Error("Execution stopped. Python variables were cleared."));
       };
       this.worker!.onmessage = (e) => {
-        if (e.data.status === "loading") {
-          status?.("Loading Python runtime…");
+        if (e.data.status === "loading" || e.data.status === "progress") {
+          status?.(e.data.message || "Loading Python runtime…");
           return;
         }
         finish();
@@ -93,7 +94,11 @@ export class PythonRunner {
           ),
         );
       };
-      this.worker!.postMessage({ code, stdin });
+      this.worker!.postMessage({
+        code,
+        stdin,
+        isolated: options?.isolated || false,
+      });
     });
   }
 }
@@ -166,12 +171,16 @@ export async function runScript(
   });
 }
 export class SqlRunner {
+  private generation = 0;
   private db: import("@duckdb/duckdb-wasm").AsyncDuckDB | null = null;
   private worker: Worker | null = null;
   async run(code: string): Promise<ExecutionResult> {
+    const generation = this.generation;
     const start = performance.now();
     if (!this.db) {
       const duck = await import("@duckdb/duckdb-wasm");
+      if (generation !== this.generation)
+        throw Error("SQL session was disposed.");
       const bundle = await duck.selectBundle(duck.getJsDelivrBundles());
       const url = URL.createObjectURL(
         new Blob([`importScripts(${JSON.stringify(bundle.mainWorker)});`], {
@@ -182,6 +191,8 @@ export class SqlRunner {
         this.worker = new Worker(url);
         this.db = new duck.AsyncDuckDB(new duck.ConsoleLogger(), this.worker);
         await this.db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+        if (generation !== this.generation)
+          throw Error("SQL session was disposed.");
       } catch (e) {
         this.dispose();
         throw e;
@@ -218,6 +229,7 @@ export class SqlRunner {
     }
   }
   dispose() {
+    this.generation++;
     this.worker?.terminate();
     this.db = null;
     this.worker = null;

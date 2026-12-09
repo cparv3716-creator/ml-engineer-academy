@@ -12,6 +12,8 @@ for line in sys.stdin:
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             exec(compile(item['code'], item['id'], 'exec'), {'__name__':'__main__'})
         result = {'id':item['id'],'success':True,'stdout':stdout.getvalue(),'stderr':stderr.getvalue()}
-    except BaseException:
-        result = {'id':item['id'],'success':False,'error':traceback.format_exc()}
+    except BaseException as error:
+        result = {'id':item['id'],'success':False,'error':traceback.format_exc(),
+                  'raised': {'type': type(error).__name__, 'message': str(error)},
+                  'stdout': stdout.getvalue(), 'stderr': stderr.getvalue()}
     print(json.dumps(result),flush=True)

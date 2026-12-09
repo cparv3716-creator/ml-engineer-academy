@@ -46,3 +46,9 @@ Validation at migration: 136 Python tests passed, one opt-in container test skip
 in the general run and passed separately against a pinned local image; all 226
 catalog MDX sources and 557 sidecar equations compiled. Manifest and all lesson
 source bytes remain equal to `46e952a` on the tooling branch.
+
+The optional `expectedError` example field supports intentional runtime failures
+without changing legacy success-only records. The trusted worker reports the
+actual exception type/message and output before failure; the parent requires an
+exact match. Missing or unexpected errors fail. Package execution remains gated
+through the separate reviewed Docker adapter before any local replacement.

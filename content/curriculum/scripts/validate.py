@@ -48,7 +48,12 @@ class ExampleRunner:
         assert line is not None, f"{item['id']}: execution worker terminated unexpectedly"
         result = json.loads(line)
         assert result['id'] == item['id'], 'worker response mismatch'
-        assert result['success'], f"{item['id']}: {result.get('error')}"
+        expected = item.get('expectedError')
+        if expected is None:
+            assert result['success'], f"{item['id']}: {result.get('error')}"
+        else:
+            assert isinstance(expected,dict) and set(expected)=={'type','message'}, 'intentional-error contract'
+            assert not result['success'] and result.get('raised')==expected, f"{item['id']}: intentional error mismatch; expected {expected!r}, got {result.get('raised')!r}"
         return result
 
     def __exit__(self,*args):
@@ -149,6 +154,11 @@ def validate(execute=False, example_timeout=60):
             assert item['id'] not in ids, f"duplicate assessment/example ID {item['id']}"
             ids.add(item['id']); assert item['lesson'] in nodes, 'unknown related lesson'
             if 'code' in item:
+                if item.get('expectedError') is not None:
+                    expected = item['expectedError']
+                    assert isinstance(expected,dict) and set(expected)=={'type','message'}, 'intentional-error contract'
+                    assert isinstance(expected['type'],str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',expected['type']), 'intentional-error type'
+                    assert isinstance(expected['message'],str) and expected['message'], 'intentional-error message'
                 lesson_text = (ROOT/nodes[item['lesson']]['path']).read_text(encoding='utf-8')
                 assert item['code'] in lesson_text, 'example drift from lesson'
                 example_lessons.add(item['lesson'])

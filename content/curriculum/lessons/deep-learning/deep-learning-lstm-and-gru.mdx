@@ -1,0 +1,134 @@
+---
+id: deep-learning-lstm-and-gru
+title: "LSTM and GRU: gated memory updates"
+status: published
+---
+
+# LSTM and GRU: gated memory updates
+
+## Introduction
+Gated recurrent models control what is retained and what is replaced. LSTM separates a cell state from an exposed hidden state; GRU uses a smaller set of gates with one main hidden state. Both remain recurrent models rather than unlimited memory systems.
+
+## Learning objectives
+- `deep-learning-lstm-and-gru-apply`: calculate an LSTM cell update, interpret gates and compare LSTM/GRU state and parameter tradeoffs.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-rnn`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A simple recurrent transition repeatedly rewrites its whole state. Gates create paths that can retain information with fewer destructive transformations and let the model learn when to update it.
+
+## Real-world motivation
+A sequence labeler may need to retain a cue across several uninformative tokens. Gated memory can help, but unknown vocabulary, padding errors and distribution shift can still dominate model quality.
+
+## Intuitive explanation
+An LSTM has a storage register with a forget knob, an input knob and an output knob. The knobs lie between zero and one. A GRU blends a candidate update with retained state using fewer separate controls.
+
+## Detailed theory
+Sigmoid gates depend on the current input and previous hidden state. A tanh candidate supplies bounded new content. The LSTM cell contains an additive update, which can provide a less attenuated gradient path when forget gates stay near one. That is a local path argument, not a guarantee of remembering arbitrarily long sequences: gates also depend on state and other derivative paths exist. A GRU combines retention and update through an interpolation; libraries can differ in the placement of reset operations and naming conventions. Bidirectional models use future sequence context and are inappropriate for strict online prediction unless that context is available.
+
+## Mathematical formulation
+$c_t=f_t\odot c_{t-1}+i_t\odot g_t$ and $h_t=o_t\odot\tanh(c_t)$. Gates f,i,o come from sigmoids and candidate g from tanh. One common GRU convention is $h_t=(1-z_t)\odot h_{t-1}+z_t\odot\tilde h_t$; verify the framework\'s gate convention.
+
+## Explanation of every symbol
+c is LSTM cell state, h hidden state, f forget gate, i input gate, o output gate and g candidate content. The symbol $\odot$ means elementwise multiplication. In the stated GRU convention z is update weight and tilde h candidate state. Every gate can vary by coordinate and time.
+
+## Step-by-step derivation
+Retain f times the previous cell and add i times the candidate; only then expose a gated tanh of the new cell. Holding gates and candidate fixed, the derivative of the cell with respect to its previous value is f. Across several such local retention paths the product of forget gates controls decay. GRU interpolation similarly trades retaining old state against adopting the candidate.
+
+## Solved numerical example
+Let previous cell=2, forget=0.9, input=0.2, candidate=-0.5 and output=0.8. The new cell is 1.8-0.1=1.7 and hidden state is 0.8*tanh(1.7), about 0.7483. In the stated GRU convention, previous state 2, candidate -1 and z=0.25 yield 1.25.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+c=.9*2.+.2*(-.5); h=.8*math.tanh(c)
+assert abs(c-1.7)<1e-12 and .748<h<.749
+gru=(1-.25)*2.+.25*(-1.)
+assert gru==1.25
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+c0=np.array([2.,-2.]); f=np.array([.9,1.]); i=np.array([.2,0.])
+g=np.array([-.5,.7]); c=f*c0+i*g
+np.testing.assert_allclose(c,[1.7,-2.])
+assert .99**100 < .37
+assert .999**100 > .90
+```
+
+## Professional library implementation
+PyTorch LSTM returns both hidden and cell state; GRU returns hidden state only. Tensor layouts are asserted explicitly.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+x=torch.zeros(2,4,3)
+lstm=torch.nn.LSTM(3,5,batch_first=True)
+out,(h,c)=lstm(x)
+assert out.shape==(2,4,5) and h.shape==c.shape==(1,2,5)
+gru=torch.nn.GRU(3,5,batch_first=True)
+gout,gh=gru(x)
+assert gout.shape==(2,4,5) and gh.shape==(1,2,5)
+```
+
+## Output interpretation
+The arithmetic shows how an input gate can add a small negative correction while retaining most of the old cell. The repeated-forget calculation shows that even near-one gates can attenuate information over long spans.
+
+## Visualization
+```text
+previous cell -> forget multiply -> add gated candidate -> new cell
+                                                  -> tanh + output gate -> hidden
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Choose hidden size and sequence length using a compute budget. Compare LSTM and GRU against simpler lag or pooled baselines. Preserve both LSTM states when streaming and reset at actual sequence boundaries.
+
+## Assumptions
+Gate values lie within the intended range. The hand example treats already-computed gate values as inputs; a trained cell must learn their affine projections.
+
+## Advantages
+Additive memory paths and learned retention often improve recurrent learning over a plain tanh transition. GRU can reduce parameter and state overhead.
+
+## Limitations
+Gating does not remove sequential computation or guarantee reliable long-range recall. Larger recurrent models may overfit small datasets.
+
+## Common mistakes
+Confusing cell and hidden state, assuming all frameworks use the same update-gate convention, and using bidirectional future information in an online forecast cause subtle failures.
+
+## Comparison with alternatives
+Plain RNNs are simpler but lack gates. Transformers use attention-based access to earlier positions and have different memory and parallelization tradeoffs.
+
+## Coding exercises
+Set forget=1 and input=0. Answer: the cell value is retained exactly, while the hidden value can still change if the output gate changes. Cell and hidden state are not interchangeable.
+
+## Mathematical exercises
+What is the retention factor after 100 steps with forget gate 0.99? Answer: about 0.366, showing that a gate near one is not equivalent to perfect retention.
+
+## Quiz with answer explanations
+Does an LSTM expose the entire cell state unchanged as its hidden output? A: yes; B: no. Answer B. The output gate multiplies tanh of the cell state.
+
+## Real-world mini-project
+Compare a plain RNN, GRU and LSTM on a synthetic delayed-cue task. Deliver identical splits, parameter counts, sequence-length stress tests and per-seed results. Do not infer universal architecture rankings from one synthetic task.
+
+## Interview questions
+Why can the cell help gradients? Answer: its additive retention path can have derivative near one. Why is this not a guarantee? Answer: gate products, alternate paths, optimization and data all matter.
+
+## Revision summary
+Gates implement learned retention and replacement. Track state definitions and framework conventions before comparing LSTM and GRU implementations.
+
+## Further reading
+- [LSTM paper](https://www.bioinf.jku.at/publications/older/2604.pdf).
+- [PyTorch LSTM](https://docs.pytorch.org/docs/stable/generated/torch.nn.LSTM.html).
+- [PyTorch GRU](https://docs.pytorch.org/docs/stable/generated/torch.nn.GRU.html).

@@ -344,17 +344,17 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 - `deep-learning-adam-and-adamw` — Adam and AdamW (published)
 - `deep-learning-weight-initialization` — Weight initialization (published)
 - `deep-learning-dropout-and-regularization` — Dropout and regularization (published)
-- `deep-learning-batch-normalization-and-layer-normalization` — Batch normalization and layer normalization (planned)
-- `deep-learning-pytorch` — PyTorch (planned)
-- `deep-learning-tensorflow-and-keras` — TensorFlow and Keras (planned)
+- `deep-learning-batch-normalization-and-layer-normalization` — Batch normalization and layer normalization (published)
+- `deep-learning-pytorch` — PyTorch (published)
+- `deep-learning-tensorflow-and-keras` — TensorFlow and Keras (published)
 
 ### Architectures
 
-- `deep-learning-cnn` — CNN (planned)
-- `deep-learning-rnn` — RNN (planned)
-- `deep-learning-lstm-and-gru` — LSTM and GRU (planned)
-- `deep-learning-attention` — Attention (planned)
-- `deep-learning-transformers` — Transformers (planned)
+- `deep-learning-cnn` — CNN (published)
+- `deep-learning-rnn` — RNN (published)
+- `deep-learning-lstm-and-gru` — LSTM and GRU (published)
+- `deep-learning-attention` — Attention (published)
+- `deep-learning-transformers` — Transformers (published)
 
 ## Track 13: NLP and Generative AI
 

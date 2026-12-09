@@ -33,3 +33,14 @@ than bypassed. This is an authoring increment, not a repeat general curriculum a
 `scripts/publish_advanced.py` registers only real reviewed sources, extracts exact
 CPU code/assessment banks and updates assigned track mirrors and taxonomy statuses.
 `scripts/rebuild.py` re-registers these sources. Shared JSON schema is unchanged.
+
+## Batch 2 — complete Deep Learning track
+
+Published the remaining eight units: normalization, PyTorch, TensorFlow/Keras,
+CNN, RNN, LSTM/GRU, attention and Transformers. All 17 Deep Learning catalog
+entries are now published, including the existing backpropagation lesson.
+Catalog: 40 published, 245 planned. Added 16 CPU checks and 24 assessment items.
+All 100 trusted blocks passed; 40 catalog lessons plus ten drafts compiled;
+53 tests passed. The second PyTorch installation attempt also timed out during
+the 126.6 MB CPU wheel download. Framework blocks remain syntax checked and
+explicitly unexecuted; no GPU or paid-service validation is claimed.

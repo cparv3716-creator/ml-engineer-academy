@@ -1,0 +1,128 @@
+---
+id: deep-learning-cnn
+title: "Convolutional neural networks: local filters and shared weights"
+status: published
+---
+
+# Convolutional neural networks: local filters and shared weights
+
+## Introduction
+A convolutional network reuses a small learned filter across positions. This encodes locality and parameter sharing, making it useful for grids such as images. We calculate a complete small filter operation before discussing channels, padding and pooling.
+
+## Learning objectives
+- `deep-learning-cnn-apply`: calculate a convolutional output, derive spatial dimensions and distinguish shared filters from dense connections.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`, `specialized-convolution-kernels-and-pooling`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A dense layer connected to every image pixel ignores spatial locality and can require many parameters. Reusing a local filter detects a pattern wherever it appears while keeping parameter count independent of image area.
+
+## Real-world motivation
+An image quality classifier can detect local edges or textures before combining them into image-level evidence. Real deployment still needs checks for lighting changes, resolution changes and class-dependent errors.
+
+## Intuitive explanation
+Slide a stencil over the image, multiply corresponding entries and sum. One filter produces one response map. Several learned filters produce several channels, which subsequent layers combine into increasingly task-specific representations.
+
+## Detailed theory
+Most deep-learning libraries implement cross-correlation, without reversing the filter; it is conventionally called convolution. Each output channel has a kernel spanning every input channel. Stride controls movement; padding controls borders; dilation spaces kernel positions. Pooling aggregates nearby responses without learned kernel weights. Translation equivariance is an architectural tendency under suitable conditions, not complete translation invariance: padding, strides, boundaries and pooling affect it. A classifier usually combines feature maps using pooling and a final prediction head. Data augmentation should reflect legitimate label-preserving transformations.
+
+## Mathematical formulation
+For a single valid one-dimensional filter, $y_i=\sum_{j=0}^{K-1}w_jx_{i+j}+b$. For spatial input length N, padding P, stride S and dilation D, output length is $\lfloor(N+2P-D(K-1)-1)/S\rfloor+1$.
+
+## Explanation of every symbol
+x is the input sequence, w the shared filter, b one filter bias, i an output position and j a filter offset. K is kernel size; N,P,S,D describe input length, padding, stride and dilation. Apply the output-length formula independently to image height and width.
+
+## Step-by-step derivation
+A dilated kernel spans D(K-1)+1 input positions. After adding both padded borders, subtract that span to count how far the first position may move. Divide by stride, take the floor for complete placements and add the initial placement. The same weight vector appears in every local sum, establishing parameter sharing.
+
+## Solved numerical example
+For input [1,2,3,4], filter [1,-1], zero bias and stride one, valid output is [-1,-1,-1]. With an RGB input, eight 3-by-3 filters have 8*(3*3*3+1)=224 parameters including biases, independent of image width and height.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+x=[1.,2.,3.,4.]; w=[1.,-1.]
+y=[sum(w[j]*x[i+j] for j in range(len(w))) for i in range(len(x)-len(w)+1)]
+assert y==[-1.,-1.,-1.]
+assert 8*(3*3*3+1)==224
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+x=np.array([1.,2.,3.,4.]); windows=sliding_window_view(x,2)
+y=windows@np.array([1.,-1.])
+np.testing.assert_allclose(y,[-1.,-1.,-1.])
+assert (8+2*1-1*(3-1)-1)//2+1==4
+```
+
+## Professional library implementation
+PyTorch Conv1d expects batch, channel and length axes. Set the weight explicitly to verify cross-correlation rather than relying on a random filter.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+conv=torch.nn.Conv1d(1,1,kernel_size=2,bias=False)
+with torch.no_grad(): conv.weight.copy_(torch.tensor([[[1.,-1.]]]))
+x=torch.tensor([[[1.,2.,3.,4.]]])
+assert torch.equal(conv(x),torch.tensor([[[-1.,-1.,-1.]]]))
+```
+
+## Output interpretation
+The filter reports neighboring differences; it does not identify an object or learn a useful image representation. The shape check demonstrates how stride changes the number of complete placements.
+
+## Visualization
+```text
+image grid -> shared local kernels -> feature maps -> nonlinearity -> pooling -> head
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Assert channel layout and input normalization. Split by subject or acquisition source where images are correlated. Test border behavior and resize policy because these change what patterns the model sees.
+
+## Assumptions
+Local grid neighborhoods contain meaningful structure. Filter sharing across locations is appropriate. The core example uses valid padding, unit dilation and no trained parameters.
+
+## Advantages
+Local connectivity reduces parameter count and reuses pattern detectors across positions. Efficient libraries provide batched convolution kernels.
+
+## Limitations
+Long-range relationships may require depth, dilation or attention. Small shifts can change strided outputs. Dataset shortcuts and acquisition artifacts remain possible.
+
+## Common mistakes
+Mixing channel-first and channel-last layouts, assuming library filters are mathematically flipped, or claiming pooling guarantees all translation invariance causes incorrect reasoning.
+
+## Comparison with alternatives
+Dense layers make unrestricted connections but discard locality unless encoded in features. Attention connects positions through data-dependent weights rather than fixed local kernel placement.
+
+## Coding exercises
+Use filter [-1,1] instead. Answer: all three outputs become +1. This sign reversal is a quick check that input and kernel ordering are understood.
+
+## Mathematical exercises
+Find output length for N=10,K=3,P=0,S=2,D=1. Answer: floor((10-3)/2)+1=4, corresponding to starts 0,2,4,6.
+
+## Quiz with answer explanations
+Does increasing image width increase the number of parameters in a fixed convolution layer? A: yes; B: no. Answer B. The same filters are reused, although activation size and computation increase.
+
+## Real-world mini-project
+Create synthetic stripe images with documented generation rules and train a small CPU CNN in the optional framework. Deliver group-safe splits, shape tests, a confusion matrix and failures under shifted brightness or stripe position. Report measured results only.
+
+## Interview questions
+What is the difference between a kernel and a feature map? Answer: learned local weights versus position-indexed responses. Why multiple input channels? Answer: each filter combines local evidence across all channels.
+
+## Revision summary
+CNNs combine locality, shared weights and hierarchical representations. Calculate output shapes and distinguish equivariance from blanket invariance claims.
+
+## Further reading
+- [PyTorch Conv2d](https://docs.pytorch.org/docs/stable/generated/torch.nn.Conv2d.html).
+- [Deep Learning, convolutional networks](https://www.deeplearningbook.org/contents/convnets.html).

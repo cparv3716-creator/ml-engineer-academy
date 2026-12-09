@@ -1,0 +1,132 @@
+---
+id: deep-learning-batch-normalization-and-layer-normalization
+title: "Batch normalization and layer normalization: choose the axes"
+status: published
+---
+
+# Batch normalization and layer normalization: choose the axes
+
+## Introduction
+Normalization layers transform intermediate activations using means and variances, followed by learned scales and shifts. Batch normalization and layer normalization differ mainly in which values share statistics. That difference changes behavior for small batches, sequences and inference.
+
+## Learning objectives
+- `deep-learning-batch-normalization-and-layer-normalization-apply`: calculate normalization statistics, identify the normalized axes and explain training-versus-evaluation behavior.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`, `mathematics-expected-value-and-variance`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Internal activation scales can vary during training. Normalization changes optimization geometry and can make some training recipes easier to tune. It does not guarantee Gaussian activations, independence or immunity to a poor learning rate.
+
+## Real-world motivation
+A sequence model often needs per-token feature normalization independent of other requests in the batch. A convolutional classifier may instead estimate channel statistics over a batch and spatial positions. These are different statistical contracts.
+
+## Intuitive explanation
+Batch normalization compares a feature with that feature in other examples. Layer normalization compares the coordinates of one example or token with one another. Always circle the values used to calculate one mean before writing code.
+
+## Detailed theory
+For row-batch matrices, a simplified BatchNorm uses statistics down each feature column; LayerNorm uses statistics across each row. Convolutional BatchNorm also includes spatial positions per channel. Training BatchNorm usually updates running statistics; evaluation uses those stored estimates. LayerNorm ordinarily computes current-sample statistics at both training and evaluation. Learned gamma and beta can restore or adjust scale and offset. Epsilon avoids division by zero. Framework running-variance estimators and update conventions can differ from the batch variance used in the forward calculation; document those distinctions when reproducing exact results.
+
+## Mathematical formulation
+$\mu=|S|^{-1}\sum_{i\in S}x_i$, $v=|S|^{-1}\sum_{i\in S}(x_i-\mu)^2$, and $y_i=\gamma_i(x_i-\mu)/\sqrt{v+\epsilon}+\beta_i$. The set S specifies the normalized axes and therefore the algorithm.
+
+## Explanation of every symbol
+S is the collection of scalar values sharing statistics; its size is the normalization count. Mu is their mean, v the forward-pass population-style variance, epsilon a positive stabilizer, gamma a learned scale and beta a learned offset. Parameter sharing depends on the layer definition.
+
+## Step-by-step derivation
+Subtracting the group mean makes centered values sum to zero. Dividing by the square root of variance plus epsilon gives variance v/(v+epsilon), slightly below one when epsilon is positive. The learned affine transformation then changes the normalized scale and mean. This explains why a normalization layer need not output zero-mean unit-variance final values.
+
+## Solved numerical example
+For a row [1,3], mean=2 and variance=1. With epsilon approaching zero, the normalized row is [-1,1]. With gamma=2 and beta=0.5, the output approaches [-1.5,2.5]. For matrix rows [1,3] and [5,7], column-wise means are [3,5], while row-wise means are [2,6].
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+x=[1.,3.]; mu=sum(x)/len(x); var=sum((v-mu)**2 for v in x)/len(x)
+y=[2*(v-mu)/math.sqrt(var+1e-8)+.5 for v in x]
+assert mu==2 and var==1
+assert abs(y[0]+1.5)<1e-7 and abs(y[1]-2.5)<1e-7
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+X=np.array([[1.,3.],[5.,7.]])
+layer=(X-X.mean(axis=1,keepdims=True))/np.sqrt(X.var(axis=1,keepdims=True)+1e-8)
+batch=(X-X.mean(axis=0,keepdims=True))/np.sqrt(X.var(axis=0,keepdims=True)+1e-8)
+np.testing.assert_allclose(layer,[[-1,1],[-1,1]],atol=1e-7)
+np.testing.assert_allclose(batch,[[-1,-1],[1,1]],atol=1e-7)
+```
+
+## Professional library implementation
+PyTorch LayerNorm(2) normalizes the last dimension. BatchNorm1d(2) interprets two feature channels and maintains running state by default.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+x=torch.tensor([[1.,3.],[5.,7.]])
+ln=torch.nn.LayerNorm(2); bn=torch.nn.BatchNorm1d(2)
+assert torch.allclose(ln(x),torch.tensor([[-1.,1.],[-1.,1.]]),atol=1e-4)
+bn.train(); _=bn(x); before=bn.running_mean.clone()
+bn.eval(); _=bn(x)
+assert torch.equal(before,bn.running_mean)
+```
+
+## Output interpretation
+The two normalizations differ on the same matrix solely because of their statistics axes. The framework check also verifies that evaluation does not keep updating running means.
+
+## Visualization
+```text
+choose axes -> group mean / variance -> center / scale -> learned affine output
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Specify tensor layout, statistics axes, epsilon and mode when saving or reproducing a model. Test inference on a single request as well as a batch. BatchNorm running state belongs in the checkpoint.
+
+## Assumptions
+The grouping is appropriate for the representation. Small or shifted batches can produce unreliable BatchNorm estimates. LayerNorm mixes features within a sample, so feature identity and last-dimension layout matter.
+
+## Advantages
+LayerNorm avoids cross-example dependence in its statistics. BatchNorm can work well in established convolutional training recipes and includes useful learned affine parameters.
+
+## Limitations
+Normalization is not data preprocessing or a general distribution-shift fix. Training and serving differences can expose poor running statistics.
+
+## Common mistakes
+Normalizing the batch axis accidentally, forgetting eval, assuming output variance is exactly one with epsilon, or omitting stored running state can change predictions.
+
+## Comparison with alternatives
+Input standardization fits statistics on training data before the model. GroupNorm and InstanceNorm choose other within-example groups; they are architectural alternatives rather than synonyms.
+
+## Coding exercises
+Set gamma to zero and beta to three. Answer: every output coordinate becomes three regardless of normalized input. This demonstrates the role of the learned affine parameters.
+
+## Mathematical exercises
+What is normalized variance when v=1 and epsilon=0.25? Answer: 1/(1+0.25)=0.8 before the learned affine transformation, not exactly one.
+
+## Quiz with answer explanations
+Does ordinary LayerNorm require other examples in a serving batch? A: yes; B: no. Answer B. Its statistics are computed within the configured dimensions of each sample or token.
+
+## Real-world mini-project
+Compare batch and layer normalization on fixed synthetic tensors, including a constant row and shifted batch. Deliver axis diagrams, train/eval tests, running-state checks and a clear statement that this is a semantics lab rather than a benchmark.
+
+## Interview questions
+Why can BatchNorm change a prediction when batch composition changes in training? Answer: other rows change its normalization statistics. Why is epsilon needed? Answer: constant groups can have zero variance.
+
+## Revision summary
+Normalization is defined by its axes, statistics and mode. Follow centering with an explicit learned affine transformation and preserve required state.
+
+## Further reading
+- [Batch normalization paper](https://arxiv.org/abs/1502.03167).
+- [Layer normalization paper](https://arxiv.org/abs/1607.06450).
+- [PyTorch normalization layers](https://docs.pytorch.org/docs/stable/nn.html#normalization-layers).

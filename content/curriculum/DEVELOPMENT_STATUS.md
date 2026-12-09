@@ -4,6 +4,12 @@ Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `
 
 ## Advanced publication batch 1 — 2026-12-09
 
+Latest milestone: batch 2 completes all 17 Deep Learning lesson entries. Sixteen
+new publications total; catalog 40 published/245 planned. Validation: 100 executed
+blocks, 40 catalog plus ten draft MDX/KaTeX compilations, 53 passing tests.
+Currently developing NLP/Generative AI. Both isolated PyTorch download attempts
+timed out; optional framework code is syntax checked, not claimed executed.
+
 - Completed: eight new published Deep Learning lessons, 18 checked CPU blocks, 24 worked assessment items. Catalog: 32 published, 253 planned; track/module/lesson totals unchanged.
 - Developing: remaining Deep Learning architecture/framework lessons, followed by NLP and generative AI.
 - Pending: assigned specialized ML, software engineering, MLOps and portfolio units; external-track foundations remain the other authors' responsibility.

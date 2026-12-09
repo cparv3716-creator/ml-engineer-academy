@@ -1,3 +1,7 @@
+# Interactive upgrade milestone 2 — 2026-12-09
+
+Completed: ten reviewed lessons, eight math walkthroughs, ten code walkthroughs, ten interaction sidecars and ten executed lesson receipts; five supported experiment configurations. Tests: 556/556 core examples, 77 pytest checks, 226 MDX sources, 45 sidecar equations passed. In development: thirteen foundational Python upgrades. Pending: remaining publications and later merged lessons; browser verification for every interaction. Known limitations: optional PyTorch examples not executed; no frontend rendering claim. Integration: static v1 sidecars only; unsupported presets remain in the backlog. Publication metadata unchanged.
+
 # Curriculum development status
 
 ## Interactive upgrade milestone 1 — 2026-12-09

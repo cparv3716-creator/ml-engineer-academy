@@ -52,3 +52,9 @@ or modifying that unfinished classical lesson.
 - 77 tests passed, including source-overlay rebuild preservation and sidecar rejection tests.
 - Whole-curriculum execution reached existing Python/data examples but stopped at a missing Seaborn dependency in the host interpreter. Declared validation dependencies are being installed in the existing isolated curriculum venv; no failed global run is called a pass.
 - Tracker: one reviewed/improved/sidecar/executed lesson; all browser verification pending.
+
+## Milestone 2: ten-lesson foundation pilot
+
+Ten lessons now have reviewed teaching additions, line-by-line walkthroughs and v1 sidecars. Eight have mathematical walkthroughs; five have supported experiment data. All ten have source-hashed execution receipts. Browser verification remains pending for all lessons.
+
+Validation: all 556 registered curriculum example blocks executed successfully in the curriculum venv; 77 tests passed. All 226 published MDX files and 45 sidecar mathematical steps compiled. The earlier missing-Seaborn environment issue is resolved by installing the declared validation dependencies in the isolated venv. Manifest remains unchanged: 226 published, 59 planned. Next: the thirteen remaining first-fortnight Python lessons.

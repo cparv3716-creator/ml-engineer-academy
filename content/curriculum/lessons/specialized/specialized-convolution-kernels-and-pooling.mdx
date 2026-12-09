@@ -1,0 +1,126 @@
+---
+id: specialized-convolution-kernels-and-pooling
+title: "Convolution, kernels and pooling on image grids"
+status: published
+---
+
+# Convolution, kernels and pooling on image grids
+
+## Introduction
+Local image operators combine nearby pixels using shared rules. A kernel can detect changes or smooth noise; pooling summarizes a neighborhood. We calculate a two-dimensional response and distinguish a learned convolutional filter from a fixed image-processing operator.
+
+## Learning objectives
+- `specialized-convolution-kernels-and-pooling-apply`: compute a valid 2D kernel response, explain receptive fields and compare average with maximum pooling.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `specialized-image-processing-pixels-and-channels`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Images contain local structure such as edges and textures. Reusing one neighborhood operation across the grid extracts that structure with fewer parameters than unrestricted dense pixel connections.
+
+## Real-world motivation
+A defect detector may need local contrast rather than overall brightness. A smoothing kernel can reduce noise but also erase tiny defects, so preprocessing must be evaluated against the actual inspection objective.
+
+## Intuitive explanation
+Place a small stencil over a patch, multiply matching entries and add. Move the stencil to build a response map. Pooling replaces a patch with one summary rather than learning a weighted detector.
+
+## Detailed theory
+Deep-learning convolution usually means cross-correlation without flipping the kernel. A valid operation uses only complete placements; padding adds border assumptions. Stride changes sampling density and may discard information. Receptive field is the input region influencing an output, growing across stacked local layers. Max pooling retains the largest local response, while average pooling preserves an average level. Neither universally provides exact shift invariance. Multi-channel filters sum contributions across input channels before producing one output-channel value. Gradients for shared filter entries sum contributions from every placement.
+
+## Mathematical formulation
+$Y_{ij}=\sum_{a=0}^{K_h-1}\sum_{b=0}^{K_w-1}W_{ab}X_{i+a,j+b}$ for a single valid channel. Mean pooling is $|P|^{-1}\sum_{u\in P}u$ and max pooling is $\max_{u\in P}u$.
+
+## Explanation of every symbol
+X is the input grid, W kernel coefficients, Y response grid, i,j output coordinates and a,b kernel offsets. K_h,K_w are kernel height and width. P is the set of values in a pooling patch. The displayed operator omits bias and extra channels for clarity.
+
+## Step-by-step derivation
+Choose one complete input patch and align each kernel coordinate. Sum elementwise products to obtain one response. Move by the stated stride and repeat. For pooling, replace the weighted product with a fixed aggregate. Two stacked stride-one 3-by-3 local operations have a 5-by-5 receptive field because the second neighborhood combines overlapping first-layer neighborhoods.
+
+## Solved numerical example
+For patch [[1,2],[3,4]] and kernel [[1,0],[0,-1]], the response is 1-4=-3. Its mean pool is 2.5 and max pool is four. These summaries answer different questions and are not interchangeable.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+patch=[[1.,2.],[3.,4.]]; kernel=[[1.,0.],[0.,-1.]]
+response=sum(patch[i][j]*kernel[i][j] for i in range(2) for j in range(2))
+values=[v for row in patch for v in row]
+assert response==-3. and sum(values)/len(values)==2.5 and max(values)==4.
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+X=np.arange(1.,10.).reshape(3,3); W=np.array([[1.,0.],[0.,-1.]])
+patches=sliding_window_view(X,(2,2)); Y=np.einsum('ijab,ab->ij',patches,W)
+np.testing.assert_allclose(Y,np.full((2,2),-4.))
+np.testing.assert_allclose(patches.mean(axis=(-1,-2)),[[3.,4.],[6.,7.]])
+```
+
+## Professional library implementation
+SciPy correlate2d matches the unflipped operator used here; convolve2d flips its kernel and can differ for asymmetric filters.
+
+```python
+import numpy as np
+from scipy.signal import correlate2d
+X=np.arange(1.,10.).reshape(3,3); W=np.array([[1.,0.],[0.,-1.]])
+np.testing.assert_allclose(correlate2d(X,W,mode="valid"),np.full((2,2),-4.))
+```
+
+## Output interpretation
+Every valid patch has the same diagonal difference on this synthetic ramp. The result checks kernel orientation and placement; it is not a trained edge detector evaluation.
+
+## Visualization
+```text
+image grid -> overlapping patches -> shared kernel sums -> response map
+                                  -> mean / max -> pooled map
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Write border, stride and channel conventions before comparing libraries. Test an asymmetric kernel so accidental flipping is visible. Evaluate whether downsampling removes small target structures.
+
+## Assumptions
+The core operator has one channel, unit stride and valid padding. The image ramp is synthetic and chosen for exact arithmetic.
+
+## Advantages
+Local shared operations are efficient and interpretable at small scales. Pooling reduces spatial resolution and downstream compute.
+
+## Limitations
+Fixed kernels express limited patterns. Pooling discards spatial detail, while padding can create artificial edge responses.
+
+## Common mistakes
+Comparing flipped and unflipped operators as if identical, using inconsistent border modes and assuming all local changes survive pooling lead to incorrect conclusions.
+
+## Comparison with alternatives
+Learned CNN kernels adapt to labels; fixed image kernels encode chosen operations. Strided convolution learns a downsampling transform, while pooling uses a fixed aggregate.
+
+## Coding exercises
+Transpose the asymmetric kernel and recompute one patch. Answer: write all four products explicitly; symmetric examples cannot reveal every orientation bug, so choose a kernel whose transpose changes coefficients.
+
+## Mathematical exercises
+What receptive field results from three stride-one 3-by-3 layers without dilation? Answer: seven by seven, adding two input positions per spatial dimension at each layer.
+
+## Quiz with answer explanations
+Does average pooling learn separate weights for each pixel in its patch? A: yes; B: no. Answer B. It applies a fixed equal-weight aggregate.
+
+## Real-world mini-project
+Create a local filter laboratory using synthetic ramps, impulses and checkerboards. Deliver scratch/library equality, border comparisons, pooling information-loss examples and a short report connecting receptive field to small-object visibility.
+
+## Interview questions
+Why test with an impulse? Answer: it reveals placement and kernel orientation. Why do shared-weight gradients sum? Answer: each placement is another path from the same parameter to the loss.
+
+## Revision summary
+Kernel orientation, padding and stride define the operator. Pooling trades detail for compactness; receptive fields grow through composition.
+
+## Further reading
+- [SciPy correlate2d](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.correlate2d.html).
+- [Deep Learning convolutional networks](https://www.deeplearningbook.org/contents/convnets.html).

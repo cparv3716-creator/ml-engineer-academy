@@ -4,6 +4,11 @@ Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `
 
 ## Advanced publication batch 1 — 2026-12-09
 
+Latest milestone: batch 5 adds seven Specialized ML units (all six computer-vision
+entries plus time-series introduction). Thirty-nine new lessons; catalog 63/222
+published/planned. Checks: 156 examples, 63 catalog + ten draft compilations,
+53 tests passed. Developing remaining forecasting and recommendation/RL units.
+
 Latest milestone: batch 4 completes Deep Learning and NLP/Generative AI (17 entries
 each). Thirty-two new lessons, 74 new CPU checks and 96 new worked assessment items.
 Catalog: 56 published/229 planned. Tests: 140 examples, 56 catalog + ten draft

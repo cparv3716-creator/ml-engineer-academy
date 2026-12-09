@@ -69,3 +69,12 @@ Extractive retrieval, synthetic metrics and resource simulations are explicitly
 distinguished from live generation, semantic benchmarks and deployed services.
 
 Next batch: computer vision and time-series foundations in Specialized ML.
+
+## Batch 5 — computer vision and time-series introduction
+
+Published seven units: image pixels/channels, kernels/pooling, CNN classification,
+object detection, segmentation, transfer learning and trend/seasonality/stationarity.
+Thirty-nine new lessons total; catalog 63 published, 222 planned. Sixteen new CPU
+blocks and 21 worked assessment items. All 156 blocks passed, 63 catalog plus ten
+draft sources compiled, 53 tests passed. Optional framework and pretrained-model
+examples remain clearly separated from executed numerical fixtures.

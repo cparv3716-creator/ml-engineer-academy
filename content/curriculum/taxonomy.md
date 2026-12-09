@@ -388,16 +388,16 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Computer Vision
 
-- `specialized-image-processing-pixels-and-channels` — Image processing, pixels and channels (planned)
-- `specialized-convolution-kernels-and-pooling` — Convolution, kernels and pooling (planned)
-- `specialized-cnn-classification` — CNN classification (planned)
-- `specialized-object-detection` — Object detection (planned)
-- `specialized-segmentation` — Segmentation (planned)
-- `specialized-transfer-learning` — Transfer learning (planned)
+- `specialized-image-processing-pixels-and-channels` — Image processing, pixels and channels (published)
+- `specialized-convolution-kernels-and-pooling` — Convolution, kernels and pooling (published)
+- `specialized-cnn-classification` — CNN classification (published)
+- `specialized-object-detection` — Object detection (published)
+- `specialized-segmentation` — Segmentation (published)
+- `specialized-transfer-learning` — Transfer learning (published)
 
 ### Time Series
 
-- `specialized-trend-seasonality-and-stationarity` — Trend, seasonality and stationarity (planned)
+- `specialized-trend-seasonality-and-stationarity` — Trend, seasonality and stationarity (published)
 - `specialized-autocorrelation-and-differencing` — Autocorrelation and differencing (planned)
 - `specialized-lag-features` — Lag features (planned)
 - `specialized-arima-and-sarima` — ARIMA and SARIMA (planned)

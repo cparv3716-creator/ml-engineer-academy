@@ -16,7 +16,7 @@ def explain_call(node):
     name=expression(node.func)
     leaf=name.rsplit('.',1)[-1]
     details={
-      'array':'Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.',
+      'array':'Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.',
       'asarray':'Convert the supplied input to an array; storage sharing depends on its existing type and dtype.',
       'mean':'Average over the stated axis or collection. Check whether the denominator counts rows, columns or observed values.',
       'sum':'Add the selected values. Its axis or generator determines which observations contribute.',
@@ -71,13 +71,25 @@ def explain_call(node):
     return details.get(leaf,f'Call `{name}` with the shown arguments. Its result is used here under the surrounding lesson\'s stated input/output contract.')
 
 
+def is_generator(node):
+    """Find yield in this function, excluding nested definitions' bodies."""
+    pending=list(node.body)
+    while pending:
+        child=pending.pop()
+        if isinstance(child,(ast.Yield,ast.YieldFrom)): return True
+        if isinstance(child,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)): continue
+        pending.extend(ast.iter_child_nodes(child))
+    return False
+
+
 def explain(node):
     if isinstance(node,(ast.Import,ast.ImportFrom)):
-        return 'Import '+expression(node).removeprefix('import ').removeprefix('from ')+'; the alias identifies the implementation used below, without executing the later model operation yet.'
+        return 'Execute `'+expression(node)+'` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.'
     if isinstance(node,(ast.Assign,ast.AnnAssign)):
         targets=node.targets if isinstance(node,ast.Assign) else [node.target]
         names=', '.join(expression(t) for t in targets); value=node.value
-        prefix=f'Evaluate the right-hand side and bind `{names}` to its result. '
+        mutating=any(isinstance(t,(ast.Attribute,ast.Subscript)) for t in targets)
+        prefix=(f'Evaluate the right-hand side, then assign it to `{names}`. This attribute/item assignment can mutate an existing object visible through other references. ' if mutating else f'Evaluate the right-hand side and assign it to the shown name(s) `{names}`. ')
         if isinstance(value,ast.Call): return prefix+explain_call(value)
         if isinstance(value,(ast.ListComp,ast.SetComp,ast.DictComp,ast.GeneratorExp)):
             return prefix+'The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.'
@@ -89,8 +101,12 @@ def explain(node):
     if isinstance(node,ast.AugAssign): return f'Update `{expression(node.target)}` using `{expression(node.value)}`. This augmented operation can mutate an array/object in place; other aliases may observe it.'
     if isinstance(node,ast.Assert): return f'Check the independently stated condition `{expression(node.test)}`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.'
     if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
-        parameters=', '.join(a.arg for a in node.args.args)
-        return f'Define `{node.name}({parameters})`. Its body runs only when called, with local parameters rather than hidden state from another example.'
+        parameters=ast.unparse(node.args)
+        prefix=f'Define `{node.name}({parameters})`. '
+        if isinstance(node,ast.AsyncFunctionDef):
+            return prefix+('Calling creates an async generator; its body advances during asynchronous iteration.' if is_generator(node) else 'Calling creates a coroutine; its body runs when awaited or scheduled, rather than completing immediately at the call.')
+        if is_generator(node): return prefix+'Calling creates a generator iterator; its body starts on the first next/iteration request and resumes between yields.'
+        return prefix+'A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.'
     if isinstance(node,ast.Return): return 'Return '+(f'`{expression(node.value)}` to the caller' if node.value else 'None to the caller')+' and stop this function call; later statements in this call do not run.'
     if isinstance(node,(ast.For,ast.AsyncFor)): return f'Visit `{expression(node.iter)}` one item at a time, binding `{expression(node.target)}`. The indented body repeats; initialize accumulators outside when they must persist.'
     if isinstance(node,ast.While): return f'Repeat while `{expression(node.test)}` is true. The body must make progress toward a stopping condition or use an intentional bound.'
@@ -99,6 +115,10 @@ def explain(node):
     if isinstance(node,ast.Try): return 'Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.'
     if isinstance(node,ast.Raise): return 'Raise '+(f'`{expression(node.exc)}`' if node.exc else 'the active exception')+' to reject a violated contract; this is deliberate error behavior, not a numeric prediction.'
     if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call): return explain_call(node.value)
+    if isinstance(node,ast.Expr) and isinstance(node.value,(ast.Yield,ast.YieldFrom)):
+        return ('Delegate yielding to the stated iterable, suspending and resuming this generator as items are requested.' if isinstance(node.value,ast.YieldFrom) else 'Yield the stated value to the consumer and suspend this generator with its local state retained; the next request resumes after this point.')
+    if isinstance(node,ast.Expr) and isinstance(node.value,ast.Constant) and isinstance(node.value.value,str):
+        return 'This string literal is documentation when it is the first statement of a module, class or function; it does not print output or call the documented function.'
     if isinstance(node,ast.ClassDef): return f'Define class `{node.name}` and its attribute/method behavior; constructing an object is a later operation.'
     if isinstance(node,ast.Break): return 'Exit the nearest loop immediately; later iterations are skipped.'
     if isinstance(node,ast.Continue): return 'Skip the remainder of this loop iteration and proceed to the next one.'
@@ -117,11 +137,26 @@ def walkthrough(code):
         if not line.strip(): continue
         if line.lstrip().startswith('#'):
             explanation='Author note: '+line.lstrip()[1:].strip()
+        elif line.lstrip().startswith('@'):
+            explanation='Evaluate this decorator expression as the definition executes. Decorators wrap or replace the newly defined callable/class; stacked decorators apply from the inside outward, separately from later calls.'
+        elif line.strip().startswith('except '):
+            explanation='Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.'
+        elif line.strip()=='finally:':
+            explanation='Enter cleanup as control leaves the try construct, on ordinary or exceptional paths under normal interpreter execution; cleanup does not prove the work succeeded.'
         else:
             local=[n for n in candidates if n.lineno<=number<=getattr(n,'end_lineno',n.lineno)]
             exact=[n for n in local if n.lineno==number]
             chosen=min(exact or local,key=lambda n:getattr(n,'end_lineno',n.lineno)-n.lineno) if local else None
             explanation=explain(chosen) if chosen else 'Continue the expression or control-flow clause begun above; parentheses/indentation keep it within that same operation.'
+            if isinstance(chosen,ast.Return):
+                scopes=[n for n in candidates if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.lineno<=number<=n.end_lineno]
+                scope=min(scopes,key=lambda n:n.end_lineno-n.lineno) if scopes else None
+                if scope and is_generator(scope):
+                    explanation=('End this asynchronous generator and signal completion to async iteration; it does not emit another yielded item.' if isinstance(scope,ast.AsyncFunctionDef) else 'End this generator rather than yielding another item. An ordinary generator return value becomes StopIteration.value; normal iteration stops and does not emit it as a yielded result.')
+            if line.strip()=='else:':
+                if isinstance(chosen,ast.Try): explanation='Run this try-else suite only if the protected try suite completed without an exception; it is separate from the exception handlers.'
+                elif isinstance(chosen,(ast.For,ast.While)): explanation='Run this loop-else suite only if the loop ended without executing break; it is not an ordinary per-iteration branch.'
+                else: explanation='Enter the alternative branch because the preceding if/elif conditions did not select their suites; the condition is not reevaluated here.'
         steps.append(dict(lineStart=number,lineEnd=number,explanation=explanation))
     return steps
 

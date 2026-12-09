@@ -138,19 +138,19 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 - `mathematics-conditional-probability-and-bayes-theorem` — Conditional probability and Bayes theorem (published)
 - `mathematics-random-variables-and-probability-distributions` — Random variables and probability distributions (published)
-- `mathematics-expected-value-and-variance` — Expected value and variance (planned)
+- `mathematics-expected-value-and-variance` — Expected value and variance (published)
 
 ### Statistics
 
-- `mathematics-sampling-and-central-limit-theorem` — Sampling and Central Limit Theorem (planned)
-- `mathematics-hypothesis-testing-and-p-values` — Hypothesis testing and p-values (planned)
-- `mathematics-confidence-intervals` — Confidence intervals (planned)
-- `mathematics-maximum-likelihood-estimation` — Maximum Likelihood Estimation (planned)
+- `mathematics-sampling-and-central-limit-theorem` — Sampling and Central Limit Theorem (published)
+- `mathematics-hypothesis-testing-and-p-values` — Hypothesis testing and p-values (published)
+- `mathematics-confidence-intervals` — Confidence intervals (published)
+- `mathematics-maximum-likelihood-estimation` — Maximum Likelihood Estimation (published)
 
 ### Information theory
 
-- `mathematics-entropy-and-cross-entropy` — Entropy and cross entropy (planned)
-- `mathematics-kl-divergence-and-mutual-information` — KL divergence and mutual information (planned)
+- `mathematics-entropy-and-cross-entropy` — Entropy and cross entropy (published)
+- `mathematics-kl-divergence-and-mutual-information` — KL divergence and mutual information (published)
 
 ## Track 4: Data Analysis and EDA
 

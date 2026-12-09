@@ -92,3 +92,7 @@ Every published mathematics lesson now has a reviewed step-by-step mathematical 
 ## Milestone 10: twelve EDA lessons
 
 Completed every published EDA lesson. Added explicit reasoning for observation units, overlapping quality flags, missing-data denominators, outlier investigation, paired rows, group reversals, moment conventions, covariance, histogram area, leakage and reproducible reporting. Cumulative: 98 reviewed/improved/code/configuration/executed lessons, fifty mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources, 213 sidecar equations and targeted core execution. Next: thirteen already-published ML foundation lessons; all unfinished publications remain unchanged.
+
+## Milestone 11: thirteen ML foundations lessons
+
+Completed all published ML foundations: learning paradigms, task framing, parameters, evaluation boundaries, generalization, bias/variance and cost-sensitive decisions. Added actual intermediate arithmetic, source-preserving readable code, derivations and misconception feedback. Cumulative: 111 reviewed/improved/code/configuration/executed lessons, 63 mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources, 264 sidecar equations and targeted core execution. Next: twelve preprocessing publications, then the remaining advanced and development publications. No publication metadata changed.

@@ -1,5 +1,14 @@
 "use client";
 import Link from "next/link";
+import {
+  LessonRuntimeProvider,
+  SessionControls,
+} from "./interactive/lesson-runtime";
+import {
+  EmbeddedInteractions,
+  LessonNavigation,
+} from "./interactive/lesson-enhancements";
+import { AuthoredPractice } from "./interactive/knowledge-check";
 import { useState } from "react";
 import {
   ArrowRight,
@@ -314,103 +323,115 @@ export function Lesson({
     }));
   }
   return (
-    <>
-      <PageHeading
-        eyebrow="SAMPLE LESSON · DEMO CURRICULUM"
-        title={content.title}
-        description={`${lesson.level} · ${lesson.estimatedMinutes} minutes · Your notes and progress stay on this device`}
-      >
-        <Button variant="outline" onClick={() => toggle("bookmarks")}>
-          <Bookmark size={15} fill={bookmarked ? "currentColor" : "none"} />
-          {bookmarked ? "Bookmarked" : "Bookmark"}
-        </Button>
-      </PageHeading>
-      <div className="lesson-layout">
-        <div>
-          <article className="panel lesson-article">
-            {content.blocks.map((block, i) =>
-              block.type === "markdown" ? (
-                <Markdown key={i}>{block.source}</Markdown>
-              ) : block.type === "MiniRegression" ? (
-                <MiniRegression key={i} />
-              ) : (
-                <LessonMediaBlock key={i} media={block.media} />
-              ),
-            )}
-            {lesson.id === "supervised-simple-linear-regression" && (
-              <section aria-label="Interactive regression companion">
-                <h2>Interactive companion</h2>
-                <p className="muted">
-                  Explore the regression mechanism with a separate teaching
-                  dataset.
-                </p>
-                <MiniRegression />
-              </section>
-            )}
-            <div className="progress-actions">
-              <Button asChild>
-                <Link href="/studio">
-                  <Code2 size={16} />
-                  Try the code
-                </Link>
-              </Button>
-              <Button asChild variant="outline">
-                <Link href="/visualizations">
-                  Open visualization lab <ArrowUpRight size={15} />
-                </Link>
+    <LessonRuntimeProvider key={lesson.id}>
+      <>
+        <PageHeading
+          eyebrow="PUBLISHED CURRICULUM · INTERACTIVE LESSON"
+          title={content.title}
+          description={`${lesson.level} · ${lesson.estimatedMinutes} minutes · Your notes and progress stay on this device`}
+        >
+          <Button variant="outline" onClick={() => toggle("bookmarks")}>
+            <Bookmark size={15} fill={bookmarked ? "currentColor" : "none"} />
+            {bookmarked ? "Bookmarked" : "Bookmark"}
+          </Button>
+        </PageHeading>
+        <div className="lesson-layout">
+          <div>
+            <article className="panel lesson-article">
+              <SessionControls />
+              {content.blocks.map((block, i) =>
+                block.type === "markdown" ? (
+                  <Markdown
+                    key={i}
+                    codeFences={block.fences}
+                    walkthroughs={content.interactions?.blocks.filter(
+                      (b) => b.kind === "codeWalkthrough",
+                    )}
+                  >
+                    {block.source}
+                  </Markdown>
+                ) : block.type === "MiniRegression" ? (
+                  <MiniRegression key={i} />
+                ) : (
+                  <LessonMediaBlock key={i} media={block.media} />
+                ),
+              )}
+              {lesson.id === "supervised-simple-linear-regression" && (
+                <section aria-label="Interactive regression companion">
+                  <h2>Interactive companion</h2>
+                  <p className="muted">
+                    Explore the regression mechanism with a separate teaching
+                    dataset.
+                  </p>
+                  <MiniRegression />
+                </section>
+              )}
+              <EmbeddedInteractions content={content} lessonId={lesson.id} />
+              <AuthoredPractice questions={content.questions || []} />
+              <div className="progress-actions">
+                <Button asChild>
+                  <Link href="/studio">
+                    <Code2 size={16} />
+                    Try the code
+                  </Link>
+                </Button>
+                <Button asChild variant="outline">
+                  <Link href="/visualizations">
+                    Open visualization lab <ArrowUpRight size={15} />
+                  </Link>
+                </Button>
+              </div>
+            </article>
+          </div>
+          <aside className="lesson-sidebar">
+            <div className="panel">
+              <h3>IN THIS LESSON</h3>
+              <LessonNavigation
+                lessonId={lesson.id}
+                sections={content.sections}
+              />
+            </div>
+            <div className="panel">
+              <h3>Your personal notes</h3>
+              <textarea
+                aria-label="Personal lesson notes"
+                rows={8}
+                value={progress.notes[lesson.id] || ""}
+                onChange={(e) =>
+                  update((p) => ({
+                    ...p,
+                    notes: { ...p.notes, [lesson.id]: e.target.value },
+                  }))
+                }
+                placeholder="What clicked? What do you want to revisit?"
+              />
+              <small>
+                Saved locally as you type. No account or cloud sync.
+              </small>
+            </div>
+            <div className="panel">
+              <h3>
+                {completed ? "A step forward." : "Ready for your next step?"}
+              </h3>
+              <p
+                className="muted"
+                style={{ fontSize: 11, margin: "10px 0 15px" }}
+              >
+                Mark a lesson complete when you feel confident explaining it.
+              </p>
+              <Button
+                className="full-width"
+                variant={completed ? "outline" : "default"}
+                onClick={() => toggle("completed")}
+              >
+                <Check size={15} />
+                {completed ? "Completed · undo" : "Mark as complete"}
               </Button>
             </div>
-          </article>
+          </aside>
         </div>
-        <aside className="lesson-sidebar">
-          <div className="panel">
-            <h3>IN THIS LESSON</h3>
-            <nav aria-label="Lesson sections">
-              {content.sections.map((s) => (
-                <a key={s} href={`#${s.toLowerCase().replaceAll(" ", "-")}`}>
-                  {s}
-                </a>
-              ))}
-            </nav>
-          </div>
-          <div className="panel">
-            <h3>Your personal notes</h3>
-            <textarea
-              aria-label="Personal lesson notes"
-              rows={8}
-              value={progress.notes[lesson.id] || ""}
-              onChange={(e) =>
-                update((p) => ({
-                  ...p,
-                  notes: { ...p.notes, [lesson.id]: e.target.value },
-                }))
-              }
-              placeholder="What clicked? What do you want to revisit?"
-            />
-            <small>Saved locally as you type. No account or cloud sync.</small>
-          </div>
-          <div className="panel">
-            <h3>
-              {completed ? "A step forward." : "Ready for your next step?"}
-            </h3>
-            <p
-              className="muted"
-              style={{ fontSize: 11, margin: "10px 0 15px" }}
-            >
-              Mark a lesson complete when you feel confident explaining it.
-            </p>
-            <Button
-              className="full-width"
-              variant={completed ? "outline" : "default"}
-              onClick={() => toggle("completed")}
-            >
-              <Check size={15} />
-              {completed ? "Completed · undo" : "Mark as complete"}
-            </Button>
-          </div>
-        </aside>
-      </div>
-    </>
+      </>
+    </LessonRuntimeProvider>
   );
 }
 export function Assessments() {

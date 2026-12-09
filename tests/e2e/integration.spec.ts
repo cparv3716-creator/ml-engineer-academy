@@ -14,8 +14,8 @@ test("complete roadmap shows every module with published links only", async ({
   await openPage(page, "/roadmap");
   await expect(page.locator("[data-module-id]")).toHaveCount(54);
   await expect(page.locator(".track-group")).toHaveCount(18);
-  await expect(page.locator("a.lesson-row")).toHaveCount(24);
-  await expect(page.locator("div.lesson-row")).toHaveCount(261);
+  await expect(page.locator("a.lesson-row")).toHaveCount(allLessons.filter(l=>l.status==="published").length);
+  await expect(page.locator("div.lesson-row")).toHaveCount(allLessons.filter(l=>l.status==="planned").length);
   await openPage(page, "/academy");
   await expect(page.locator("a.content-card")).toHaveCount(18);
   const planned = allLessons.find((l) => l.status === "planned")!;

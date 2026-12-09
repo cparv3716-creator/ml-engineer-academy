@@ -84,6 +84,17 @@ export function Output({ result }: { result: ExecutionResult | null }) {
             </div>
           )}
           {result.artifacts
+            .filter((a) => a.type === "array")
+            .map((a, i) => (
+              <pre
+                key={"array-" + i}
+                aria-label="NumPy array preview"
+                style={{ whiteSpace: "pre-wrap" }}
+              >
+                {a.data}
+              </pre>
+            ))}
+          {result.artifacts
             .filter((a) => a.type === "table")
             .map((a, i) => (
               <DataFrame key={`table-${i}`} json={a.data} />

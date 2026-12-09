@@ -8,6 +8,8 @@ import remarkMath from "remark-math";
 import remarkGfm from "remark-gfm";
 import { parseDocument } from "yaml";
 import { lessons } from "./curriculum";
+import type { CodeFence } from "./interactive-contract";
+import { resolveInteractiveResources } from "./lesson-interactions.server";
 import {
   trustedLessonComponents,
   type LessonContent,
@@ -51,6 +53,7 @@ export const approvedCodeLanguages = [
   "sh",
   "shell",
   "console",
+  "dockerfile",
 ] as const;
 function safeUrl(value: string, image = false) {
   return (
@@ -166,7 +169,15 @@ export function parseTrustedLesson(
     tree = parser.parse(body) as unknown as Node;
   const components = new Map<Node, LessonContentBlock>(),
     sections: string[] = [];
+  const fences: CodeFence[] = [];
   function validate(node: Node, parent?: Node) {
+    if (node.type === "code")
+      fences.push({
+        index: fences.length,
+        language: node.lang?.toLowerCase() || "text",
+        source: node.value || "",
+        offset: node.position?.start.offset || 0,
+      });
     if (
       ["mdxjsEsm", "mdxFlowExpression", "mdxTextExpression", "html"].includes(
         node.type,
@@ -204,6 +215,13 @@ export function parseTrustedLesson(
   }
   validate(tree);
   const blocks: LessonContentBlock[] = [];
+  const markdown = (start: number, end: number): LessonContentBlock => ({
+    type: "markdown",
+    source: body.slice(start, end),
+    fences: fences
+      .filter((f) => f.offset >= start && f.offset < end)
+      .map((f) => ({ ...f, offset: f.offset - start })),
+  });
   let cursor = 0;
   for (const node of tree.children || []) {
     const block = components.get(node);
@@ -212,14 +230,12 @@ export function parseTrustedLesson(
       end = node.position?.end.offset;
     if (start === undefined || end === undefined)
       throw new Error("Missing component source positions.");
-    if (body.slice(cursor, start).trim())
-      blocks.push({ type: "markdown", source: body.slice(cursor, start) });
+    if (body.slice(cursor, start).trim()) blocks.push(markdown(cursor, start));
     blocks.push(block);
     cursor = end;
   }
-  if (body.slice(cursor).trim())
-    blocks.push({ type: "markdown", source: body.slice(cursor) });
-  return { title: meta.title, sections, blocks };
+  if (body.slice(cursor).trim()) blocks.push(markdown(cursor, body.length));
+  return { title: meta.title, sections, blocks, fences };
 }
 export function isContained(root: string, file: string) {
   const relative = path.relative(root, file);
@@ -254,7 +270,14 @@ export async function resolveLessonContent(
     const info = await stat(realFile);
     if (!info.isFile() || info.size > 1024 * 1024)
       throw new Error("Invalid or oversized lesson file.");
-    return parseTrustedLesson(await readFile(realFile, "utf8"), lesson.id);
+    const content = parseTrustedLesson(
+      await readFile(realFile, "utf8"),
+      lesson.id,
+    );
+    return {
+      ...content,
+      ...(await resolveInteractiveResources(lesson.id, content.fences || [])),
+    };
   } catch (error) {
     if (
       error &&

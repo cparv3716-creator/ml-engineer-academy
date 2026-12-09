@@ -1,10 +1,27 @@
 "use client";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
-import { useState, type ReactNode, isValidElement } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+  isValidElement,
+} from "react";
+import type { CodeFence, InteractionBlock } from "@/lib/interactive-contract";
+import { normalizeDisplayMath } from "@/lib/markdown-math";
+import { InlineCode } from "./interactive/inline-code";
+import { CodeWalkthrough } from "./interactive/code-walkthrough";
+interface MarkdownContextValue {
+  fences: CodeFence[];
+  walkthroughs?: Extract<InteractionBlock, { kind: "codeWalkthrough" }>[];
+  interactive?: ReactNode;
+}
+const MarkdownContext = createContext<MarkdownContextValue>({ fences: [] });
 function textContent(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (Array.isArray(node)) return node.map(textContent).join("");
@@ -15,10 +32,10 @@ function textContent(node: ReactNode): string {
 function CodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false),
     [error, setError] = useState("");
-  const text = textContent(children);
-  const child = isValidElement<{ className?: string }>(children)
-    ? children.props.className || ""
-    : "";
+  const text = textContent(children),
+    child = isValidElement<{ className?: string }>(children)
+      ? children.props.className || ""
+      : "";
   return (
     <div className="code-wrap">
       <span className="code-language">
@@ -30,7 +47,6 @@ function CodeBlock({ children }: { children?: ReactNode }) {
           try {
             await navigator.clipboard.writeText(text);
             setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
           } catch {
             setError("Select code to copy.");
           }
@@ -42,39 +58,91 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     </div>
   );
 }
+function MarkdownPre({
+  children,
+  node,
+}: {
+  children?: ReactNode;
+  node?: { position?: { start: { offset?: number } } };
+}) {
+  const { fences, walkthroughs } = useContext(MarkdownContext);
+  const fence = fences.find((f) => f.offset === node?.position?.start.offset),
+    walk = fence && walkthroughs?.find((w) => w.fenceIndex === fence.index);
+  if (fence && ["python", "py", "sql"].includes(fence.language))
+    return (
+      <InlineCode
+        id={"fence-" + fence.index}
+        language={fence.language}
+        source={fence.source}
+        walkthrough={walk}
+      >
+        {children}
+      </InlineCode>
+    );
+  return (
+    <>
+      <CodeBlock>{children}</CodeBlock>
+      {fence && walk && (
+        <CodeWalkthrough
+          title={walk.title}
+          source={fence.source}
+          steps={walk.steps}
+        />
+      )}
+    </>
+  );
+}
+function MarkdownHeading({ children }: { children?: ReactNode }) {
+  const { interactive } = useContext(MarkdownContext),
+    text = textContent(children);
+  return (
+    <>
+      <h2 id={text.toLowerCase().replaceAll(" ", "-")}>{children}</h2>
+      {text === "Interactive visualization" ? interactive : null}
+    </>
+  );
+}
+// Stable component identities are essential: progress updates must not remount
+// code cells, discard edits or clear an output after a completed run.
+const components: Components = {
+  pre: MarkdownPre,
+  h2: MarkdownHeading,
+  a: ({ href, children }) => (
+    <a className="text-link" href={href} rel="noreferrer">
+      {children}
+    </a>
+  ),
+};
 export function Markdown({
   children,
   interactive,
+  codeFences,
+  walkthroughs,
 }: {
   children: string;
   interactive?: ReactNode;
+  codeFences?: CodeFence[];
+  walkthroughs?: Extract<InteractionBlock, { kind: "codeWalkthrough" }>[];
 }) {
+  const normalized = useMemo(
+    () => normalizeDisplayMath(children, codeFences),
+    [children, codeFences],
+  );
+  const context = useMemo(
+    () => ({ fences: normalized.fences, walkthroughs, interactive }),
+    [normalized.fences, walkthroughs, interactive],
+  );
   return (
-    <div className="prose">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex, rehypeHighlight]}
-        components={{
-          h2: ({ children }) => (
-            <>
-              <h2 id={textContent(children).toLowerCase().replaceAll(" ", "-")}>
-                {children}
-              </h2>
-              {textContent(children) === "Interactive visualization"
-                ? interactive
-                : null}
-            </>
-          ),
-          pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-          a: ({ href, children }) => (
-            <a className="text-link" href={href} rel="noreferrer">
-              {children}
-            </a>
-          ),
-        }}
-      >
-        {children}
-      </ReactMarkdown>
-    </div>
+    <MarkdownContext.Provider value={context}>
+      <div className="prose">
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={[rehypeKatex, rehypeHighlight]}
+          components={components}
+        >
+          {normalized.source}
+        </ReactMarkdown>
+      </div>
+    </MarkdownContext.Provider>
   );
 }

@@ -1,5 +1,16 @@
 # Curriculum integration status
 
+## Interactive lesson upgrades — current checkpoint, 2026-12-09
+
+Branch `learn/lesson-upgrades` now contains reviewed teaching upgrades for every one of the 226 current publications. Catalog metadata is unchanged: 18 tracks, 54 modules, 285 IDs, 226 published and 59 planned. All 59 planned entries remain unreviewed pending their owner's publication merge; current main was checked again before this report.
+
+Validation: 94 tests passed, including actual local capstones and regeneration byte preservation; 556 trusted core examples executed with current-source receipts; 226 static MDX sources and 557 sidecar equations compiled with strict KaTeX; schema, prerequisites, quizzes and projects validated. Mathematical walkthroughs: 154. Code walkthroughs/configurations/executed lessons: 226 each. Supported experiments authored: five. Browser interactions verified: zero.
+
+The optional exact-v1 sidecars are content data, not a frontend implementation claim. Additional presets are a structured backlog; optional frameworks remain syntax-checked only. The hand-authored backpropagation reference is preserved. All changes remain curriculum-owned; no main merge or push. See [final validation evidence](references/lesson-upgrade-validation.json), [quality tracker](quality-tracker.json), [current development status](DEVELOPMENT_STATUS.md) and [milestones](LESSON_UPGRADE_STATUS.md).
+
+The following integration/publication reports are historical checkpoints.
+
+
 ## Current authoring follow-up — 2026-12-09
 
 Branch `content/advanced-ai` in the same worktree was created from main at

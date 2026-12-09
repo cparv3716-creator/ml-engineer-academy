@@ -1,3 +1,49 @@
+# Interactive curriculum upgrade status — 2026-12-09
+
+Branch: `learn/lesson-upgrades`. Worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
+
+## Completed features
+
+- Upgraded all 226 currently published lessons with inspected teaching additions, readable code, line walkthroughs, worked practice and exact v1 interaction sidecars.
+- Backpropagation reference teaches analytical derivatives before finite differences/autograd, with numerical forward/backward passes and a multilayer example.
+- Coverage: 226 educationally reviewed/improved; 154 mathematical walkthroughs; 226 code walkthroughs/configurations/executed lesson receipts; five supported experiment configurations.
+- Preserved every lesson ID and publication state: 18 tracks, 54 modules, 285 entries; 226 published, 59 planned. Manifest bytes match a1ed20e.
+- Guarded source overlays survive regeneration. Refreshed generated statement explanations for 225 lessons while retaining all code/data fences, authored teaching prose and the hand-authored reference.
+- Corrected forecast exercise arithmetic, a malformed nonzero-slope condition, debugger assignment timing, TF-IDF rounding, cosine dimension validation and command-versus-mathematics tracking.
+
+## Features currently being developed
+
+No remaining publication upgrade is available in this baseline. Current main still has 226 published / 59 planned entries; the owning agent's remaining publication merge has not arrived.
+
+## Pending features
+
+- Review the 59 planned lessons after their owning publication merge; their tracker dimensions remain pending.
+- Frontend rendering/execution and browser accessibility/interaction verification for all 226 sidecars. Browser-verified count is zero.
+- Additional subject-specific experiment presets in interactions-backlog.json. Only single-neuron, linear-regression and gradient-descent are used.
+- Optional framework/GPU/external-model runs. Their syntax is checked; heavy/framework execution is not certified.
+
+## Known bugs and limitations
+
+No known validation failure remains in the delivered content scope. The premature acceptance of one retrieval batch and subsequent formatting fixes are documented in historical notes below. Command walkthroughs no longer inflate mathematical coverage; a regression test enforces this. Authored interaction data does not prove frontend implementation or browser testing.
+
+## Tests executed
+
+- 94 pytest checks passed, including full regeneration byte preservation and actual offline capstone executions.
+- 556 registered trusted core Python blocks executed successfully with exact expected stdout checks; receipts match all 226 current source hashes.
+- 226 published MDX sources compiled with static-MDX restrictions and strict KaTeX; 557 sidecar derivation equations rendered strictly.
+- Manifest schema/version/IDs/paths, prerequisite synchronization/cycles, quizzes, projects and source/example registration validated.
+- Ownership and whitespace checks passed. No frontend/backend or root configuration changes.
+
+## Integration requirements
+
+Use optional interactions/<actual-lesson-id>.json under the exact version 1 contract. fenceIndex counts every fenced block from zero; line ranges are one-based and inclusive. Treat derivation/code/knowledge data as authored, not browser verified. New renderers/presets belong to the frontend agent. Do not overwrite reviewed overlays or infer publication from a planned path.
+
+## Decisions other agents need to know
+
+The manifest remains authoritative and unchanged. Canonical reviewed sources live in lesson-upgrades/content; rebuild restores them and exact registered examples. The all-285 quality tracker keeps publication, review, mathematics, code, execution, experiment authoring and browser verification separate. See references/lesson-upgrade-validation.json for the final evidence snapshot and LESSON_UPGRADE_STATUS.md for milestones. No merge into main or push was performed.
+
+## Historical progress notes
+
 # Interactive upgrade milestone 2 — 2026-12-09
 
 Completed: ten reviewed lessons, eight math walkthroughs, ten code walkthroughs, ten interaction sidecars and ten executed lesson receipts; five supported experiment configurations. Tests: 556/556 core examples, 77 pytest checks, 226 MDX sources, 45 sidecar equations passed. In development: thirteen foundational Python upgrades. Pending: remaining publications and later merged lessons; browser verification for every interaction. Known limitations: optional PyTorch examples not executed; no frontend rendering claim. Integration: static v1 sidecars only; unsupported presets remain in the backlog. Publication metadata unchanged.

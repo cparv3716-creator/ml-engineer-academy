@@ -104,7 +104,7 @@ def test_cycle_between_different_lessons_is_rejected():
 
 def test_planned_file_can_be_absent():
     manifest = catalog()
-    lesson = manifest['tracks'][0]['modules'][0]['lessons'][0]
+    lesson = next(l for t in manifest['tracks'] for m in t['modules'] for l in m['lessons'] if l['status']=='planned')
     assert lesson['status']=='planned' and not (ROOT/lesson['path']).exists()
     assert lesson['id'] in check_manifest(manifest)
 

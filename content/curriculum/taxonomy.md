@@ -6,15 +6,15 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Computer systems
 
-- `development-computer-fundamentals` — Computer fundamentals (planned)
-- `development-cpu-ram-storage-and-gpu` — CPU, RAM, storage and GPU (planned)
-- `development-operating-system-basics` — Operating system basics (planned)
-- `development-file-systems` — File systems (planned)
+- `development-computer-fundamentals` — Computer fundamentals (published)
+- `development-cpu-ram-storage-and-gpu` — CPU, RAM, storage and GPU (published)
+- `development-operating-system-basics` — Operating system basics (published)
+- `development-file-systems` — File systems (published)
 
 ### Developer workflow
 
-- `development-terminal-and-command-line` — Terminal and command line (planned)
-- `development-vs-code` — VS Code (planned)
+- `development-terminal-and-command-line` — Terminal and command line (published)
+- `development-vs-code` — VS Code (published)
 - `development-python-installation` — Python installation (planned)
 - `development-jupyter` — Jupyter (planned)
 - `development-google-colab` — Google Colab (planned)

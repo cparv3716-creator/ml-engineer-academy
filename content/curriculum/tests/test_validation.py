@@ -44,10 +44,10 @@ def test_duplicate_id_is_rejected(manifest):
         check_manifest(manifest)
 
 
-def test_published_missing_file_is_rejected(manifest):
+def test_published_missing_file_is_rejected(manifest, tmp_path):
     first(manifest)['status'] = 'published'
     with pytest.raises(AssertionError,match='missing authored file'):
-        check_manifest(manifest)
+        check_manifest(manifest, root=tmp_path)
 
 
 def test_path_traversal_is_rejected(manifest):

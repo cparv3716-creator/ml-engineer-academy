@@ -8,7 +8,7 @@ Assigned tracks: mathematics, ml-foundations, preprocessing, dimensionality,
 supervised, ensembles, unsupervised and evaluation. Baseline remaining work:
 105 lessons. No shared schema, frontend, backend or infrastructure changes.
 
-## Batch 1 â€” algebra and linear algebra
+## Batch 1 — algebra and linear algebra
 
 Seven new published lessons: algebra/functions, exponents/logarithms, summation,
 scalars/vectors/matrices/tensors, dot products/matrix multiplication,
@@ -60,3 +60,30 @@ compiled **38 lessons plus 10 drafts**; **51 tests passed**. See
 Cumulative newly published: **14**; assigned planned entries remaining: **91**.
 Reproduce with `python content/curriculum/scripts/author_math_calculus.py`, followed
 by the validation commands above.
+
+## Batch 3 — probability, inference and information
+
+Seven lessons published: expectation/variance, sampling/CLT, hypothesis testing,
+confidence intervals, MLE, entropy/cross entropy, KL/mutual information. Worked
+derivations distinguish assumptions, sampling statements and posterior claims.
+All **23 mathematics entries are published**, including two pre-existing units.
+
+Full validation executed **108 blocks**; strict MDX/KaTeX compiled **45 lessons
+plus 10 drafts**; **51 tests passed**. See [execution](batch-03-execution.txt).
+Catalog: 45 published / 240 planned. Cumulative new publications: **21**; assigned
+remaining planned: **84**. Reproduce with `author_math_statistics.py`.
+
+## Batch 4 — learning paradigms
+
+Seven lessons published: AI/ML/DL, traditional programming versus ML, supervised,
+unsupervised, semi-supervised, self-supervised and reinforcement learning. The RL
+lesson explicitly distinguishes a genuine tabular update from a one-step Iris
+reward-table illustration; no nonexistent scikit-learn RL agent is claimed.
+
+Validation found unanchored nodes in a sparse label-propagation example. The
+lesson records that failure and uses connected RBF similarities for its checked
+library example. Final checks: **122 example blocks executed**, strict MDX/KaTeX
+compiled **52 lessons plus 10 drafts**, and **51 tests passed**. See
+[execution](batch-04-execution.txt). Catalog: 52 published / 233 planned.
+Cumulative new publications: **28**; assigned remaining planned: **77**.
+Reproduce with `author_ml_paradigms.py`, then the full validation commands.

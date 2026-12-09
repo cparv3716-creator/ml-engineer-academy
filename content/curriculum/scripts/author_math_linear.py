@@ -6,7 +6,7 @@ RECORDS = []
 
 
 def add(slug, **r):
-    r['id'] = 'mathematics-' + slug
+    r['id'] = r.pop('_track', 'mathematics') + '-' + slug
     r.setdefault('references', REF)
     r.setdefault('numpy', 'The scratch example uses explicit NumPy arrays and independently specified expected values. Keep the dimensions visible: vectorization changes how operations are expressed, not their mathematical meaning. Use float arrays for division; integer storage can silently discard fractional updates.')
     r.setdefault('library_text', 'The following second check applies the concept to the bundled, measured Iris flower dataset. It downloads nothing. Rows are flowers and the four columns are measurements in centimeters. The calculation is descriptive, not an estimate of deployment performance.')

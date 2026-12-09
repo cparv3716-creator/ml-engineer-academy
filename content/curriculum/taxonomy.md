@@ -176,13 +176,13 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Learning paradigms
 
-- `ml-foundations-ai-vs-ml-vs-dl` — AI vs ML vs DL (planned)
-- `ml-foundations-traditional-programming-vs-ml` — Traditional programming vs ML (planned)
-- `ml-foundations-supervised-learning` — Supervised learning (planned)
-- `ml-foundations-unsupervised-learning` — Unsupervised learning (planned)
-- `ml-foundations-semi-supervised-learning` — Semi-supervised learning (planned)
-- `ml-foundations-self-supervised-learning` — Self-supervised learning (planned)
-- `ml-foundations-reinforcement-learning` — Reinforcement learning (planned)
+- `ml-foundations-ai-vs-ml-vs-dl` — AI vs ML vs DL (published)
+- `ml-foundations-traditional-programming-vs-ml` — Traditional programming vs ML (published)
+- `ml-foundations-supervised-learning` — Supervised learning (published)
+- `ml-foundations-unsupervised-learning` — Unsupervised learning (published)
+- `ml-foundations-semi-supervised-learning` — Semi-supervised learning (published)
+- `ml-foundations-self-supervised-learning` — Self-supervised learning (published)
+- `ml-foundations-reinforcement-learning` — Reinforcement learning (published)
 
 ### Problem framing
 

@@ -9,17 +9,17 @@ import {
   Check,
   ChevronRight,
   GraduationCap,
-  Route,
+  LockKeyhole,
   Code2,
   FlaskConical,
 } from "lucide-react";
 import {
   catalog,
   manifest,
-  lessonBody,
-  lessonSections,
+  curriculumCounts,
   type LessonMeta,
 } from "@/lib/curriculum";
+import type { LessonContent } from "@/lib/lesson-content";
 import { useProgress } from "./providers";
 import { Markdown } from "./markdown";
 import { MiniRegression, LessonMediaBlock } from "./lesson-blocks";
@@ -27,52 +27,44 @@ import { PageHeading } from "./dashboard";
 import { Button } from "./ui/button";
 import { localDate } from "@/lib/progress";
 export function Academies({ trackId }: { trackId?: string }) {
-  const selected = catalog.find((c) => c[0] === trackId);
   const track = manifest.tracks.find((t) => t.id === trackId);
   return (
     <>
       <PageHeading
         eyebrow="THE LEARNING COLLECTION"
-        title={selected?.[1] || "A world of things to understand."}
+        title={track?.title || "A world of things to understand."}
         description={
-          selected?.[2] ||
-          "From your first Python function to systems that serve millions."
+          track?.description ||
+          "Explore the complete curriculum, from foundations to production."
         }
       />
       <div className="notice">
-        Demo curriculum · Three sample lessons are available. Other tracks show
-        their intended scope and await curriculum integration.
+        {curriculumCounts.tracks} tracks / {curriculumCounts.modules} modules /{" "}
+        {curriculumCounts.published} published lessons /{" "}
+        {curriculumCounts.planned} planned lessons. Planned lessons show
+        metadata only.
       </div>
-      {selected ? (
+      {track ? (
         <>
-          <section className="panel">
-            <div className="section-heading" style={{ padding: 22 }}>
-              <h2>Available lessons</h2>
-              <span className="pill neutral">
-                {track?.modules.reduce((n, m) => n + m.lessons.length, 0) || 0}{" "}
-                LESSONS
-              </span>
-            </div>
-            {track?.modules.map((m) => (
-              <div key={m.id}>
+          <div className="content-grid">
+            {track.modules.map((m) => (
+              <section className="panel" key={m.id}>
+                <div className="section-heading" style={{ padding: 20 }}>
+                  <div>
+                    <p className="eyebrow">MODULE {m.order}</p>
+                    <h2>{m.title}</h2>
+                    <p>
+                      {m.lessons.filter((l) => l.status === "published").length}{" "}
+                      published / {m.lessons.length} total
+                    </p>
+                  </div>
+                </div>
                 {m.lessons.map((l) => (
-                  <LessonRow key={l.id} lesson={l} />
+                  <LessonRow lesson={l} key={l.id} />
                 ))}
-              </div>
-            )) || (
-              <div className="empty">
-                <BookOpen size={28} style={{ margin: "0 auto 15px" }} />
-                <h2>This track is being prepared.</h2>
-                <p>
-                  No lessons are published in the demo fixture. Explore the
-                  Python foundations while the curriculum is integrated.
-                </p>
-                <Link href="/academy/python" className="button button-outline">
-                  Explore Python <ArrowRight size={15} />
-                </Link>
-              </div>
-            )}
-          </section>
+              </section>
+            ))}
+          </div>
           <div className="progress-actions">
             <Button asChild variant="outline">
               <Link
@@ -89,26 +81,35 @@ export function Academies({ trackId }: { trackId?: string }) {
         </>
       ) : (
         <div className="content-grid">
-          {catalog.map(([id, title, desc, group], i) => (
-            <Link
-              className="panel content-card"
-              href={`/academy/${id}`}
-              key={id}
-            >
-              <span className="eyebrow">
-                {String(i + 1).padStart(2, "0")} / {group}
-              </span>
-              <GraduationCap size={25} />
-              <h2>{title}</h2>
-              <p>{desc}</p>
-              <span className="text-link">
-                {manifest.tracks.some((t) => t.id === id)
-                  ? "Explore sample lessons"
-                  : "Preview track"}{" "}
-                <ArrowUpRight size={15} />
-              </span>
-            </Link>
-          ))}
+          {catalog.map(([id, title, desc, group], i) => {
+            const t = manifest.tracks.find((t) => t.id === id)!;
+            return (
+              <Link
+                key={id}
+                className="panel content-card"
+                href={"/academy/" + id}
+              >
+                <span className="eyebrow">
+                  {String(i + 1).padStart(2, "0")} / {group}
+                </span>
+                <GraduationCap size={25} />
+                <h2>{title}</h2>
+                <p>{desc}</p>
+                <p>
+                  {t.modules.length} modules /{" "}
+                  {
+                    t.modules
+                      .flatMap((m) => m.lessons)
+                      .filter((l) => l.status === "published").length
+                  }{" "}
+                  published lessons
+                </p>
+                <span className="text-link">
+                  Explore modules <ArrowUpRight size={15} />
+                </span>
+              </Link>
+            );
+          })}
         </div>
       )}
     </>
@@ -116,10 +117,13 @@ export function Academies({ trackId }: { trackId?: string }) {
 }
 function LessonRow({ lesson }: { lesson: LessonMeta }) {
   const { progress } = useProgress();
-  return (
-    <Link href={`/lessons/${lesson.slug}`} className="lesson-row">
+  const published = lesson.status === "published";
+  const body = (
+    <>
       <span>
-        {progress.completed.includes(lesson.id) ? (
+        {!published ? (
+          <LockKeyhole size={17} />
+        ) : progress.completed.includes(lesson.id) ? (
           <Check size={17} />
         ) : (
           <BookOpen size={17} />
@@ -128,11 +132,25 @@ function LessonRow({ lesson }: { lesson: LessonMeta }) {
       <div>
         <h3>{lesson.title}</h3>
         <p>
-          {lesson.level} · {lesson.estimatedMinutes} min · Sample lesson
+          {lesson.level} / {lesson.estimatedMinutes} min /{" "}
+          {published ? "Published" : "Planned / not yet available"}
         </p>
       </div>
-      <ChevronRight size={17} />
+      {published ? (
+        <ChevronRight size={17} />
+      ) : (
+        <span className="pill neutral">PLANNED</span>
+      )}
+    </>
+  );
+  return published ? (
+    <Link className="lesson-row" href={"/lessons/" + lesson.slug}>
+      {body}
     </Link>
+  ) : (
+    <div className="lesson-row" aria-label={lesson.title + " / planned"}>
+      {body}
+    </div>
   );
 }
 export function Roadmap() {
@@ -141,42 +159,33 @@ export function Roadmap() {
       <PageHeading
         eyebrow="THE BIG PICTURE"
         title="Your path from curious to capable."
-        description="Build foundations, develop intuition, then take your models into the world."
+        description="The complete curriculum. Published lessons are ready to read; planned lessons remain a roadmap."
       />
       <div className="notice">
-        Roadmap preview · Only the Python and linear regression sample lessons
-        are currently published.
+        {curriculumCounts.tracks} tracks / {curriculumCounts.modules} modules /{" "}
+        {curriculumCounts.total} lessons / {curriculumCounts.published}{" "}
+        published
       </div>
-      {[
-        "Foundations",
-        "Machine learning",
-        "Specializations",
-        "Engineering",
-      ].map((g, i) => (
-        <section className="track-group" key={g}>
+      {manifest.tracks.map((t) => (
+        <section className="track-group" key={t.id}>
           <div className="section-heading standalone">
-            <h2>
-              <span className="muted">{String(i + 1).padStart(2, "0")} / </span>
-              {g}
-            </h2>
+            <div>
+              <p className="eyebrow">TRACK {t.order + 1}</p>
+              <h2>{t.title}</h2>
+            </div>
+            <Link className="text-link" href={"/academy/" + t.id}>
+              Open track <ArrowRight size={14} />
+            </Link>
           </div>
           <div className="content-grid">
-            {catalog
-              .filter((c) => c[3] === g)
-              .map((c) => (
-                <Link
-                  className="panel content-card"
-                  href={`/academy/${c[0]}`}
-                  key={c[0]}
-                >
-                  <Route size={22} />
-                  <h2>{c[1]}</h2>
-                  <p>{c[2]}</p>
-                  <span className="text-link">
-                    Explore track <ArrowRight size={14} />
-                  </span>
-                </Link>
-              ))}
+            {t.modules.map((m) => (
+              <section className="panel" key={m.id} data-module-id={m.id}>
+                <h3 style={{ padding: 20 }}>{m.title}</h3>
+                {m.lessons.map((l) => (
+                  <LessonRow lesson={l} key={l.id} />
+                ))}
+              </section>
+            ))}
           </div>
         </section>
       ))}
@@ -278,7 +287,13 @@ export function Quiz({ id }: { id: string }) {
     </section>
   );
 }
-export function Lesson({ lesson }: { lesson: LessonMeta }) {
+export function Lesson({
+  lesson,
+  content,
+}: {
+  lesson: LessonMeta;
+  content: LessonContent;
+}) {
   const { progress, update } = useProgress();
   const bookmarked = progress.bookmarks.includes(lesson.id),
     completed = progress.completed.includes(lesson.id);
@@ -302,7 +317,7 @@ export function Lesson({ lesson }: { lesson: LessonMeta }) {
     <>
       <PageHeading
         eyebrow="SAMPLE LESSON · DEMO CURRICULUM"
-        title={lesson.title}
+        title={content.title}
         description={`${lesson.level} · ${lesson.estimatedMinutes} minutes · Your notes and progress stay on this device`}
       >
         <Button variant="outline" onClick={() => toggle("bookmarks")}>
@@ -313,21 +328,25 @@ export function Lesson({ lesson }: { lesson: LessonMeta }) {
       <div className="lesson-layout">
         <div>
           <article className="panel lesson-article">
-            <Markdown interactive={<MiniRegression />}>
-              {lessonBody(lesson.id)}
-            </Markdown>
-            <LessonMediaBlock
-              media={{
-                type: "diagram",
-                title: "From an idea to a reliable prediction",
-                steps: [
-                  "Define the problem",
-                  "Inspect the data",
-                  "Build a baseline",
-                  "Evaluate on unseen data",
-                ],
-              }}
-            />
+            {content.blocks.map((block, i) =>
+              block.type === "markdown" ? (
+                <Markdown key={i}>{block.source}</Markdown>
+              ) : block.type === "MiniRegression" ? (
+                <MiniRegression key={i} />
+              ) : (
+                <LessonMediaBlock key={i} media={block.media} />
+              ),
+            )}
+            {lesson.id === "supervised-simple-linear-regression" && (
+              <section aria-label="Interactive regression companion">
+                <h2>Interactive companion</h2>
+                <p className="muted">
+                  Explore the regression mechanism with a separate teaching
+                  dataset.
+                </p>
+                <MiniRegression />
+              </section>
+            )}
             <div className="progress-actions">
               <Button asChild>
                 <Link href="/studio">
@@ -342,13 +361,12 @@ export function Lesson({ lesson }: { lesson: LessonMeta }) {
               </Button>
             </div>
           </article>
-          <Quiz id={lesson.id} />
         </div>
         <aside className="lesson-sidebar">
           <div className="panel">
             <h3>IN THIS LESSON</h3>
             <nav aria-label="Lesson sections">
-              {lessonSections.map((s) => (
+              {content.sections.map((s) => (
                 <a key={s} href={`#${s.toLowerCase().replaceAll(" ", "-")}`}>
                   {s}
                 </a>

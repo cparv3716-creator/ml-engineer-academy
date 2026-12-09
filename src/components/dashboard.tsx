@@ -23,7 +23,7 @@ import {
   CheckCheck,
 } from "lucide-react";
 import { useProgress } from "./providers";
-import { lessons } from "@/lib/curriculum";
+import { lessons, curriculumCounts } from "@/lib/curriculum";
 import { localDate, streak } from "@/lib/progress";
 import { Button } from "./ui/button";
 export function PageHeading({
@@ -116,7 +116,8 @@ export function Dashboard() {
                 <ArrowRight size={16} />
               </Link>
               <span className="fixture-note">
-                3 sample lessons · Demo curriculum
+                {curriculumCounts.published} published /{" "}
+                {curriculumCounts.total} curriculum lessons
               </span>
             </div>
             <div className="orbit-art" aria-hidden="true">
@@ -201,11 +202,11 @@ export function Dashboard() {
                 <h3>Machine Learning Engineer</h3>
                 <p>Foundations → Machine learning → Production</p>
               </div>
-              <span className="pill neutral">DEMO PATH</span>
+              <span className="pill neutral">LEARNING PATH</span>
             </div>
             <div className="path-progress">
               <div>
-                <span>Sample curriculum progress</span>
+                <span>Published lesson progress</span>
                 <strong>{pct}%</strong>
               </div>
               <progress
@@ -228,7 +229,7 @@ export function Dashboard() {
                       : i === 1
                         ? "/academy/mathematics"
                         : i === 2
-                          ? "/academy/classical-ml"
+                          ? "/academy/supervised"
                           : "/projects"
                   }
                   key={s}
@@ -591,8 +592,9 @@ export function Landing() {
         ))}
       </div>
       <div className="notice">
-        Frontend preview: includes three sample lessons. Full curriculum and
-        remote services will be integrated separately.
+        {curriculumCounts.published} published lessons across{" "}
+        {curriculumCounts.tracks} tracks. Planned lessons are clearly marked.
+        Remote services require identity integration.
       </div>
     </>
   );

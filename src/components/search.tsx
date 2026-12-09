@@ -10,9 +10,9 @@ export const searchItems = [
     kind: "Lesson",
     href: `/lessons/${l.slug}`,
     terms:
-      l.id === "linear-regression"
+      l.id === "supervised-simple-linear-regression"
         ? "regression mse mathematics formula"
-        : "python programming foundations",
+        : l.topics.join(" "),
   })),
   ...catalog.map((c) => ({
     title: c[1],

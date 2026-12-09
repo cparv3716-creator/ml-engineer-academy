@@ -7,7 +7,7 @@
 | `Button`                    | Radix Slot composition, variants, disabled/focus behavior                                |
 | `PageHeading`               | Shared page eyebrow, title, description and action                                       |
 | `Dashboard`                 | Live local progress, daily goal, rolling week, lesson recommendations and empty activity |
-| `Academies` / `Roadmap`     | Catalog, sample lesson discovery and unpublished-track states                            |
+| `Academies` / `Roadmap`     | All 18 tracks, 54 modules and published-only navigation; locked planned metadata         |
 | `Lesson` / `Markdown`       | Structured article, KaTeX, code copy, notes, bookmarks and completion                    |
 | `Quiz`                      | Answer selection, explanation, retry and saved score                                     |
 | `Studio` / `Output`         | Monaco, language/sample selection, execution, artifacts and provider status              |
@@ -23,6 +23,8 @@
 
 Use `useProgress().update(p => next)` for changes, never direct localStorage writes in feature components. Notebook is intentionally separate from learning progress. Code execution adapters must not be called during render. A notebook's worker is not shared with Studio.
 
-`Markdown` deliberately rejects arbitrary JSX/HTML. Add interactive lesson blocks through a typed, trusted component registry rather than enabling unsafe HTML. Use the same `Plot` wrapper for charts to preserve cleanup and responsive behavior.
+The server resolver validates MDX before `Lesson` receives typed `LessonContent` blocks. The component allowlist is declared in `src/lib/lesson-content.ts`; change server validation and typed rendering together. `Markdown` never evaluates JSX/HTML. Use the same `Plot` wrapper for charts to preserve cleanup and responsive behavior.
+
+`ExecutionAuthProvider` accepts an `AccessTokenProvider` callback from the deployment's real identity SDK. `Studio` consumes it through `useExecutionAccessToken`; no provider means a clear sign-in requirement and no HTTP submission.
 
 `MiniRegression` supplies a live SVG experiment inside lessons. `LessonMediaBlock` renders typed images, flow diagrams and allowlisted YouTube/Vimeo embeds. `Button` disables native actions until hydration; native shell search follows provider readiness. Browser tests wait for that readiness before sending keyboard shortcuts.

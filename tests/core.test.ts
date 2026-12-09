@@ -11,7 +11,7 @@ import { parseProgress, emptyProgress, streak } from "@/lib/progress";
 import { labNames, computeLab, softmax, entropy, mse } from "@/lib/labs";
 describe("curriculum boundary", () => {
   it("accepts the integration contract", () =>
-    expect(adaptManifest(manifest).tracks).toHaveLength(2));
+    expect(adaptManifest(manifest).tracks).toHaveLength(18));
   it("rejects malformed and duplicate lessons", () => {
     expect(() => adaptManifest({ schemaVersion: "2", tracks: [] })).toThrow();
     const duplicate = structuredClone(manifest);

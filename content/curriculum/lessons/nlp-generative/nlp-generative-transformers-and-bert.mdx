@@ -27,8 +27,16 @@ A document classifier may use an encoder summary to identify topic. A token labe
 ## Intuitive explanation
 Hide a few words and ask a reader to recover them using both sides of the sentence. Learning this task shapes representations, but the pretrained reader still needs a task-specific output rule and suitable evaluation.
 
+### Guided teaching lab
+
+A bidirectional encoder reads context on both sides to form token representations. Masked-language training asks it to predict selected hidden tokens from allowed context.
+
 ## Detailed theory
 Original BERT combines masked language modeling with next-sentence prediction; later encoder variants change the recipe. Only selected masked-token targets contribute to the masked objective. Attention masks prevent padding from participating, while bidirectional context remains available among valid tokens. Special classification tokens and pooler outputs have architecture-specific meanings and are not guaranteed universal sentence embeddings. Fine-tuning updates some or all parameters for a downstream task. Token classification requires mapping word-level labels onto subword positions consistently. A randomly initialized BERT configuration tests architecture interfaces but contains no pretrained language knowledge.
+
+### Guided teaching lab
+
+Original BERT’s training recipe differs from a causal next-token model. Padding attention masks and selected-loss masks serve different purposes: a visible context token can contribute no direct loss while still helping predict another token. A random local configuration validates shapes without pretrained knowledge.
 
 ## Mathematical formulation
 The masked objective is $L=-|M|^{-1}\sum_{t\in M}\log p(x_t\mid\tilde x)$, where only positions in M are scored. A classification head can use $z=Wh_{cls}+b$ and categorical cross entropy against a document label.
@@ -39,19 +47,51 @@ M is the set of selected prediction positions, x_t the original token ID and til
 ## Step-by-step derivation
 Choose prediction positions, replace or perturb their visible input according to the pretraining policy, and retain original targets separately. Run bidirectional attention over valid positions. Gather logits only at the selected target positions and average their negative log probabilities. For classification, instead attach a document-level head and optimize that supervised objective.
 
+### Guided mathematical steps
+
+**Step 1.** m_i selects masked-loss targets and p_i their true-token predicted probabilities; at least one target is selected.
+
+$$L=-\frac{\sum_i m_i\log p_i}{\sum_i m_i}$$
+
+**Step 2.** Only the two specified targets contribute to this example.
+
+$$L=-(\log0.5+\log0.25)/2$$
+
+**Step 3.** Use log reciprocals to show each token contribution; attention-mask counts are a different quantity.
+
+$$L=(\log2+\log4)/2\approx1.039721$$
+
 ## Solved numerical example
 Suppose two selected target probabilities are 0.5 and 0.25. Their mean negative log likelihood is (log(2)+log(4))/2, about 1.0397. Unselected tokens may inform attention but do not directly add masked-token loss terms.
+
+### Guided teaching lab
+
+Selected-target probabilities [0.5,0.25] have negative logs log two and log four; their average is 1.039721. The separate core mask [1,1,1,0,0] marks three context positions. The independent optional model uses its own four-valid-token attention fixture; do not confuse these two masks or treat them as selected-loss labels.
 
 ## Python implementation from scratch
 The assertions are independent checks of the worked calculation. Successful execution is silent.
 
 ```python
 import math
-p=[.5,.25]; loss=-sum(math.log(v) for v in p)/len(p)
-assert abs(loss-1.0397207708399179)<1e-12
-mask=[1,1,1,0,0]
-assert sum(mask)==3
+p = [0.5, 0.25]
+loss = -sum((math.log(v) for v in p)) / len(p)
+assert abs(loss - 1.0397207708399179) < 1e-12
+mask = [1, 1, 1, 0, 0]
+assert sum(mask) == 3
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import math; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `p` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 3: Evaluate the right-hand side and bind `loss` to its result. This expression uses `divide` on `-sum((math.log(v) for v in p))` and `len(p)`; grouping and shapes determine the mathematical operation.
+- Line 4: Check the independently stated condition `abs(loss - 1.0397207708399179) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 5: Evaluate the right-hand side and bind `mask` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 6: Check the independently stated condition `sum(mask) == 3`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## NumPy implementation
 The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
@@ -65,6 +105,19 @@ np.testing.assert_allclose(loss,(np.log(2)+np.log(4))/2)
 assert token_losses[selected].shape==(2,)
 ```
 
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `token_losses` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Evaluate the right-hand side and bind `selected` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 4: Evaluate the right-hand side and bind `loss` to its result. Average over the stated axis or collection. Check whether the denominator counts rows, columns or observed values.
+- Line 5: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+- Line 6: Check the independently stated condition `token_losses[selected].shape == (2,)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
 ## Professional library implementation
 Transformers can instantiate a tiny random BERT without downloading a checkpoint. The local configuration tests shapes only; useful pretrained inference would require an external model and matching tokenizer.
 
@@ -73,12 +126,30 @@ Optional framework example: requires the named package. Syntax is checked, but e
 ```python optional
 import torch
 from transformers import BertConfig, BertModel
-cfg=BertConfig(vocab_size=20,hidden_size=16,num_hidden_layers=1,num_attention_heads=2,intermediate_size=32)
-model=BertModel(cfg).eval()
-ids=torch.tensor([[2,5,7,3,0]]); mask=torch.tensor([[1,1,1,1,0]])
-with torch.no_grad(): out=model(input_ids=ids,attention_mask=mask)
-assert out.last_hidden_state.shape==(1,5,16)
+cfg = BertConfig(vocab_size=20, hidden_size=16, num_hidden_layers=1, num_attention_heads=2, intermediate_size=32)
+model = BertModel(cfg).eval()
+ids = torch.tensor([[2, 5, 7, 3, 0]])
+mask = torch.tensor([[1, 1, 1, 1, 0]])
+with torch.no_grad():
+    out = model(input_ids=ids, attention_mask=mask)
+assert out.last_hidden_state.shape == (1, 5, 16)
 ```
+
+### Guided code walkthroughs
+
+**Optional framework example 1: read before executing.**
+
+- Line 1: Import torch; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Import transformers import BertConfig, BertModel; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 3: Evaluate the right-hand side and bind `cfg` to its result. Call `BertConfig` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 4: Evaluate the right-hand side and bind `model` to its result. Switch module training/evaluation behavior; gradient recording is controlled separately.
+- Line 5: Evaluate the right-hand side and bind `ids` to its result. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 6: Evaluate the right-hand side and bind `mask` to its result. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 7: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
+- Line 8: Evaluate the right-hand side and bind `out` to its result. Call `model` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 9: Check the independently stated condition `out.last_hidden_state.shape == (1, 5, 16)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 The masked average excludes deliberately large unselected losses. The optional architecture returns one vector per token; its random vectors are not meaningful semantic embeddings.
@@ -105,11 +176,19 @@ Context windows are finite; pretraining can contain biases or domain gaps. Encod
 ## Common mistakes
 Applying a causal mask to a bidirectional recipe unintentionally, averaging loss over padding, misaligning subword labels and calling random BERT vectors pretrained semantics are common failures.
 
+### Guided teaching lab
+
+A classification token or pooler is not automatically an optimal sentence embedding. Token-label alignment must account for subword splitting. Bidirectional context is not interchangeable with strict causal access.
+
 ## Comparison with alternatives
 Decoder-only models train causal continuation; encoder-decoder models condition target generation on a source; BERT-style encoders primarily supply contextual source representations.
 
 ## Coding exercises
 Remove an unselected position from the loss vector without changing the two selected probabilities. Answer: the masked average remains unchanged; attention context may still change in a full model if the input token is removed.
+
+### Guided teaching lab
+
+Add an unselected token position to the loss bookkeeping without changing selected probabilities. Hint 1: its loss mask is zero. Hint 2: do not change the selected denominator. Worked solution: selected loss remains (log2+log4)/2. Removing an input token from a real model can still change attention context and therefore those probabilities.
 
 ## Mathematical exercises
 If only one selected token has probability 0.25, what is its loss? Answer: -log(0.25)=log(4), about 1.3863. Divide by one selected token, not total sequence length.

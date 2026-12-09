@@ -123,3 +123,7 @@ Completed all published preprocessing lessons with explicit training-only state,
 ## Milestone 13: fourteen deep-learning lessons
 
 Every published deep-learning lesson is now reviewed, including the progressive backpropagation reference. This batch adds explicit neuron/window/state/attention traces and readable scratch implementations, while distinguishing gradient recording, optimizer updates, module mode and optional framework execution. Cumulative: 137 reviewed/improved/code/configuration/executed lessons, 89 mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources, 367 sidecar equations and trusted core execution. Optional Torch/TensorFlow blocks remain syntax-checked only. Next: ten language/NLP lessons followed by retrieval and software engineering.
+
+## Milestone 14: ten NLP/language-model lessons
+
+Added Unicode/token-window traces, exact TF-IDF convention checks, embedding geometry, classification metrics, masked-token versus attention-mask distinctions, causal alignment, perplexity, LoRA parameter counts and structured-output validation. Corrected the existing TF-IDF norm rounding in its preserved source. Cumulative: 147 reviewed/improved/code/configuration/executed lessons, 97 mathematical walkthroughs, five experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources, 391 sidecar equations and trusted core execution. Optional models remain syntax-checked only. Next: seven retrieval publications and five software foundations.

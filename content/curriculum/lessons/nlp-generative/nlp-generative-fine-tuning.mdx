@@ -27,8 +27,16 @@ A support assistant may need a consistent response format. Fine-tune on licensed
 ## Intuitive explanation
 Keep the original transformation and learn a small correction through a narrow bottleneck. QLoRA additionally stores the frozen base in a low-bit representation, while computing through dequantized operations and training adapters.
 
+### Guided teaching lab
+
+Fine-tuning adapts behavior using new objectives and data. LoRA learns a low-rank change to a frozen matrix; QLoRA also reduces base-model storage through a compatible quantization stack.
+
 ## Detailed theory
 LoRA freezes a base matrix and adds a product of two smaller trainable matrices. Common initialization makes one factor zero so the initial effective update is zero, while the other factor permits useful gradients. Target module names are architecture-specific. QLoRA combines low-bit base storage with adapter training and additional memory-saving choices; activations, optimizer state and temporary dequantization still consume memory. Quantized storage does not mean all arithmetic is four-bit. Supervised response tuning often masks prompt tokens from loss while retaining them as context. Train/validation splits must separate templates, users or documents where dependence exists. Meaningful adaptation requires pretrained weights and enough compute; the core lab only verifies adapter algebra.
+
+### Guided teaching lab
+
+A rank-r adapter uses two factor matrices whose product matches the base matrix’s shape. Scaling and target modules are part of the contract. Common zero-factor initialization makes initial effective update zero. Quantized storage does not make all training arithmetic or optimizer state four-bit.
 
 ## Mathematical formulation
 $W_{eff}=W_0+(\alpha/r)BA$, where $W_0\in\mathbb{R}^{d_{out}\times d_{in}}$, $A\in\mathbb{R}^{r\times d_{in}}$ and $B\in\mathbb{R}^{d_{out}\times r}$. Trainable adapter count is $r(d_{in}+d_{out})$ rather than $d_{in}d_{out}$ for that matrix.
@@ -39,32 +47,92 @@ W0 is the frozen base, A and B adapter factors, r the chosen rank and alpha a sc
 ## Step-by-step derivation
 Apply A to reduce the input to r coordinates, then B to expand it to output width. Matrix multiplication gives BA, whose rank is at most r. Count entries in the two factors and add them. Freezing W0 removes its gradient and optimizer-state requirements, but not the need to compute forward/backward paths through the network.
 
+### Guided mathematical steps
+
+**Step 1.** W0 is frozen output-by-input base weight, B output-by-r, A r-by-input, r adapter rank and alpha scaling.
+
+$$W_{\mathrm{adapted}}=W_0+(\alpha/r)BA$$
+
+**Step 2.** Count entries in the two trainable factors; exclude unrelated parameters from this count.
+
+$$P_{\mathrm{adapter}}=r(d_{\mathrm{out}}+d_{\mathrm{in}})$$
+
+**Step 3.** Insert the square-matrix dimensions and rank.
+
+$$P_{\mathrm{adapter}}=8(1000+1000)=16000$$
+
+**Step 4.** The 1.6% ratio counts trainable entries for this matrix, not total runtime memory.
+
+$$P_{\mathrm{adapter}}/P_{\mathrm{full}}=16000/1000000=0.016$$
+
 ## Solved numerical example
 For a 1000-by-1000 matrix and rank eight, full tuning has one million trainable weights; the adapter has 8*(1000+1000)=16000, or 1.6%. A rank-one correction with B=[1,2] as a column and A=[3,4] as a row is [[3,4],[6,8]].
+
+### Guided teaching lab
+
+A 1000-by-1000 full matrix has one million parameters. Rank eight uses factors with 8000 entries each, totaling sixteen thousand or 1.6% of full tuning. A rank-one column [1,2] times row [3,4] gives [[3,4],[6,8]], whose rows are dependent.
 
 ## Python implementation from scratch
 The assertions are independent checks of the worked calculation. Successful execution is silent.
 
 ```python
-din=dout=1000; rank=8
-assert rank*(din+dout)==16000
-assert rank*(din+dout)/(din*dout)==.016
-A=[3.,4.]; B=[1.,2.]
-delta=[[b*a for a in A] for b in B]
-assert delta==[[3.,4.],[6.,8.]]
+din = dout = 1000
+rank = 8
+assert rank * (din + dout) == 16000
+assert rank * (din + dout) / (din * dout) == 0.016
+A = [3.0, 4.0]
+B = [1.0, 2.0]
+delta = [[b * a for a in A] for b in B]
+assert delta == [[3.0, 4.0], [6.0, 8.0]]
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Evaluate the right-hand side and bind `din, dout` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 2: Evaluate the right-hand side and bind `rank` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 3: Check the independently stated condition `rank * (din + dout) == 16000`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 4: Check the independently stated condition `rank * (din + dout) / (din * dout) == 0.016`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 5: Evaluate the right-hand side and bind `A` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 6: Evaluate the right-hand side and bind `B` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 7: Evaluate the right-hand side and bind `delta` to its result. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
+- Line 8: Check the independently stated condition `delta == [[3.0, 4.0], [6.0, 8.0]]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## NumPy implementation
 The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
-W=np.eye(2); A=np.array([[3.,4.]]); B=np.array([[1.],[2.]])
-x=np.array([1.,-1.]); scale=.5
-np.testing.assert_allclose((W+scale*B@A)@x,W@x+scale*B@(A@x))
-assert np.linalg.matrix_rank(B@A)==1
-B0=np.zeros((2,1)); np.testing.assert_allclose(W+B0@A,W)
+W = np.eye(2)
+A = np.array([[3.0, 4.0]])
+B = np.array([[1.0], [2.0]])
+x = np.array([1.0, -1.0])
+scale = 0.5
+np.testing.assert_allclose((W + scale * B @ A) @ x, W @ x + scale * B @ (A @ x))
+assert np.linalg.matrix_rank(B @ A) == 1
+B0 = np.zeros((2, 1))
+np.testing.assert_allclose(W + B0 @ A, W)
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `W` to its result. Call `np.eye` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 3: Evaluate the right-hand side and bind `A` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 4: Evaluate the right-hand side and bind `B` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 5: Evaluate the right-hand side and bind `x` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 6: Evaluate the right-hand side and bind `scale` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 7: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+- Line 8: Check the independently stated condition `np.linalg.matrix_rank(B @ A) == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 9: Evaluate the right-hand side and bind `B0` to its result. Allocate zeros with the specified shape; these initialize state rather than representing missing measurements.
+- Line 10: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Professional library implementation
 PEFT can wrap a tiny random GPT-style model without a model download. Real LoRA training needs pretrained weights and data. QLoRA additionally needs a supported quantization stack; GPU memory and compatibility must be assessed separately and no quantized run is claimed here.
@@ -79,6 +147,19 @@ cfg=LoraConfig(r=2,lora_alpha=4,target_modules=['c_attn'],task_type='CAUSAL_LM',
 model=get_peft_model(base,cfg)
 assert any('lora_' in n and p.requires_grad for n,p in model.named_parameters())
 ```
+
+### Guided code walkthroughs
+
+**Optional framework example 1: read before executing.**
+
+- Line 1: Import transformers import GPT2Config, GPT2LMHeadModel; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Import peft import LoraConfig, get_peft_model; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 3: Evaluate the right-hand side and bind `base` to its result. Call `GPT2LMHeadModel` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 4: Evaluate the right-hand side and bind `cfg` to its result. Call `LoraConfig` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 5: Evaluate the right-hand side and bind `model` to its result. Call `get_peft_model` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 6: Check the independently stated condition `any(('lora_' in n and p.requires_grad for n, p in model.named_parameters()))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 The numerical checks establish parameter savings and equivalent factored application. They do not show useful task adaptation, and the random model has no pretrained knowledge.
@@ -106,11 +187,19 @@ Training activations and the base still require memory. Low rank limits adaptati
 ## Common mistakes
 Claiming QLoRA eliminates GPU needs, using target-module names from another architecture, losing the base revision or including validation examples in tuning undermines reproducibility.
 
+### Guided teaching lab
+
+A tiny random-model PEFT wrapper checks interfaces without demonstrating useful adaptation. Real runs need pretrained weights, data and compute; QLoRA additionally needs supported quantization. Split related templates/users/documents to avoid evaluation contamination.
+
 ## Comparison with alternatives
 Prompting changes context, retrieval changes supplied evidence and fine-tuning changes parameters. Full fine-tuning allows broader updates at greater state cost.
 
 ## Coding exercises
 Double rank from eight to sixteen for the same square matrix. Answer: adapter parameters double to 32000; this does not imply double quality, so rank is a validation choice.
+
+### Guided teaching lab
+
+Double rank to sixteen. Hint 1: both factor sizes are linear in r. Hint 2: base matrix dimensions stay fixed. Worked solution: thirty-two thousand trainable adapter entries, 3.2% of the full matrix. This counts only these adapter factors, not all memory or other trainable modules; it does not predict quality.
 
 ## Mathematical exercises
 If B starts at zero, is the initial correction zero? Answer: yes. The gradient with respect to A initially passes through zero B, while B can receive a nonzero gradient through a nonzero A.

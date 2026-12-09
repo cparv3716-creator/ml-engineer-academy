@@ -27,8 +27,16 @@ A domain language model may continue pretraining on licensed technical documents
 ## Intuitive explanation
 Give the model a prefix and ask for the next piece, not the same visible piece. Attention is the rule about what pages it may read; the objective is the answer sheet used to score its prediction.
 
+### Guided teaching lab
+
+Next-token training slides the target one position ahead of its input. Causal masking prevents the model from using the very future answer it is supposed to learn to predict.
+
 ## Detailed theory
 For causal next-token training, input tokens at positions zero through T-2 align with targets one through T-1. Some framework model classes perform that shift internally; doing it again skips tokens. A causal attention mask prevents looking ahead. Padding or prompt positions may have ignored loss labels while still serving as allowed context under the intended objective. Packed documents require an explicit boundary policy; concatenation can teach artificial cross-document transitions. Pretraining quality depends on corpus rights, deduplication, contamination control and domain coverage, not only architecture size. Useful large-model pretraining is a compute-intensive separate project, not demonstrated by a tiny tensor lab.
+
+### Guided teaching lab
+
+Inputs and targets must be aligned exactly once. Some model classes shift internally; an extra external shift changes the learning task. Ignored loss positions can remain valid context. Packed documents need a boundary policy so arbitrary concatenation does not silently define unwanted transitions.
 
 ## Mathematical formulation
 $L=-\frac{\sum_{i,t}m_{it}\log P(x_{i,t+1}\mid x_{i,\leq t})}{\sum_{i,t}m_{it}}$. Here m selects scored targets. The denominator counts valid target tokens rather than batches, sequences or padded positions.
@@ -39,19 +47,51 @@ i indexes sequences, t input positions, x token IDs, P predicted probabilities a
 ## Step-by-step derivation
 Take a sequence with an end marker, remove its last token to form inputs and remove its first token to form targets. Align corresponding positions. Apply the causal attention mask before score normalization, compute target negative log probabilities, multiply by the loss mask, sum and divide by the valid-token count. Attention masks and loss masks solve different problems and should be tested separately.
 
+### Guided mathematical steps
+
+**Step 1.** For the four-token sequence, x is the input prefix and y its next-token targets; shift exactly once.
+
+$$x=(t_0,t_1,t_2),\quad y=(t_1,t_2,t_3)$$
+
+**Step 2.** ell_i are position losses, m_i validity indicators; normalize by the positive valid count.
+
+$$L=\frac{\sum_i m_i\ell_i}{\sum_i m_i}=\frac{1(1)+1(2)+0(100)}{1+1+0}=1.5$$
+
 ## Solved numerical example
 For token IDs [2,5,7,3], inputs are [2,5,7] and targets [5,7,3]. If valid target losses are [1,2] and a padded loss is 100, mask [1,1,0] yields mean 1.5, not 103/3 and not 103.
+
+### Guided teaching lab
+
+Sequence [2,5,7,3] yields inputs [2,5,7], targets [5,7,3]. Loss values [1,2,100] with valid mask [1,1,0] contribute one plus two and denominator two, giving 1.5. The padded one hundred affects neither numerator nor denominator.
 
 ## Python implementation from scratch
 The assertions are independent checks of the worked calculation. Successful execution is silent.
 
 ```python
-tokens=[2,5,7,3]; inputs=tokens[:-1]; targets=tokens[1:]
-assert inputs==[2,5,7] and targets==[5,7,3]
-losses=[1.,2.,100.]; mask=[1,1,0]
-mean=sum(v*m for v,m in zip(losses,mask))/sum(mask)
-assert mean==1.5
+tokens = [2, 5, 7, 3]
+inputs = tokens[:-1]
+targets = tokens[1:]
+assert inputs == [2, 5, 7] and targets == [5, 7, 3]
+losses = [1.0, 2.0, 100.0]
+mask = [1, 1, 0]
+mean = sum((v * m for v, m in zip(losses, mask))) / sum(mask)
+assert mean == 1.5
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Evaluate the right-hand side and bind `tokens` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 2: Evaluate the right-hand side and bind `inputs` to its result. Select the indicated key/index/slice; label, position and view/copy semantics follow the source object's API.
+- Line 3: Evaluate the right-hand side and bind `targets` to its result. Select the indicated key/index/slice; label, position and view/copy semantics follow the source object's API.
+- Line 4: Check the independently stated condition `inputs == [2, 5, 7] and targets == [5, 7, 3]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 5: Evaluate the right-hand side and bind `losses` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 6: Evaluate the right-hand side and bind `mask` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 7: Evaluate the right-hand side and bind `mean` to its result. This expression uses `divide` on `sum((v * m for v, m in zip(losses, mask)))` and `sum(mask)`; grouping and shapes determine the mathematical operation.
+- Line 8: Check the independently stated condition `mean == 1.5`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## NumPy implementation
 The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
@@ -66,6 +106,20 @@ np.testing.assert_allclose((loss*mask).sum()/mask.sum(),2.)
 assert mask.sum()==3
 ```
 
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `allowed` to its result. Call `np.tril` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 3: Check the independently stated condition `not allowed[0, 1] and allowed[2, 0]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 4: Evaluate the right-hand side and bind `loss` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 5: Evaluate the right-hand side and bind `mask` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+- Line 7: Check the independently stated condition `mask.sum() == 3`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
 ## Professional library implementation
 PyTorch cross entropy can ignore selected labels. Flatten batch and time while preserving the vocabulary axis; this example supplies already aligned logits and targets.
 
@@ -78,6 +132,18 @@ targets=torch.tensor([[1,2,-100]])
 loss=torch.nn.functional.cross_entropy(logits.reshape(-1,4),targets.reshape(-1),ignore_index=-100)
 assert torch.allclose(loss,torch.log(torch.tensor(4.)))
 ```
+
+### Guided code walkthroughs
+
+**Optional framework example 1: read before executing.**
+
+- Line 1: Import torch; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `logits` to its result. Allocate zeros with the specified shape; these initialize state rather than representing missing measurements.
+- Line 3: Evaluate the right-hand side and bind `targets` to its result. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 4: Evaluate the right-hand side and bind `loss` to its result. Call `torch.nn.functional.cross_entropy` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 5: Check the independently stated condition `torch.allclose(loss, torch.log(torch.tensor(4.0)))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 The target-shift assertion prevents an off-by-one objective. The weighted mean combines valid tokens across sequences rather than giving short and long sequences equal weight unintentionally.
@@ -104,11 +170,19 @@ Text continuation can learn harmful correlations and does not ensure task alignm
 ## Common mistakes
 Training to copy the current visible token, double shifting targets, confusing attention masks with ignored labels and averaging over padding can produce deceptively good or poorly scaled losses.
 
+### Guided teaching lab
+
+Do not shift twice or divide a masked sum by total padded length. Large pretraining quality also depends on corpus provenance, deduplication and contamination control, not only loss arithmetic.
+
 ## Comparison with alternatives
 Masked pretraining reconstructs selected corrupted positions. Supervised fine-tuning uses curated task responses. Preference optimization introduces comparative feedback beyond a plain next-token corpus objective.
 
 ## Coding exercises
 Append one padded position with mask zero. Answer: the valid-token average must remain unchanged. Add this as an invariant test before introducing variable-length batches.
+
+### Guided teaching lab
+
+Append another padded loss of nine hundred. Hint 1: append mask zero too. Hint 2: count only nonzero-mask positions. Worked solution: valid loss remains 1.5. If every mask is zero, the mean is undefined and needs an explicit skip/error policy, not an accidental division by zero.
 
 ## Mathematical exercises
 Two batches have summed losses 6 and 4 with valid counts 3 and 1. What is the combined mean? Answer: (6+4)/(3+1)=2.5, not the unweighted average of batch means, which is three.

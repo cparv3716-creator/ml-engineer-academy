@@ -1,0 +1,131 @@
+---
+id: software-engineering-debugging
+title: "Debugging ML systems: reproduce, localize and verify the fix"
+status: published
+---
+
+# Debugging ML systems: reproduce, localize and verify the fix
+
+## Introduction
+Debugging is a disciplined search for the cause of observed behavior. ML failures include exceptions, incorrect shapes, leakage and suspicious metrics. A reproducible failing example and an explicit hypothesis usually provide more progress than changing many hyperparameters at once.
+
+## Learning objectives
+- `software-engineering-debugging-apply`: reduce a failure to a small example, inspect traceback and tensor contracts and add a regression check tied to the actual bug.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `python-debugging`, `software-engineering-unit-tests-and-integration-tests`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Complex pipelines contain many possible failure sources. Without isolation, a change that appears to help can merely hide the symptom or alter the data rather than correct the cause.
+
+## Real-world motivation
+A regression model may show a strangely large loss because [n,1] predictions were subtracted from [n] targets, broadcasting to [n,n]. The program runs successfully, so an exception debugger alone will not reveal the semantic error.
+
+## Intuitive explanation
+Move from the symptom toward the first broken assumption. Check one boundary at a time, predict what should be there and compare the actual value before adding another fix.
+
+## Detailed theory
+Start with exact command, inputs, environment and artifact revisions. Reproduce the issue, then minimize while preserving the failure. Tracebacks show call paths and the failing operation, but the root cause can originate earlier. Inspect shapes, dtypes, ranges, feature names and missingness at boundaries. Use assertions for internal developer invariants and explicit exceptions for public validation; Python optimization can disable assert statements. Numerical gradient checks, tiny-batch overfitting and simple baselines diagnose different learning failures. Avoid blanket exception handling that replaces errors with plausible outputs. Change one justified cause, rerun the failing case and add a focused regression test.
+
+## Mathematical formulation
+Correct paired MSE is $n^{-1}\sum_i(p_i-y_i)^2$. Accidental broadcasting can instead compute $n^{-2}\sum_i\sum_j(p_i-y_j)^2$, a different objective despite valid numeric output.
+
+## Explanation of every symbol
+n is batch size, p_i the prediction for example i and y_i its paired target. The second expression compares every prediction against every target. Axis and row identity are part of mathematical correctness.
+
+## Step-by-step derivation
+Write the intended scalar equation first. Map its indices to tensor axes. If predictions have shape [n,1], targets must be aligned deliberately rather than relying on implicit broadcasting. Inspect the subtraction result shape before reducing. Correct the shape at the contract boundary and test an example where the wrong cross-pair objective differs sharply.
+
+## Solved numerical example
+Predictions [1,3] and matching targets [1,3] should have zero MSE. Broadcasting a column prediction against a row target creates residuals [[0,-2],[2,0]], whose mean square is two.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+pred=[1.,3.]; target=[1.,3.]
+paired=sum((p-y)**2 for p,y in zip(pred,target))/len(pred)
+cross=sum((p-y)**2 for p in pred for y in target)/(len(pred)*len(target))
+assert paired==0. and cross==2.
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+pred=np.array([[1.],[3.]]); target=np.array([1.,3.])
+wrong=pred-target
+assert wrong.shape==(2,2) and np.mean(wrong**2)==2.
+aligned=target.reshape(-1,1)
+assert pred.shape==aligned.shape and np.mean((pred-aligned)**2)==0.
+```
+
+## Professional library implementation
+The standard traceback library can capture an error for inspection without printing sensitive payloads. A real diagnostic should preserve useful context and re-raise or handle the documented error rather than swallowing it.
+
+```python
+import traceback
+def validate_width(row):
+    if len(row)!=2: raise ValueError("expected two features")
+try:
+    validate_width([1.])
+except ValueError:
+    report=traceback.format_exc()
+    assert "validate_width" in report and "expected two features" in report
+else:
+    raise AssertionError("failure did not reproduce")
+```
+
+## Output interpretation
+The first two examples reproduce and correct a silent objective bug. The traceback fixture demonstrates controlled error inspection; no actual production incident or model-quality result is claimed.
+
+## Visualization
+```text
+symptom -> exact reproduction -> smallest failing case -> broken invariant -> focused fix -> regression check
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Keep a short hypothesis log and preserve failing inputs under data policies. Inspect split logic when metrics look implausibly good, and distinguish data, numerical, code and infrastructure causes.
+
+## Assumptions
+The intended equation and input pairing are known. The minimal fixture preserves the relevant failure mechanism.
+
+## Advantages
+Small reproductions shorten feedback loops and meaningful regression tests prevent recurrence. Explicit hypotheses make reasoning reviewable.
+
+## Limitations
+Not every failure is deterministic or local. Distributed, data-dependent and hardware-specific bugs can require traces and controlled environment recreation.
+
+## Common mistakes
+Changing many settings at once, catching every exception, trusting legal broadcasting, adding a test that repeats the same bug and claiming a fix without rerunning the failing case obscure evidence.
+
+## Comparison with alternatives
+Profiling identifies resource bottlenecks; debugging identifies incorrect behavior; evaluation estimates model performance. A slow correct model and a fast incorrect model need different investigations.
+
+## Coding exercises
+Add a shape check before paired loss. Answer: require prediction and target arrays to have identical intended shapes and compatible row identities; raising a clear exception is better than silently reshaping arbitrary inputs.
+
+## Mathematical exercises
+Can a lower loss after reshaping prove the model improved? Answer: not necessarily. The objective itself may have changed from an incorrect cross-pair calculation to the intended paired calculation.
+
+## Quiz with answer explanations
+Does an exception-free tensor computation guarantee the intended mathematical objective? A: yes; B: no. Answer B. Broadcasting and axis mistakes can produce valid but incorrect calculations.
+
+## Real-world mini-project
+Create a debugging workbook with the broadcasting bug, a leaked scaler and a wrong feature-order artifact. Deliver minimal reproductions, cause explanations, focused fixes and actual regression-test output.
+
+## Interview questions
+Why minimize a failing case? Answer: remove irrelevant moving parts while retaining the cause. Why investigate suspiciously excellent metrics? Answer: leakage can improve apparent scores while invalidating generalization evidence.
+
+## Revision summary
+Reproduce the symptom, identify the broken contract and verify one focused fix. Numeric output and passing execution are not enough to establish semantic correctness.
+
+## Further reading
+- [Python traceback](https://docs.python.org/3/library/traceback.html).
+- [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html).

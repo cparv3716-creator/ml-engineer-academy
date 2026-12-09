@@ -431,11 +431,11 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Service engineering
 
-- `software-engineering-apis-and-rest` — APIs and REST (planned)
-- `software-engineering-fastapi-and-pydantic` — FastAPI and Pydantic (planned)
-- `software-engineering-logging-and-configuration` — Logging and configuration (planned)
-- `software-engineering-dependency-management` — Dependency management (planned)
-- `software-engineering-debugging` — Debugging (planned)
+- `software-engineering-apis-and-rest` — APIs and REST (published)
+- `software-engineering-fastapi-and-pydantic` — FastAPI and Pydantic (published)
+- `software-engineering-logging-and-configuration` — Logging and configuration (published)
+- `software-engineering-dependency-management` — Dependency management (published)
+- `software-engineering-debugging` — Debugging (published)
 
 ## Track 16: MLOps and Production Engineering
 

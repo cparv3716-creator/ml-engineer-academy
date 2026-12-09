@@ -109,3 +109,12 @@ nonmutating transforms and an actual temporary-file model persistence round trip
 Validation: 205 executed blocks, 82 catalog plus ten draft compilations, 53 tests.
 Current work: service contracts, logging/configuration, dependency management and
 debugging. No lesson code modifies the actual application infrastructure.
+
+## Batch 9 — complete Software Engineering track
+
+Published APIs/REST, FastAPI/Pydantic, logging/configuration, dependency management
+and debugging. All ten Software Engineering entries are published. Sixty-three new
+lessons; catalog 87 published, 198 planned. Thirteen new CPU checks and fifteen
+worked items. Validation: 218 blocks executed, 87 catalog plus ten draft sources
+compiled, 53 tests passed. Framework service examples are explicitly optional and
+not represented as live endpoints. Next: fifteen remaining MLOps units.

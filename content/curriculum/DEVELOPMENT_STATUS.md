@@ -4,6 +4,11 @@ Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `
 
 ## Advanced publication batch 1 — 2026-12-09
 
+Latest milestone: batch 9 completes Software Engineering, ten of ten published.
+Sixty-three new lessons; catalog 87 published/198 planned. Validation: 218 examples,
+87 catalog + ten draft strict MDX/KaTeX sources, 53 tests passed. Developing MLOps;
+portfolio lessons and incomplete project implementations remain pending.
+
 Latest milestone: batch 8 adds five Software Engineering foundations. Fifty-eight
 new lessons; catalog 82 published/203 planned. Validation: 205 trusted examples,
 82 catalog + ten draft strict compilations, 53 tests. Developing remaining five

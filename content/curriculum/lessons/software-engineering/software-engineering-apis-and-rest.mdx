@@ -1,0 +1,131 @@
+---
+id: software-engineering-apis-and-rest
+title: "APIs and REST: contracts for model consumers"
+status: published
+---
+
+# APIs and REST: contracts for model consumers
+
+## Introduction
+An API is a contract through which software requests behavior or data. HTTP APIs expose methods, paths, headers, bodies and status codes. A prediction interface must specify feature semantics and failure behavior as carefully as successful output.
+
+## Learning objectives
+- `software-engineering-apis-and-rest-apply`: define a versioned prediction contract, distinguish HTTP method semantics and validate a request without running a server.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `python-modules-and-packages`, `python-exception-handling`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A model function used by one notebook has implicit assumptions. Multiple clients need an explicit interface that remains understandable as implementations and artifacts change.
+
+## Real-world motivation
+A batch client and an interactive client may both call prediction but have different payload sizes, retry rules and latency needs. A contract prevents each from guessing feature order or interpreting silent missing values differently.
+
+## Intuitive explanation
+A restaurant menu describes what can be ordered, required choices and possible outcomes. The kitchen can change internally while preserving the agreed order and response format.
+
+## Detailed theory
+REST organizes interactions around resources and standardized HTTP semantics, not merely JSON over a URL. GET should be safe in its intended semantics and must not perform arbitrary mutations. POST commonly submits processing requests and is not inherently idempotent; retries may require an idempotency key for side effects. A prediction operation may be logically repeatable for a fixed artifact, but model updates or stochastic generation can change results. Validate content type, schema, bounds and authorization. Distinguish client-invalid input from server failure and service overload. Version compatible contracts deliberately and include model/schema revision where consumers need provenance.
+
+## Mathematical formulation
+The useful formalism is a contract: permitted request set D maps to documented response set R or specified errors. A prediction function f_version(x) should preserve row alignment and feature semantics. No artificial numerical derivation is needed for HTTP method semantics.
+
+## Explanation of every symbol
+D denotes valid requests, R valid responses, x a request payload and version the selected schema/model contract. An HTTP status is transport/application signaling, not a model confidence value.
+
+## Step-by-step derivation
+Identify consumers and their inputs, then write the request fields, types, units and maximum size. Define response ordering, artifact identity and error cases. Implement pure validation and prediction separately from transport. Test valid, missing, extra, nonfinite and oversized inputs before wrapping the function in an HTTP framework.
+
+## Solved numerical example
+A two-feature request with values [2,3] and a documented score 2*x0-x1 returns one. Swapping feature order returns four, showing why a legal numeric list without feature semantics is an incomplete contract.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+def predict_request(payload):
+    if not isinstance(payload,dict) or set(payload)!={'features'}: raise ValueError('fields')
+    x=payload['features']
+    if not isinstance(x,list) or len(x)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) for v in x): raise ValueError('features')
+    return {'score':2*x[0]-x[1],'model_version':'teaching-v1'}
+assert predict_request({'features':[2.,3.]})['score']==1.
+assert predict_request({'features':[3.,2.]})['score']==4.
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+X=np.array([[2.,3.],[3.,2.]])
+score=X@np.array([2.,-1.])
+np.testing.assert_array_equal(score,[1.,4.])
+assert score.shape==(len(X),)
+```
+
+## Professional library implementation
+The Python JSON library supports an offline wire-format round trip. allow_nan=False prevents emitting nonstandard JSON numeric values such as NaN. This checks serialization only; no HTTP endpoint is launched or integrated.
+
+```python
+import json
+response={"score":1.,"model_version":"teaching-v1"}
+wire=json.dumps(response,allow_nan=False)
+assert json.loads(wire)==response
+try: json.dumps({"score":float("nan")},allow_nan=False)
+except ValueError: pass
+else: raise AssertionError("nonfinite output must fail")
+```
+
+## Output interpretation
+The same contract produces explicit aligned outputs and rejects nonstandard numeric serialization. The score is a deterministic teaching function, not a trained model or actual service response.
+
+## Visualization
+```text
+consumer -> HTTP/schema/auth boundary -> pure prediction contract -> response validation -> consumer
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Publish concrete examples and error cases, bound payloads, document retries and retain schema/model provenance. Avoid placing sensitive values in URLs or logs.
+
+## Assumptions
+The example uses a fixed known two-feature order and trusted local prediction code. Transport, authentication and operational behavior require separate implementation tests.
+
+## Advantages
+Explicit contracts allow independent clients and implementation changes while keeping behavior reviewable.
+
+## Limitations
+A schema alone cannot prove semantic correctness, authorization or latency. Contract evolution can break callers if compatibility is not tested.
+
+## Common mistakes
+Calling every JSON endpoint REST, using GET for arbitrary side effects, returning success on invalid input and treating every POST retry as harmless create unreliable interfaces.
+
+## Comparison with alternatives
+A Python function contract is local; HTTP adds serialization, transport and remote failure. Batch files, queues and RPC use other delivery contracts with different operational tradeoffs.
+
+## Coding exercises
+Add a batch request with at most ten rows. Answer: validate outer size and each row, preserve row order and return a documented whole-request or per-row error policy.
+
+## Mathematical exercises
+Can a repeatable prediction be assumed identical after a model-version change? Answer: no. Repeatability must specify artifact and preprocessing versions, and possibly decoding settings.
+
+## Quiz with answer explanations
+Is POST inherently safe to retry for arbitrary side-effecting operations? A: yes; B: no. Answer B. Retry semantics require an explicit idempotency and failure contract.
+
+## Real-world mini-project
+Write an offline prediction contract pack with valid/invalid JSON fixtures, pure validators and deterministic outputs. Deliver schema semantics, retry/error documentation and consumer examples. Server deployment is a separate optional extension.
+
+## Interview questions
+Why include units and order? Answer: numeric types alone do not define feature meaning. Why distinguish overload from invalid input? Answer: clients need different remediation and retry behavior.
+
+## Revision summary
+An API specifies successful and failed interactions. Preserve semantics, versions, row alignment and retry rules before adding transport.
+
+## Further reading
+- [HTTP semantics RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html).
+- [Python JSON](https://docs.python.org/3/library/json.html).

@@ -90,6 +90,7 @@ def check_manifest(manifest, root=ROOT):
                     assert path.is_file(), f"missing authored file {l['id']}"
                 if l['status'] == 'published':
                     text = path.read_text(encoding='utf-8')
+                    assert not re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', text), f'control character in {l["id"]}'
                     assert f"id: {l['id']}" in text and 'status: published' in text, 'frontmatter mismatch'
                     assert text.startswith('---\n') and '\n# ' in text, 'missing title'
                     headings = re.findall(r'^## (.+)$', text, flags=re.M)

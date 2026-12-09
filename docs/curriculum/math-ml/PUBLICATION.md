@@ -87,3 +87,59 @@ compiled **52 lessons plus 10 drafts**, and **51 tests passed**. See
 [execution](batch-04-execution.txt). Catalog: 52 published / 233 planned.
 Cumulative new publications: **28**; assigned remaining planned: **77**.
 Reproduce with `author_ml_paradigms.py`, then the full validation commands.
+
+## Batch 5 — estimation and evaluation foundations
+
+Six lessons published: regression/classification/clustering; features, labels,
+parameters and hyperparameters; training/validation/testing; generalization;
+bias–variance and regularization; lifecycle and problem framing. All **13 ML
+foundations entries are now published**. The session delivers **34 newly published
+lessons in five committed batches**, completing mathematics and ML foundations.
+
+Final actual checks on 9 December 2026:
+
+- **134 Python example blocks executed successfully**, including all 68 newly
+  authored blocks. See [batch 5 execution](batch-05-execution.txt).
+- **58 published lessons and 10 editorial drafts** compiled with static MDX and
+  strict KaTeX. Every Python fence has a registered check.
+- **52 curriculum tests passed**, including regeneration and a new negative test
+  rejecting hidden control characters in published source.
+- **68 new worked exercise records and 34 explained MCQs** registered. Total
+  structured exercise count is 138 and quiz-question count is 74. Exercises also
+  remain visible with solutions inside their lessons.
+- Catalog: **18 tracks, 54 modules, 285 entries; 58 published / 227 planned**.
+- All new lessons' immediate prerequisites are published. Unassigned manifest
+  tracks and the shared schema are byte-equivalent in meaning/unchanged,
+  respectively; no dependency edges were waived. See [scope audit](final-audit.json).
+
+An additional source audit found Python string escapes had introduced a backspace
+in a mean symbol and a bell in an alpha symbol. Static compilation alone had not
+rejected them. Author prose now uses raw strings, source rendering rejects control
+characters, the catalog validator rejects nonprinting controls, and the corrected
+lessons passed the complete execution/MDX/test sequence again. The RBF graph
+correction from batch 4 remains explained in the lesson itself.
+
+Reproduce the last batch with `python content/curriculum/scripts/author_ml_workflow.py`
+and the validation commands above. To regenerate every newly authored lesson and
+all structured banks, run the five author scripts in batch order. Running the
+standard curriculum rebuild preserves these authored files and banks.
+
+## Remaining assigned work
+
+This session exceeds the 30-publication target but **does not complete every
+assigned track**. The following **71 entries remain planned**, with no published
+stubs or invented implementations:
+
+| Track | Planned entries remaining |
+|---|---:|
+| Data preprocessing | 12 |
+| Dimensionality reduction | 8 |
+| Supervised learning | 18 |
+| Ensemble learning | 12 |
+| Unsupervised learning | 9 |
+| Model evaluation | 12 |
+
+Mathematics and ML foundations have zero planned entries remaining. Frontend,
+backend, infrastructure, unrelated tracks and the common schema were not modified.
+No browser-layout certification, production model benchmark or complete
+remaining-track publication is claimed. No merge or push was performed.

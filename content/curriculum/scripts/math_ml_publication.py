@@ -17,11 +17,14 @@ def publish(records):
     nodes = {l['id']: (t, l) for t in manifest['tracks'] for m in t['modules'] for l in m['lessons']}
     bank_path = ROOT / 'quizzes/math-ml-examples.json'
     quiz_path = ROOT / 'quizzes/math-ml-topic.json'
+    exercise_path = ROOT / 'quizzes/math-ml-exercises.json'
     examples = json.loads(bank_path.read_text()) if bank_path.exists() else []
     questions = json.loads(quiz_path.read_text()) if quiz_path.exists() else []
+    exercises = json.loads(exercise_path.read_text(encoding='utf-8')) if exercise_path.exists() else []
     selected = {r['id'] for r in records}
     examples = [x for x in examples if x['lesson'] not in selected]
     questions = [x for x in questions if x['lesson'] not in selected]
+    exercises = [x for x in exercises if x['lesson'] not in selected]
     touched = set()
     for r in records:
         track, lesson = nodes[r['id']]
@@ -61,6 +64,7 @@ def publish(records):
         ]
         text = f'---\nid: {lesson["id"]}\ntitle: {json.dumps(lesson["title"])}\nstatus: published\n---\n\n# {lesson["title"]}\n\n'
         text += '\n\n'.join(f'## {heading}\n' + ('' if heading == 'Prerequisites' else '\n') + body for heading,body in sections)+'\n'
+        assert not any(ord(c) < 32 and c != '\n' for c in text), f'Control character in {lesson["id"]}'
         assert len(text.split()) >= 650, (lesson['id'], len(text.split()))
         path = ROOT / lesson['path']
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,6 +80,11 @@ def publish(records):
             options=options, correctOption=0 if answer=='A' else 1,
             answer=options[0 if answer=='A' else 1], explanation=explanation,
             difficulty='intermediate', lesson=lesson['id'], learningObjective=objective))
+        for field, kind in [('exercise', 'coding'), ('math', 'mathematical')]:
+            prompt, answer = r[field].split('Answer:', 1)
+            exercises.append(dict(id=lesson['id']+'-'+kind+'-practice', type=kind,
+                prompt=prompt.strip(), answer=answer.strip(), explanation=answer.strip(),
+                difficulty='intermediate', lesson=lesson['id'], learningObjective=objective))
     def write(path, data):
         path.write_text(json.dumps(data, indent=2)+'\n', encoding='utf-8', newline='\n')
     write(manifest_path, manifest)
@@ -84,6 +93,7 @@ def publish(records):
             write(ROOT/'tracks'/f'{track["id"]}.json', track)
     write(bank_path, examples)
     write(quiz_path, questions)
+    write(exercise_path, exercises)
     taxonomy = ROOT / 'taxonomy.md'
     source = taxonomy.read_text(encoding='utf-8')
     for lid in selected:

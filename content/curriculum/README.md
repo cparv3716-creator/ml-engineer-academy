@@ -2,9 +2,9 @@
 
 This directory is the educational content owned by Agent C. It contains a complete master taxonomy and an 18-week accelerated first-pass roadmap, plus an authored foundation. It is a growing curriculum, not a claim that every advanced track is finished.
 
-Current catalog: **18 tracks, 54 modules, 285 lesson entries: 24 published and 261 planned**. Published content includes 15 first-fortnight Python lessons, consolidated NumPy/Pandas guides, derivatives, Bayes, leakage, linear regression, backpropagation, RAG evaluation and model serialization. There are **70 structured exercises, 40 quiz questions, 5 published assessment assemblies, 6 runnable projects and 21 planned project specifications**. Counts exclude reused questions, mini-project prompts and interview prompts inside lessons.
+Current catalog: **18 tracks, 54 modules, 285 lesson entries: 58 published and 227 planned**. All 23 mathematics entries and all 13 ML foundations entries are published. See [the math/ML publication record](../../docs/curriculum/math-ml/PUBLICATION.md) for 34 new validated lessons in five batches. Published content also includes 15 first-fortnight Python lessons, consolidated NumPy/Pandas guides, derivatives, Bayes, leakage, linear regression, backpropagation, RAG evaluation and model serialization. There are **138 structured exercises, 74 quiz questions, 5 published assessment assemblies, 6 runnable projects and 21 planned project specifications**. Counts exclude reused questions, mini-project prompts and interview prompts inside lessons.
 
-The 2026-12-09 integration increment adds **10 editorial drafts**, **21 draft code blocks** and **30 draft assessment items**, recorded separately in [drafts](drafts/README.md). They correspond to existing planned IDs; the catalog's 24 published/261 planned split is unchanged. See [integration status](INTEGRATION_STATUS.md) for the audit, checks and remaining gaps.
+The earlier 2026-12-09 integration increment added **10 editorial drafts**, **21 draft code blocks** and **30 draft assessment items**, recorded separately in [drafts](drafts/README.md). They correspond to existing planned IDs and did not change the then-current 24 published/261 planned split. Subsequent mathematics/ML publication is reflected in the current counts above. See [integration status](INTEGRATION_STATUS.md) for the earlier audit and [the publication record](../../docs/curriculum/math-ml/PUBLICATION.md) for new validation evidence.
 
 ## Start learning
 
@@ -59,7 +59,7 @@ npm ci --ignore-scripts
 npm run check:mdx
 ```
 
-The checker compiles all 24 published lessons and 10 editorial drafts with `remark-frontmatter`, `remark-math` and `rehype-katex`, rejects executable MDX expressions/JSX, and enables strict KaTeX errors. These dependencies belong solely to content validation. The unified frontend has its own Markdown/math renderer; this workflow does not wire the 285-entry catalog into that application or change its code. The owning frontend agent must review catalog loading and readiness adaptation separately.
+The checker compiles all 58 published lessons and 10 editorial drafts with `remark-frontmatter`, `remark-math` and `rehype-katex`, rejects executable MDX expressions/JSX, and enables strict KaTeX errors. These dependencies belong solely to content validation. The unified frontend has its own Markdown/math renderer; this workflow does not wire the 285-entry catalog into that application or change its code. The owning frontend agent must review catalog loading and readiness adaptation separately.
 
 `--execute` runs **trusted repository-authored examples locally**, each in a fresh global namespace in one worker process with a 60-second response timeout and exact stdout checks. The worker reuses imported libraries to avoid repeated startup costs; module caches are shared. `-I` isolates Python import/environment configuration; it is not an operating-system security sandbox. Never use this script to execute learner submissions or uploaded code. The API must continue to use its separately isolated runner. Assertion-based guide examples intentionally emit no output when successful; their text explains the computed values.
 
@@ -84,7 +84,8 @@ The visualization refuses to overwrite an existing file. The neural classifier p
 2. Edit `scripts/author_python.py` for the first-fortnight sources. Edit hand-authored guide MDX directly.
 3. Run `python scripts/rebuild.py` to regenerate the catalog, source-derived Python lessons, guide banks, project briefs, assessment packs, visible requirements and draft indexes. After a prerequisite-policy edit, also run `python scripts/audit_prerequisites.py` to refresh the complete review against the recorded integration baseline.
 4. Re-run all relevant checks and review the diff. These scripts replace their documented generated files; do not hand-edit those files and expect changes to survive regeneration.
-5. Publish only after explanation, worked solutions, assumptions, references and execution checks exist. A heading-count check cannot establish pedagogical quality; review the actual content.
+5. Mathematics and ML foundations author sources are `scripts/author_math_linear.py`, `author_math_calculus.py`, `author_math_statistics.py`, `author_ml_paradigms.py` and `author_ml_workflow.py`. Run these in that order to reproduce the new lessons and their banks; the scoped publisher changes only assigned track entries and mirrors.
+6. Publish only after explanation, worked solutions, assumptions, references and execution checks exist. A heading-count check cannot establish pedagogical quality; review the actual content.
 
 `python scripts/rebuild.py` runs the complete offline regeneration sequence above. It does not refresh video observations or download datasets. Generated text uses UTF-8 with LF line endings across platforms.
 
@@ -92,6 +93,6 @@ Catalog regeneration preserves publication metadata and takes all prerequisite e
 
 ## Remaining gaps
 
-The complete master curriculum is **not fully authored**. Most advanced Python, standalone NumPy/Pandas labs, linear algebra/statistics, EDA, classical ML families and evaluation, DL architectures, NLP/LLM training, specialized ML and MLOps operations remain planned. The advanced foundation lessons do not replace those tracks. Twenty-one projects still require complete implementations and evaluation; weeks 3–18 need authored assessment packs; a full role-specific mock interview bank is pending. Four CampusX titles are verified, while playlist membership and broader mapping remain unresolved. Optional Excel/Parquet engines and live deployment integrations have not been exercised.
+The complete master curriculum is **not fully authored**. Most advanced Python, standalone NumPy/Pandas labs, EDA, classical ML families and evaluation, DL architectures, NLP/LLM training, specialized ML and MLOps operations remain planned. The advanced foundation lessons do not replace those tracks. Twenty-one projects still require complete implementations and evaluation; weeks 3–18 need authored assessment packs; a full role-specific mock interview bank is pending. Four CampusX titles are verified, while playlist membership and broader mapping remain unresolved. Optional Excel/Parquet engines and live deployment integrations have not been exercised.
 
 No frontend/backend files, root configuration or shared architecture are modified. No merge or push is performed by the curriculum workflow.

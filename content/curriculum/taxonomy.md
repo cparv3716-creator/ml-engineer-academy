@@ -186,12 +186,12 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Problem framing
 
-- `ml-foundations-regression-classification-and-clustering` — Regression, classification and clustering (planned)
-- `ml-foundations-features-labels-parameters-and-hyperparameters` — Features, labels, parameters and hyperparameters (planned)
-- `ml-foundations-training-validation-and-testing` — Training, validation and testing (planned)
-- `ml-foundations-generalization-overfitting-and-underfitting` — Generalization, overfitting and underfitting (planned)
-- `ml-foundations-bias-variance-trade-off-and-regularization` — Bias-variance trade-off and regularization (planned)
-- `ml-foundations-ml-lifecycle-and-problem-framing` — ML lifecycle and problem framing (planned)
+- `ml-foundations-regression-classification-and-clustering` — Regression, classification and clustering (published)
+- `ml-foundations-features-labels-parameters-and-hyperparameters` — Features, labels, parameters and hyperparameters (published)
+- `ml-foundations-training-validation-and-testing` — Training, validation and testing (published)
+- `ml-foundations-generalization-overfitting-and-underfitting` — Generalization, overfitting and underfitting (published)
+- `ml-foundations-bias-variance-trade-off-and-regularization` — Bias-variance trade-off and regularization (published)
+- `ml-foundations-ml-lifecycle-and-problem-framing` — ML lifecycle and problem framing (published)
 
 ## Track 6: Data Preprocessing and Feature Engineering
 

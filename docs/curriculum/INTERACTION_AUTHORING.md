@@ -43,6 +43,23 @@ content-only branch. Source changes invalidate the execution-receipt match.
 
 Review actual source and related numerical/code checks before updating review
 flags. Do not derive a complete-quality claim from heading count or a sidecar.
+Code walkthroughs can also refer to a trusted command/Dockerfile fence. These
+remain static authored instructions, not evidence those commands were executed.
+Command walkthroughs must not increment mathematical-derivation coverage.
+
+Batch authoring lives in `content/curriculum/scripts/upgrade_*.py`. Each batch
+contains inspected, topic-specific traces, hints, solutions and checks. Its
+optional `sourceFixes` must match either the old or already-corrected wording;
+otherwise regeneration stops for inspection. `additionalWalkthroughs` uses the
+same exact v1 line-range contract for commands. `visual` inserts a static text
+diagram, without adding executable MDX components.
+
+Use the curriculum venv's interpreter with the declared validation dependencies
+for execution and pytest. Compile MDX/KaTeX before the longer execution checks,
+and inspect each command's actual result before accepting or committing a batch.
+The rebuild preservation test compares hashes of all JSON/MDX/Markdown content;
+its bounded timeout allows the larger overlay set without relaxing that check.
+
 The scope is all 18 tracks/54 modules/285 IDs, proceeding through published content
 first and reviewing the remaining math/ML publications after their merge. Preserve
 other agents' unfinished files and shared publication metadata.

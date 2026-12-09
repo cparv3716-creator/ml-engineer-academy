@@ -27,8 +27,16 @@ A recommendation service may need fresh candidates, a fast ranker and delayed ou
 ## Intuitive explanation
 Draw the path from information arriving to a decision being used, then ask what happens if each box is slow, missing or wrong. Scale the measured bottleneck instead of distributing every component.
 
+### Guided teaching lab
+
+A serving design is a controlled flow of work through validation, queues, features, inference and response. Capacity depends on residence time, arrivals and contention, not just a model’s isolated benchmark.
+
 ## Detailed theory
 Start with users, prediction time, acceptable errors, freshness, latency, throughput and data rights. Separate offline training and historical evaluation from online feature and prediction paths. Capacity depends on workload distribution, batching, concurrency, model memory and tail behavior. Stateless replicas simplify scaling only if artifact state and preprocessing remain consistent. Queues and backpressure prevent unbounded work; caching trades freshness for reuse and needs version/permission keys. Define fallback behavior, such as a safe baseline or abstention, rather than defaulting silently to arbitrary scores. Feedback can be delayed and policy-dependent. Use measured load tests and failure injection before claiming system readiness.
+
+### Guided teaching lab
+
+For a stable flow, Little’s law relates average in-system work to arrival rate times mean residence time. It is not a guarantee of a sufficient worker count or a tail latency bound. Bound admission and define overload/fallback behavior; version caching keys and feature/model state.
 
 ## Mathematical formulation
 With arrival rate $\lambda$ requests per second and average time in system W seconds, steady-state Little\'s law gives average concurrency $L=\lambda W$ under suitable stable-flow assumptions. This is an average relation, not a tail-latency or maximum-capacity guarantee.
@@ -39,20 +47,58 @@ Lambda is arrival rate, W mean total time including waiting and L mean number of
 ## Step-by-step derivation
 Define the service boundary and workload. Measure or hypothesize arrival rate and average residence time, then calculate average concurrency as a consistency check. Identify CPU, memory, feature I/O and queue bottlenecks. Design bounded admission and fallbacks. Validate the architecture with realistic burst and failure cases, and revisit estimates when model or data contracts change.
 
+### Guided mathematical steps
+
+**Step 1.** Under stable-flow conditions, Lbar is average in-system request count, lambda arrival throughput and Wbar mean residence time.
+
+$$\bar L=\lambda\bar W$$
+
+**Step 2.** Units cancel to request count, not workers or a latency percentile.
+
+$$\bar L=(20\ \mathrm{requests/s})(0.2\ \mathrm{s})=4\ \mathrm{requests}$$
+
+**Step 3.** Doubling arrival rate doubles the average only if the assumed residence time and stability remain valid.
+
+$$\bar L_{\mathrm{hypothetical}}=40(0.2)=8$$
+
 ## Solved numerical example
 At twenty requests per second and mean residence time 0.2 seconds, average in-system concurrency is four. This does not mean four workers always suffice: bursts, resource contention and tail latency still require testing.
+
+### Guided teaching lab
+
+Twenty requests per second times mean residence 0.2 seconds gives four requests in system on average. The admission rule permits depth three under limit four but rejects depth four. A local queue of maxsize two refuses its third immediate insertion.
 
 ## Python implementation from scratch
 The assertions are independent checks of the worked calculation. Successful execution is silent.
 
 ```python
-arrival=20.; residence=.2; average_concurrency=arrival*residence
-assert average_concurrency==4.
-def admit(queue_depth,limit):
-    if queue_depth<0 or limit<0: raise ValueError('counts')
-    return queue_depth<limit
-assert admit(3,4) and not admit(4,4)
+arrival = 20.0
+residence = 0.2
+average_concurrency = arrival * residence
+assert average_concurrency == 4.0
+
+def admit(queue_depth, limit):
+    if queue_depth < 0 or limit < 0:
+        raise ValueError('counts')
+    return queue_depth < limit
+assert admit(3, 4) and (not admit(4, 4))
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Evaluate the right-hand side and bind `arrival` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 2: Evaluate the right-hand side and bind `residence` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 3: Evaluate the right-hand side and bind `average_concurrency` to its result. This expression uses `multiply` on `arrival` and `residence`; grouping and shapes determine the mathematical operation.
+- Line 4: Check the independently stated condition `average_concurrency == 4.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Define `admit(queue_depth, limit)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 7: Test `queue_depth < 0 or limit < 0` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 8: Raise `ValueError('counts')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+- Line 9: Return `queue_depth < limit` to the caller and stop this function call; later statements in this call do not run.
+- Line 10: Check the independently stated condition `admit(3, 4) and (not admit(4, 4))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## NumPy implementation
 The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
@@ -64,17 +110,51 @@ assert latency.max()>latency.mean()
 assert np.quantile(latency,.95)>np.median(latency)
 ```
 
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `latency` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Check the independently stated condition `latency.max() > latency.mean()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 4: Check the independently stated condition `np.quantile(latency, 0.95) > np.median(latency)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
 ## Professional library implementation
 Python queue.Queue can enforce a local bounded work queue. A distributed queue or serving platform adds durability, scheduling and failure semantics that must be tested independently.
 
 ```python
-from queue import Queue,Full
-q=Queue(maxsize=2); q.put_nowait("r1"); q.put_nowait("r2")
-try: q.put_nowait("r3")
-except Full: pass
-else: raise AssertionError("unbounded admission")
-assert q.get_nowait()=="r1"
+from queue import Queue, Full
+q = Queue(maxsize=2)
+q.put_nowait('r1')
+q.put_nowait('r2')
+try:
+    q.put_nowait('r3')
+except Full:
+    pass
+else:
+    raise AssertionError('unbounded admission')
+assert q.get_nowait() == 'r1'
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import queue import Queue, Full; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `q` to its result. Call `Queue` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 3: Call `q.put_nowait` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 4: Call `q.put_nowait` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 5: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
+- Line 6: Call `q.put_nowait` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 7: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
+- Line 8: Perform no operation in this branch; the surrounding handler or class still has the stated control-flow meaning.
+- Line 9: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
+- Line 10: Raise `AssertionError('unbounded admission')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+- Line 11: Check the independently stated condition `q.get_nowait() == 'r1'`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 The average concurrency and queue-bound checks are exact under supplied assumptions. Synthetic latency values illustrate tails and are not a benchmark for any actual service.
@@ -86,6 +166,17 @@ requirements -> data / feature contracts -> candidate + model path -> bounded se
 ```
 
 Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+### Guided teaching lab
+
+```text
+request -> identity/schema validation -> bounded admission queue
+        -> compatible features + model -> prediction response
+        -> later mature labels -> outcome monitoring
+full queue -> explicit overload/fallback policy
+```
+
+Trace one input through these boundaries and name the state or evidence produced at each arrow.
 
 ## Practical implications
 Draw data and control paths, label ownership and measure tail latency and memory. Keep a simple baseline architecture until demand evidence justifies additional components.
@@ -102,11 +193,19 @@ Estimates can be wrong when workloads shift. Distributed components add consiste
 ## Common mistakes
 Sizing only from mean model-call time, adding infrastructure without a bottleneck, ignoring feature freshness and providing silent unsafe fallback predictions weaken the system.
 
+### Guided teaching lab
+
+Throughput, active workers, queued requests and tail latency are separate quantities. A local queue is not automatically durable/distributed. Do not return arbitrary model scores as an invisible overload fallback.
+
 ## Comparison with alternatives
 Batch architecture favors scheduled efficiency; online architecture favors freshness/latency; streaming introduces event-time state. Choose from decision requirements rather than a fashionable stack.
 
 ## Coding exercises
 Double arrival rate with unchanged mean residence time. Answer: average concurrency doubles to eight under the same stable-flow assumptions; actual residence time may change when resources saturate.
+
+### Guided teaching lab
+
+Double arrivals while hypothetically holding mean residence fixed. Hint 1: multiply forty by 0.2. Hint 2: test the stability assumption. Worked solution: average concurrency eight. In a saturated real service, residence time may rise too; validate the actual workload with measured load/failure tests instead of claiming eight workers suffice.
 
 ## Mathematical exercises
 Why can an average-capacity estimate fail a p99 latency objective? Answer: tail events and queue bursts are not determined by the average relation.

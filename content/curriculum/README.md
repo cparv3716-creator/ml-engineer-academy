@@ -4,6 +4,8 @@ This directory is the educational content owned by Agent C. It contains a comple
 
 Current catalog: **18 tracks, 54 modules, 285 lesson entries: 226 published and 59 planned**.
 
+Interactive teaching upgrades are tracked separately in [quality-tracker.json](quality-tracker.json) and [LESSON_UPGRADE_STATUS.md](LESSON_UPGRADE_STATUS.md). Static v1 sidecars live in `interactions/`; their existence does not certify frontend rendering or browser interaction. Reviewed source overlays and exact example checks survive regeneration. See [authoring guidance](../../docs/curriculum/INTERACTION_AUTHORING.md) and the [unsupported-capability backlog](interactions-backlog.json).
+
 - Python/Data: 65 new lessons. See [publication evidence](../../docs/curriculum/PYTHON_DATA_PUBLICATION.md).
 - Mathematics/ML: 46 new lessons. See [publication evidence](../../docs/curriculum/math-ml/PUBLICATION.md).
 - Advanced AI: 91 new lessons. See [publication evidence](ADVANCED_PUBLICATION_STATUS.md) and [capstone results](references/portfolio-results.json).

@@ -15,12 +15,12 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 - `development-terminal-and-command-line` — Terminal and command line (published)
 - `development-vs-code` — VS Code (published)
-- `development-python-installation` — Python installation (planned)
-- `development-jupyter` — Jupyter (planned)
-- `development-google-colab` — Google Colab (planned)
-- `development-git-and-github` — Git and GitHub (planned)
-- `development-virtual-environments` — Virtual environments (planned)
-- `development-package-management` — Package management (planned)
+- `development-python-installation` — Python installation (published)
+- `development-jupyter` — Jupyter (published)
+- `development-google-colab` — Google Colab (published)
+- `development-git-and-github` — Git and GitHub (published)
+- `development-virtual-environments` — Virtual environments (published)
+- `development-package-management` — Package management (published)
 
 ## Track 1: Python Programming
 

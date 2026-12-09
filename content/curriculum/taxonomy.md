@@ -408,16 +408,16 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 - `specialized-content-based-filtering` — Content-based filtering (published)
 - `specialized-collaborative-filtering-and-user-item-matrices` — Collaborative filtering and user-item matrices (published)
 - `specialized-similarity` — Similarity (published)
-- `specialized-matrix-factorization` — Matrix factorization (planned)
-- `specialized-ranking-metrics` — Ranking metrics (planned)
+- `specialized-matrix-factorization` — Matrix factorization (published)
+- `specialized-ranking-metrics` — Ranking metrics (published)
 
 ### Reinforcement Learning
 
-- `specialized-agent-environment-states-actions-and-rewards` — Agent, environment, states, actions and rewards (planned)
-- `specialized-policies-and-mdp` — Policies and MDP (planned)
-- `specialized-q-learning` — Q-learning (planned)
-- `specialized-exploration-and-exploitation` — Exploration and exploitation (planned)
-- `specialized-deep-q-networks` — Deep Q Networks (planned)
+- `specialized-agent-environment-states-actions-and-rewards` — Agent, environment, states, actions and rewards (published)
+- `specialized-policies-and-mdp` — Policies and MDP (published)
+- `specialized-q-learning` — Q-learning (published)
+- `specialized-exploration-and-exploitation` — Exploration and exploitation (published)
+- `specialized-deep-q-networks` — Deep Q Networks (published)
 
 ## Track 15: Software Engineering for ML
 

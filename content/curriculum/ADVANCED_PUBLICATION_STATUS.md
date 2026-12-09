@@ -87,3 +87,15 @@ Forty-six new lessons; catalog 70 published, 215 planned. Twenty new CPU checks 
 21 worked items. Validation: 176 executable blocks, 70 catalog plus ten draft
 MDX/KaTeX sources, 53 tests passed. Remaining Specialized ML: factorization,
 ranking and five reinforcement-learning units.
+
+## Batch 7 — complete Specialized ML track
+
+Published factorization, ranking metrics and all five RL entries. All 21 Specialized
+ML lessons are now published. Fifty-three new lessons total; catalog 77 published,
+208 planned. Fifteen new CPU checks and 21 worked items. All 191 registered blocks
+passed; 77 catalog plus ten draft sources compiled; 53 tests passed. The RL checks
+include a complete tiny environment, exact policy evaluation, tabular updates and
+terminal-aware DQN target arithmetic. Neural-agent training remains optional.
+
+Still pending in assigned ownership: ten software-engineering, fifteen MLOps and
+thirteen portfolio lesson entries, plus the incomplete project implementations.

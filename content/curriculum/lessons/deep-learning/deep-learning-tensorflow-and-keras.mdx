@@ -27,8 +27,16 @@ A tabular classifier prototype can use fit for fast iteration, then a custom loo
 ## Intuitive explanation
 A layer is a transformation with state. A model connects layers, compile chooses the training recipe, and fit repeatedly applies it. GradientTape is the lower-level notebook recording the operations needed to differentiate a scalar loss.
 
+### Guided teaching lab
+
+Keras layers express the model; TensorFlow’s gradient tape differentiates the recorded computation. A logits-aware loss connects the output score with the intended classification target.
+
 ## Detailed theory
 Keras 3 can use different backends; set the intended backend before importing keras. This lesson explicitly selects TensorFlow. Build input shapes before inspecting weights, because layer parameters may be created lazily. Dense kernels use input-by-output orientation. from_logits must agree with whether the model output already includes sigmoid or softmax. fit can accept validation data, but choosing a random split may be wrong for grouped or chronological records. Metrics are observations, not necessarily the differentiable objective. TensorFlow graph compilation can improve throughput but introduces tracing and shape considerations absent from the simple eager lab.
+
+### Guided teaching lab
+
+Set the intended Keras backend before importing it. Dense parameters may be built lazily from input shape. The binary loss here consumes raw logits and applies stable sigmoid-cross-entropy internally. A manual GradientTape derivative and a compiled train_on_batch step serve different roles.
 
 ## Mathematical formulation
 For one dense unit, $z=xw+b$. Binary cross entropy from logits is $L=\log(1+e^z)-yz$, giving $\partial L/\partial w=(\sigma(z)-y)x$. An optimizer step subtracts the learning rate times this gradient.
@@ -39,32 +47,98 @@ x is one numeric input, w the kernel weight, b the bias, z the unbounded score, 
 ## Step-by-step derivation
 The dense layer performs the same affine operation as the earlier NumPy model. Differentiate log-sum-exp to obtain sigmoid, subtract the target term, then multiply by the derivative of the affine score with respect to its weight. GradientTape should reproduce this local chain-rule result.
 
+### Guided mathematical steps
+
+**Step 1.** w=b=0, x=2; p is the positive-class probability before the update.
+
+$$z=wx+b=0,\quad p=\sigma(z)=0.5$$
+
+**Step 2.** For finite scalar binary target y, this is the logit-space Bernoulli negative log likelihood; frameworks evaluate it stably.
+
+$$L(z,y)=\log(1+e^z)-yz$$
+
+**Step 3.** Differentiate the log-sum-exp term and linear target term.
+
+$$\partial L/\partial z=\sigma(z)-y=0.5-1=-0.5$$
+
+**Step 4.** Apply local sensitivities x and one.
+
+$$\partial L/\partial w=-0.5(2)=-1,\quad\partial L/\partial b=-0.5$$
+
+**Step 5.** Subtract gradients with eta=0.1 and recompute the new score.
+
+$$w_{\mathrm{new}}=0.1,\quad b_{\mathrm{new}}=0.05,\quad z_{\mathrm{new}}=0.25$$
+
 ## Solved numerical example
 For x=2, w=0, b=0 and y=1, the logit is zero, sigmoid=0.5 and loss=log(2). The weight gradient is -1 and bias gradient -0.5. At learning rate 0.1 the first update gives w=0.1 and b=0.05.
+
+### Guided teaching lab
+
+Input two and zero weight/bias give logit zero, positive probability 0.5 and target one. Binary-logit derivative is p-y=-0.5. Weight gradient multiplies by input two to give minus one; bias gradient is minus 0.5. At step 0.1 parameters become 0.1/0.05 and the new logit is 0.25.
 
 ## Python implementation from scratch
 The assertions are independent checks of the worked calculation. Successful execution is silent.
 
 ```python
 import math
-x=2.; w=0.; b=0.; y=1.
-p=1/(1+math.exp(-(x*w+b)))
-dw=(p-y)*x; db=p-y
-assert (dw,db)==(-1.,-.5)
-assert (w-.1*dw,b-.1*db)==(.1,.05)
+x = 2.0
+w = 0.0
+b = 0.0
+y = 1.0
+p = 1 / (1 + math.exp(-(x * w + b)))
+dw = (p - y) * x
+db = p - y
+assert (dw, db) == (-1.0, -0.5)
+assert (w - 0.1 * dw, b - 0.1 * db) == (0.1, 0.05)
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import math; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `x` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 3: Evaluate the right-hand side and bind `w` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 4: Evaluate the right-hand side and bind `b` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 5: Evaluate the right-hand side and bind `y` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 6: Evaluate the right-hand side and bind `p` to its result. This expression uses `divide` on `1` and `1 + math.exp(-(x * w + b))`; grouping and shapes determine the mathematical operation.
+- Line 7: Evaluate the right-hand side and bind `dw` to its result. This expression uses `multiply` on `p - y` and `x`; grouping and shapes determine the mathematical operation.
+- Line 8: Evaluate the right-hand side and bind `db` to its result. This expression uses `subtract` on `p` and `y`; grouping and shapes determine the mathematical operation.
+- Line 9: Check the independently stated condition `(dw, db) == (-1.0, -0.5)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 10: Check the independently stated condition `(w - 0.1 * dw, b - 0.1 * db) == (0.1, 0.05)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## NumPy implementation
 The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
-x=np.array([[2.]]); w=np.array([[0.]]); b=np.array([0.])
-z=x@w+b; y=np.array([[1.]])
-loss=np.logaddexp(0,z)-y*z
-np.testing.assert_allclose(loss,[[np.log(2)]])
-assert z.shape==y.shape==(1,1)
+x = np.array([[2.0]])
+w = np.array([[0.0]])
+b = np.array([0.0])
+z = x @ w + b
+y = np.array([[1.0]])
+loss = np.logaddexp(0, z) - y * z
+np.testing.assert_allclose(loss, [[np.log(2)]])
+assert z.shape == y.shape == (1, 1)
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `x` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Evaluate the right-hand side and bind `w` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 4: Evaluate the right-hand side and bind `b` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 5: Evaluate the right-hand side and bind `z` to its result. This expression uses `add` on `x @ w` and `b`; grouping and shapes determine the mathematical operation.
+- Line 6: Evaluate the right-hand side and bind `y` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 7: Evaluate the right-hand side and bind `loss` to its result. This expression uses `subtract` on `np.logaddexp(0, z)` and `y * z`; grouping and shapes determine the mathematical operation.
+- Line 8: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+- Line 9: Check the independently stated condition `z.shape == y.shape == (1, 1)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Professional library implementation
 Requires TensorFlow and Keras 3 in an isolated environment; no GPU is needed for these small tensors. The gradient assertion is an independent hand-calculation check.
@@ -73,20 +147,43 @@ Optional framework example: requires the named package. Syntax is checked, but e
 
 ```python optional
 import os
-os.environ['KERAS_BACKEND']='tensorflow'
+os.environ['KERAS_BACKEND'] = 'tensorflow'
 import keras
 import tensorflow as tf
-model=keras.Sequential([keras.Input(shape=(1,)),keras.layers.Dense(1,kernel_initializer='zeros',bias_initializer='zeros')])
-x=tf.constant([[2.]]); y=tf.constant([[1.]])
+model = keras.Sequential([keras.Input(shape=(1,)), keras.layers.Dense(1, kernel_initializer='zeros', bias_initializer='zeros')])
+x = tf.constant([[2.0]])
+y = tf.constant([[1.0]])
 with tf.GradientTape() as tape:
-    z=model(x,training=True)
-    loss=tf.reduce_mean(tf.nn.sigmoid_cross_entropy_with_logits(labels=y,logits=z))
-grads=tape.gradient(loss,model.trainable_variables)
-tf.debugging.assert_near(grads[0],tf.constant([[-1.]]))
-model.compile(optimizer=keras.optimizers.SGD(.1),loss=keras.losses.BinaryCrossentropy(from_logits=True))
-model.train_on_batch(x,y)
-tf.debugging.assert_near(model.layers[0].kernel,tf.constant([[.1]]))
+    z = model(x, training=True)
+    loss = tf.reduce_mean(tf.nn.sigmoid_cross_entropy_with_logits(labels=y, logits=z))
+grads = tape.gradient(loss, model.trainable_variables)
+tf.debugging.assert_near(grads[0], tf.constant([[-1.0]]))
+model.compile(optimizer=keras.optimizers.SGD(0.1), loss=keras.losses.BinaryCrossentropy(from_logits=True))
+model.train_on_batch(x, y)
+tf.debugging.assert_near(model.layers[0].kernel, tf.constant([[0.1]]))
 ```
+
+### Guided code walkthroughs
+
+**Optional framework example 1: read before executing.**
+
+- Line 1: Import os; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `os.environ['KERAS_BACKEND']` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 3: Import keras; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 4: Import tensorflow as tf; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 5: Evaluate the right-hand side and bind `model` to its result. Call `keras.Sequential` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 6: Evaluate the right-hand side and bind `x` to its result. Call `tf.constant` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 7: Evaluate the right-hand side and bind `y` to its result. Call `tf.constant` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 8: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
+- Line 9: Evaluate the right-hand side and bind `z` to its result. Call `model` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 10: Evaluate the right-hand side and bind `loss` to its result. Call `tf.reduce_mean` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 11: Evaluate the right-hand side and bind `grads` to its result. Call `tape.gradient` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 12: Call `tf.debugging.assert_near` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 13: Call `model.compile` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 14: Call `model.train_on_batch` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 15: Call `tf.debugging.assert_near` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 The executed core verifies arithmetic and target shapes. The optional framework example checks automatic differentiation and one high-level update. TensorFlow execution is not asserted by merely compiling the Python source.
@@ -113,11 +210,19 @@ Backend portability is not automatic for arbitrary TensorFlow-specific operation
 ## Common mistakes
 Setting backend after imports, applying sigmoid while also claiming raw logits, changing shapes across traced calls unintentionally and treating training metrics as test estimates are common errors.
 
+### Guided teaching lab
+
+from_logits must match the model output. Do not apply sigmoid twice. The optional TensorFlow/Keras block requires those packages and is not recorded as executed by the core example runner.
+
 ## Comparison with alternatives
 PyTorch uses explicit training loops as a common starting point. Keras fit abstracts those steps, while GradientTape restores lower-level control; neither removes the need to understand the loss.
 
 ## Coding exercises
 Change the target to zero and repeat the first gradient. Answer: weight gradient becomes +1 and bias gradient +0.5, so the update lowers the logit instead of raising it.
+
+### Guided teaching lab
+
+Switch target to zero from the same initial parameters. Hint 1: probability stays 0.5 before the update. Hint 2: p-y becomes positive. Worked solution: gradients one/0.5, new parameters -0.1/-0.05, new logit -0.25. The direction reverses; neither scenario changes weights until an update is applied.
 
 ## Mathematical exercises
 How many parameters does Dense(3) have for four input features? Answer: the kernel contains 4*3=12 weights and the bias has three entries, totaling fifteen.

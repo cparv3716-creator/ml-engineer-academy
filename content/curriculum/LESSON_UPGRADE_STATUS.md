@@ -100,3 +100,7 @@ Completed all published ML foundations: learning paradigms, task framing, parame
 ## Milestone 12: twelve preprocessing lessons
 
 Completed all published preprocessing lessons with explicit training-only state, cross-fitted target statistics, missing-overlap/zero-scale policies, exact bin edges, and representation meaning. Added worked mathematical and code walkthroughs without changing the published IDs or statuses. Cumulative: 123 reviewed/improved/code/configuration/executed lessons, 75 mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources and targeted core execution; strict sidecar KaTeX passed. Next: fourteen remaining deep-learning publications, preserving optional framework execution limitations.
+
+## Milestone 13: fourteen deep-learning lessons
+
+Every published deep-learning lesson is now reviewed, including the progressive backpropagation reference. This batch adds explicit neuron/window/state/attention traces and readable scratch implementations, while distinguishing gradient recording, optimizer updates, module mode and optional framework execution. Cumulative: 137 reviewed/improved/code/configuration/executed lessons, 89 mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources, 367 sidecar equations and trusted core execution. Optional Torch/TensorFlow blocks remain syntax-checked only. Next: ten language/NLP lessons followed by retrieval and software engineering.

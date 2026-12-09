@@ -27,8 +27,16 @@ A translation decoder can retrieve relevant source-word representations. In self
 ## Intuitive explanation
 A query is a search request, keys are index descriptions and values are stored payloads. Softmax turns matching scores into a distribution, and the answer is a weighted blend rather than a hard single-item selection.
 
+### Guided teaching lab
+
+Attention separates matching from payload: a query matches keys, then the resulting weights combine values. A large matching weight says where information is read, not necessarily why a final decision is correct.
+
 ## Detailed theory
 Queries and keys must have the same feature width for dot products; values may have a different width. Self-attention obtains Q,K,V from the same sequence, while cross-attention uses different query and source representations. Under approximately independent unit-variance query/key coordinates, dot-product variance grows with key width, motivating division by its square root. A mask excludes disallowed positions before normalization. Every query needs at least one legal key; an entirely masked row has no defined probability distribution. Multihead attention repeats learned projections to allow distinct matching patterns before combining outputs.
+
+### Guided teaching lab
+
+Queries/keys share a dot-product width; values can have a different width. Softmax normalizes scores per query after masks exclude illegal keys. Dividing by square root of key width controls score scale under approximate unit-variance assumptions. An entirely masked row has no valid normalized distribution.
 
 ## Mathematical formulation
 $A=\operatorname{softmax}(QK^T/\sqrt{d_k}+M)$ and $O=AV$. Softmax normalizes each query row over keys. The additive mask M is zero for allowed matches and negative infinity for excluded matches.
@@ -39,30 +47,102 @@ Q has one query per row, K one key per row and V one value per row. $d_k$ is que
 ## Step-by-step derivation
 Compute each query-key dot product, scale it by $1/\sqrt{d_k}$, add the mask and apply stable row-wise softmax. Multiplying A by V forms weighted sums. If q and k coordinates are independent with unit variance, each product has variance one and the sum of $d_k$ products has variance $d_k$; scaling approximately restores unit variance.
 
+### Guided mathematical steps
+
+**Step 1.** q and k_j are query/key vectors with shared width d_k; here d_k=1 and q=1, so scores are zero and log three.
+
+$$s_j=q^Tk_j/\sqrt{d_k}$$
+
+**Step 2.** a is the normalized matching-weight vector; use a maximum shift for general finite scores.
+
+$$a_j=e^{s_j}/\sum_r e^{s_r}\Longrightarrow a=(1,3)/4=(0.25,0.75)$$
+
+**Step 3.** v_j are payload values and o the weighted output.
+
+$$o=\sum_j a_jv_j=0.25(10)+0.75(20)=17.5$$
+
+**Step 4.** Change payload only; query/key matching weights remain the same.
+
+$$o_{\mathrm{swapped\ values}}=0.25(20)+0.75(10)=12.5$$
+
 ## Solved numerical example
 Take one scalar query q=1, keys [0,log(3)] and values [10,20]. The exponentiated scores are [1,3], so weights are [0.25,0.75] and output=17.5. If the second key is masked, the only allowed weight is one and output becomes 10.
+
+### Guided teaching lab
+
+Scalar query one and keys [0,log3] give scores [0,log3], exponents [1,3], weights [0.25,0.75]. Values [10,20] combine to 2.5+15=17.5. Swapping only values gives five+7.5=12.5 while weights stay fixed. Masking the second key leaves output ten.
 
 ## Python implementation from scratch
 The assertions are independent checks of the worked calculation. Successful execution is silent.
 
 ```python
 import math
-scores=[0.,math.log(3.)]; e=[math.exp(s) for s in scores]
-a=[v/sum(e) for v in e]; out=sum(w*v for w,v in zip(a,[10.,20.]))
-assert abs(a[1]-.75)<1e-12 and abs(out-17.5)<1e-12
+scores = [0.0, math.log(3.0)]
+largest_score = max(scores)
+unnormalized_weights = [math.exp(score - largest_score) for score in scores]
+normalizer = sum(unnormalized_weights)
+attention_weights = [weight / normalizer for weight in unnormalized_weights]
+values = [10.0, 20.0]
+output = 0.0
+for attention_weight, value in zip(attention_weights, values):
+    output = output + attention_weight * value
+assert abs(attention_weights[1] - 0.75) < 1e-12
+assert abs(output - 17.5) < 1e-12
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import math; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `scores` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 3: Evaluate the right-hand side and bind `largest_score` to its result. Call `max` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 4: Evaluate the right-hand side and bind `unnormalized_weights` to its result. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
+- Line 5: Evaluate the right-hand side and bind `normalizer` to its result. Add the selected values. Its axis or generator determines which observations contribute.
+- Line 6: Evaluate the right-hand side and bind `attention_weights` to its result. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
+- Line 7: Evaluate the right-hand side and bind `values` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 8: Evaluate the right-hand side and bind `output` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 9: Visit `zip(attention_weights, values)` one item at a time, binding `(attention_weight, value)`. The indented body repeats; initialize accumulators outside when they must persist.
+- Line 10: Evaluate the right-hand side and bind `output` to its result. This expression uses `add` on `output` and `attention_weight * value`; grouping and shapes determine the mathematical operation.
+- Line 11: Check the independently stated condition `abs(attention_weights[1] - 0.75) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 12: Check the independently stated condition `abs(output - 17.5) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## NumPy implementation
 The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
-Q=np.array([[1.]]); K=np.array([[0.],[np.log(3.)]]); V=np.array([[10.],[20.]])
-s=Q@K.T; e=np.exp(s-s.max(axis=1,keepdims=True)); A=e/e.sum(axis=1,keepdims=True)
-np.testing.assert_allclose(A@V,[[17.5]])
-masked=np.array([[0.,-np.inf]]); e=np.exp(masked)
-np.testing.assert_allclose(e/e.sum(axis=1,keepdims=True),[[1.,0.]])
+Q = np.array([[1.0]])
+K = np.array([[0.0], [np.log(3.0)]])
+V = np.array([[10.0], [20.0]])
+s = Q @ K.T
+e = np.exp(s - s.max(axis=1, keepdims=True))
+A = e / e.sum(axis=1, keepdims=True)
+np.testing.assert_allclose(A @ V, [[17.5]])
+masked = np.array([[0.0, -np.inf]])
+e = np.exp(masked)
+np.testing.assert_allclose(e / e.sum(axis=1, keepdims=True), [[1.0, 0.0]])
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `Q` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Evaluate the right-hand side and bind `K` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 4: Evaluate the right-hand side and bind `V` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 5: Evaluate the right-hand side and bind `s` to its result. This expression uses `matrix-multiply` on `Q` and `K.T`; grouping and shapes determine the mathematical operation.
+- Line 6: Evaluate the right-hand side and bind `e` to its result. Exponentiate the values; inspect overflow risk and whether logits should first be shifted.
+- Line 7: Evaluate the right-hand side and bind `A` to its result. This expression uses `divide` on `e` and `e.sum(axis=1, keepdims=True)`; grouping and shapes determine the mathematical operation.
+- Line 8: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+- Line 9: Evaluate the right-hand side and bind `masked` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 10: Evaluate the right-hand side and bind `e` to its result. Exponentiate the values; inspect overflow risk and whether logits should first be shifted.
+- Line 11: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Professional library implementation
 PyTorch scaled_dot_product_attention handles scaling internally. Use explicit additive masks when avoiding API-specific Boolean-mask conventions.
@@ -77,6 +157,19 @@ v=torch.tensor([[[[10.],[20.]]]])
 out=torch.nn.functional.scaled_dot_product_attention(q,k,v,dropout_p=0.)
 assert torch.allclose(out,torch.tensor([[[[17.5]]]]))
 ```
+
+### Guided code walkthroughs
+
+**Optional framework example 1: read before executing.**
+
+- Line 1: Import torch, math; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `q` to its result. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 3: Evaluate the right-hand side and bind `k` to its result. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 4: Evaluate the right-hand side and bind `v` to its result. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 5: Evaluate the right-hand side and bind `out` to its result. Call `torch.nn.functional.scaled_dot_product_attention` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 6: Check the independently stated condition `torch.allclose(out, torch.tensor([[[[17.5]]]]))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 The output is a convex combination of the supplied value vectors for this single-head operation. Learned output projections and later residual layers can change that property for the full block.
@@ -103,11 +196,19 @@ Dense attention can require quadratic storage and arithmetic in sequence length.
 ## Common mistakes
 Applying a mask after softmax without renormalization, normalizing across the wrong axis, double scaling and permitting future tokens in a causal model break the intended computation.
 
+### Guided teaching lab
+
+Boolean mask meanings differ across APIs; an explicit additive mask can make the exclusion convention clearer. Disable attention dropout explicitly for deterministic evaluation where the API requires it. Attention weights alone are not a causal explanation.
+
 ## Comparison with alternatives
 Hard nearest-neighbor retrieval selects items; soft attention forms differentiable mixtures. RNNs summarize sequentially; convolution uses fixed local neighborhoods.
 
 ## Coding exercises
 Swap values while keeping keys fixed. Answer: weights stay [0.25,0.75] but output becomes 12.5. Matching and payload are distinct roles.
+
+### Guided teaching lab
+
+Mask both keys and define the response. Hint 1: there is no legal weight vector summing to one over zero positions. Hint 2: do not accept accidental NaNs as a feature. Worked solution: validate at least one legal key or apply a deliberately defined fallback. Separately swap values to verify matching and aggregation are distinct operations.
 
 ## Mathematical exercises
 For independent unit-variance coordinates and key width 64, what is unscaled score standard deviation? Answer: sqrt(64)=8; dividing by eight restores the approximate scale.

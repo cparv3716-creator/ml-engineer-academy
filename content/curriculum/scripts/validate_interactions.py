@@ -2,10 +2,16 @@
 import argparse
 import ast
 import hashlib
+import re
 import sys
 from lesson_upgrade_tools import ROOT,INDEX,fences,nodes,read_json,write_json
 
-PRESETS={'single-neuron','linear-regression','gradient-descent'}
+registry=read_json(ROOT/'references/confirmed-experiment-presets.json')
+assert registry['schemaVersion']=='1.0.0' and re.fullmatch('[a-f0-9]{40}',registry['sourceCommit']),'invalid confirmed preset provenance'
+assert re.fullmatch('[a-f0-9]{64}',registry['sourceSha256']),'invalid confirmed registry checksum'
+assert isinstance(registry['presetIds'],list) and len(registry['presetIds'])==len(set(registry['presetIds'])),'duplicate confirmed preset'
+assert all(isinstance(p,str) and re.fullmatch('[a-z0-9]+(?:-[a-z0-9]+)*',p) for p in registry['presetIds']),'invalid confirmed preset ID'
+PRESETS=set(registry['presetIds'])
 
 
 def exact(value,keys):

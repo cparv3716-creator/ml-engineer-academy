@@ -1,3 +1,9 @@
+# Current intake status
+
+Four raw author packages have now arrived; they have not been imported. The exact five-author manifest-based ownership map and complete audit are in [FIVE_AUTHOR_INTEGRATION_PLAN.md](FIVE_AUTHOR_INTEGRATION_PLAN.md). Its current intake findings supersede the original no-packages checkpoint below. The confirmed 42-preset frontend registry is pinned in references/confirmed-experiment-presets.json; author-invented presets remain invalid. No validation rule is bypassed for source packages or evidence assets.
+
+---
+
 # Specialist author package integration
 
 This workflow preserves `46e952a` and never regenerates the 226 upgraded lessons.

@@ -1,3 +1,47 @@
+# Five-author integration preparation — 2026-12-09
+
+Branch: `codex/five-author-preparation`, from clean `cb67c60`.
+
+## Completed features
+
+- Audited actual files in four ZIPs: agent 01 53, agent 02 52, agent 04 29, agent 05 55; 189 unique, owned lesson IDs. No canonical import or author-code execution.
+- Consolidated source/archive/sidecar hashes, strict JSON, static MDX/KaTeX, actual fence/range checks, execution-evidence discrepancies and mathematical-evidence records for all 189 lessons.
+- Preserved every original archive. Hash deduplication is implemented; no identical copies occurred in the current four deliveries. Oversized Plotly HTML evidence is streamed for hashes and quarantined, never extracted or rendered.
+- Prepared `agent-03/chatgpt3-63-source.zip`: 37 exact frozen-main source files and 26 exact backend 684bb2c files, original metadata and per-file provenance; ZIP readback verified. Repeated preparation refuses to overwrite differing content.
+- Verified agent 04 backend ZIP contains exactly 12 ensembles / 9 unsupervised / 12 evaluation sources; all 33 files match 684bb2c. They are not counted as completed author deliveries.
+- Added all-five final coverage planner: requires five distinct authors and exact 285-ID coverage before external dry-run staging; provides no apply operation.
+- Pinned the actual frontend's 42 confirmed presets with commit/path/SHA-256 provenance. Existing exact sidecar fields, unknown-preset rejection, source/range checks, strict MDX, archive limits and review/execution gates remain intact.
+
+## Features currently being developed
+
+Preparation is complete. No live import or author rewrite is active; waiting for the final agent 03 and agent 04 consolidated improvements and resolution of intake findings.
+
+## Pending features
+
+- ChatGPT 3: 63 completed author lessons. ChatGPT 4: remaining 33 improvements, then one final 62-lesson package. Missing delivered improvements total 96; exported sources do not satisfy that gate.
+- Independent review, source/output reconciliation, external normalization to the existing import contract and fresh isolated execution of reviewer-approved candidates.
+- Backend/coordinator publication-baseline coordination for the 59 planned entries, followed only later by one coordinated five-author integration.
+
+## Known blockers
+
+- 9 static MDX parse failures; 8 associated sidecar AST-range issues. No MDX security exceptions granted.
+- 122 author execution records require reconciliation: 102 exact stdout mismatches, 20 source/fence mismatches, two exit discrepancies (overlap exists). Two Parquet runs explicitly lack PyArrow. Agent 04's 100 stdout differences are trailing newlines, not a reason to silently weaken matching.
+- Five Plotly HTML assets exceed the unchanged importer member limit. Raw delivery layouts do not yet implement package.json import contracts. All 189 mathematical evidence records remain author-supplied, not independent sign-offs.
+
+## Tests executed
+
+- Final full pytest results: 155 passed, one opt-in Docker fixture skipped; see references/five-author-tests.log. New ownership/partial-set/duplicate/quarantine/confirmed-preset gates are tested together with existing importer safeguards.
+- Canonical metadata validation passed: 18/54/285, 226 published / 59 planned; canonical MDX/KaTeX compilation checked separately.
+- Author static audit: 180/189 MDX passes, 181/189 sidecar/range passes; 829 sidecar equations inspected. No author examples executed. Original archived checksums reverified after audit.
+
+## Integration requirements and decisions
+
+- Full handoff and every received/missing lesson ID: docs/curriculum/FIVE_AUTHOR_INTEGRATION_PLAN.md.
+- Canonical manifest, lessons, overlays, original interactions and existing quality/provenance ledgers remain unchanged. Commits 46e952a, cb67c60 and their prior importer/validation history remain ancestors.
+- This phase exports source and records audit metadata only. Do not run import apply, alter publication statuses, merge, push or deploy. Wait for complete final consolidated deliveries from all five authors.
+
+---
+
 # Curriculum quality and specialist integration — 2026-12-09
 
 Branch: `codex/curriculum-quality-integration`. Preserved baseline: `46e952a`.

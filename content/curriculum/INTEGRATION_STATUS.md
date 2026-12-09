@@ -1,3 +1,11 @@
+# Current five-author intake checkpoint
+
+Preparation only: four original deliveries contain 189 unique lessons (53/52/29/55). No author content is imported and the canonical 226/59 publication split is unchanged. ChatGPT 3 source ZIP has been exported; ChatGPT 4 backend source verified separately. Await 63 + 33 completed improvements. See [complete handoff](../../docs/curriculum/FIVE_AUTHOR_INTEGRATION_PLAN.md) for all IDs, static blockers, evidence discrepancies, exact hashes and the coordinated all-five gate.
+
+Historical reports follow unchanged.
+
+---
+
 # Current quality and integration checkpoint — 2026-12-09
 
 Branch: `codex/curriculum-quality-integration`, preserving `46e952a`. No sources regenerated. Catalog remains 18 tracks / 54 modules / 285 IDs: 226 published, 59 planned. All original lesson files, source overlays, sidecars and catalog metadata are byte-identical on this branch.

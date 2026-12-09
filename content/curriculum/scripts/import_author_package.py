@@ -59,7 +59,7 @@ def safe_name(name):
     return name
 
 
-def read_archive(path):
+def read_archive(path, require_package=True):
     """Bound decompression before extraction; reject links and case collisions."""
     require(Path(path).stat().st_size <= MAX_TOTAL, 'archive too large')
     files, seen, total = {}, set(), 0
@@ -83,7 +83,8 @@ def read_archive(path):
                 data = member.read(MAX_MEMBER + 1)
             require(len(data) == item.file_size and len(data) <= MAX_MEMBER, 'ZIP size mismatch')
             files[name] = data
-    require('package.json' in files, 'missing package.json')
+    if require_package:
+        require('package.json' in files, 'missing package.json')
     keys = {name.casefold() for name in files}
     for name in files:
         parts = name.casefold().split('/')

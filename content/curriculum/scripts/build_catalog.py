@@ -2,6 +2,7 @@
 import json
 import re
 from pathlib import Path
+from prerequisite_policy import requirements
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -109,16 +110,11 @@ def build():
                 selected['topics'] = lesson['topics']
                 module['lessons'].append(selected)
             t['modules'].append(module)
-    # Prerequisites mean prior instruction, not a claim that all preceding tracks are mandatory.
-    anchors = {t['id']: t['modules'][-1]['lessons'][-1]['id'] for t in tracks}
-    dependencies = {'python': [], 'data-tools': ['python'], 'mathematics': ['python'], 'eda': ['data-tools'], 'ml-foundations': ['eda'], 'preprocessing': ['ml-foundations'], 'dimensionality': ['mathematics','preprocessing'], 'supervised': ['mathematics','preprocessing'], 'ensembles': ['supervised'], 'unsupervised': ['preprocessing'], 'evaluation': ['supervised'], 'deep-learning': ['supervised','evaluation'], 'nlp-generative': ['deep-learning'], 'specialized': ['deep-learning'], 'software-engineering': ['python'], 'mlops': ['software-engineering','evaluation'], 'portfolio': ['mlops']}
+    reviewed = requirements(tracks)
     for t in tracks:
-        previous = None
         for m in t['modules']:
             for l in m['lessons']:
-                if l['id'] not in authored:
-                    l['prerequisites'] = [previous] if previous else [anchors[x] for x in dependencies.get(t['id'], [])]
-                previous = l['id']
+                l['prerequisites'] = reviewed[l['id']]
         (ROOT / 'tracks').mkdir(exist_ok=True)
         (ROOT / 'tracks' / f"{t['id']}.json").write_text(json.dumps(t, indent=2) + '\n', encoding='utf-8', newline='\n')
     manifest = dict(schemaVersion='1.0.0', tracks=tracks)

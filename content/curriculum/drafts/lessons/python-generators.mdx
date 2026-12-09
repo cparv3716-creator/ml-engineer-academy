@@ -1,0 +1,142 @@
+---
+id: python-generators
+title: "Generators: lazy execution and streaming contracts"
+status: draft
+---
+
+# Generators: lazy execution and streaming contracts
+
+## Introduction
+A generator function contains yield. Calling it creates a generator iterator; its body begins when a consumer requests a value. Each yield pauses execution while preserving local state. This makes streaming transformations concise, but shifts when work, errors and cleanup occur.
+
+## Learning objectives
+- `python-generators-apply`: predict when a generator body executes, distinguish yield from return and verify one-shot consumption.
+- Write a streaming transformation with an explicit ownership and cleanup policy.
+
+## Prerequisites
+Required lesson IDs: `python-iterables-and-iterators`, `python-file-handling-and-context-managers`.
+For the resource example also review `python-file-handling-and-context-managers`. A generator is an iterator implementation, so exhaustion rules from that lesson still apply.
+
+## Why the concept exists
+A list-producing function must build its full result before the caller can use it. A generator can produce the next useful item only when requested, allowing consumers to process a large or unbounded sequence incrementally.
+
+## Real-world motivation
+A feature-ingestion pipeline can read, validate and transform records one at a time. However, a validation error in the millionth record will occur late; creating the generator successfully does not certify the input. Reports must distinguish pipeline construction from completed consumption.
+
+## Intuitive explanation
+A normal function returns a finished box of items. A generator is a tap: the consumer asks for another item, the function resumes until it yields, then waits. Closing the tap early stops further work but requires a clear resource-release policy.
+
+## Detailed theory
+Any function containing yield is a generator function even if a branch never reaches that statement. Calling it returns an iterator without executing its ordinary body yet. `next` resumes it until a yield, a return, an unhandled exception or the end. Return ends the generator; do not manually raise StopIteration inside its body to signal ordinary completion.
+
+A generator expression such as `(x*x for x in values)` also creates a lazy iterator. Its outermost iterable expression is evaluated when the expression is created, while item computation is deferred. Captured mutable data may therefore change before consumption. Laziness does not imply a snapshot or determinism.
+
+Generators are ordinarily one-shot. To repeat work, call the generator function again with a valid reusable source, or explicitly cache bounded results. `yield from` delegates iteration to another iterable; it does not materialize all results. Advanced send/throw behavior is outside this draft's core learning objectives.
+
+## Mathematical formulation
+For a stream of values $x_i$, produce $s_i=x_i^2$ one item at a time. The numeric transformation is identical to a list of squares; only the evaluation strategy and retained state differ. Processing n inputs still requires n transformations if the stream is fully consumed.
+
+## Explanation of every symbol
+i indexes the visited input; $x_i$ is one input and $s_i$ its square. n counts inputs actually consumed. A generator's auxiliary state can be constant-sized here, while a consumer that appends every result still uses memory proportional to n.
+
+## Step-by-step derivation
+Create the generator, which initializes traversal state without producing a square. The first next request enters the body and computes the first square. Yield returns that value and suspends the loop. Subsequent requests resume after yield. When the loop ends, the generator signals exhaustion automatically.
+
+## Solved numerical example
+For [2,3,4], no squares are computed merely by calling the function. The first request produces 4; consuming the remainder produces [9,16]. A later pass returns no items. A fresh call with the original list yields [4,9,16] again.
+
+## Python implementation from scratch
+```python
+def squares(values, events):
+    events.append('started')
+    for value in values:
+        events.append(value)
+        yield value * value
+events = []
+stream = squares([2, 3, 4], events)
+assert events == []
+assert next(stream) == 4
+assert events == ['started', 2]
+assert list(stream) == [9, 16]
+assert list(stream) == []
+assert sum(value * value for value in [2, 3, 4]) == 29
+```
+
+## NumPy implementation
+NumPy operations typically compute array results eagerly. This can be faster for homogeneous bounded numerical data, but allocates an output array. A generator can feed bounded batches into an array operation; it does not make an entire dataset disappear from a consumer that materializes it.
+
+## Professional library implementation
+Use context-managed files inside the generator when it owns them, and explicitly close a partially consumed generator rather than relying on garbage collection timing. The following resource example verifies the cleanup path.
+
+```python
+import tempfile
+from pathlib import Path
+def read_numbers(path, events):
+    handle = None
+    try:
+        with path.open(encoding='utf-8') as handle:
+            for line in handle:
+                yield int(line)
+    finally:
+        events.append(handle is None or handle.closed)
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / 'numbers.txt'
+    path.write_text('2\n3\n4\n', encoding='utf-8')
+    events = []
+    stream = read_numbers(path, events)
+    assert next(stream) == 2
+    assert events == []
+    stream.close()
+    assert events == [True]
+```
+
+## Output interpretation
+The first block verifies deferred execution and exhaustion. The second verifies that explicit early close exits the file context. No stdout is expected. Exceptions from parsing remain visible to the consumer when it requests the offending record.
+
+## Visualization
+```text
+call → generator object (body not started)
+next → run → yield → pause
+next → resume → yield → pause
+end/close → release owned resources → exhausted
+```
+
+## Practical implications
+Track records consumed, accepted and rejected. If a consumer stops early, document whether remaining records are intentionally ignored. Prefer an explicit context or ownership interface when a stream holds resources across yields. Backpressure and asynchronous streaming are separate engineering topics.
+
+## Assumptions
+Teaching sources are finite, deterministic and locally controlled. Memory claims concern the generator's own incremental state, excluding inputs already stored and outputs retained by the caller. The file example uses an existing valid UTF-8 source.
+
+## Advantages
+Generators express streaming transformations with ordinary loop syntax, avoid unnecessary intermediate lists and naturally let consumers control demand.
+
+## Limitations
+They lack ordinary random access and are easily exhausted accidentally. Errors occur during consumption, and resource lifetime may extend across yields. A lazy function can still buffer data internally, so inspect its actual implementation.
+
+## Common mistakes
+Replacing yield with return inside a loop returns only one value and stops. Iterating twice over the same generator does not repeat data. Returning a lazy iterator from inside a context that already closed its underlying file causes delayed failures.
+
+## Comparison with alternatives
+Lists favor indexing and repeated traversal. Hand-written iterator classes expose state explicitly. Generators simplify that protocol for sequential work. Vectorized arrays suit bounded numerical kernels; neither strategy is automatically superior for every workload.
+
+## Coding exercises
+`generators-coding`: implement batches(values,size) with a documented final partial batch. Answer: accumulate until size, yield a new batch, then yield any nonempty remainder after the loop. Reject nonpositive sizes and ensure yielded lists are not reused/mutated by later iterations. For five values and size two, lengths are 2,2,1.
+
+## Mathematical exercises
+`generators-math`: how many batches arise for positive n and size b under the partial-batch policy? Answer: $(n+b-1)//b$ in integer arithmetic. For n=5,b=2 the result is 3. For n=0 it is 0; do not emit an empty batch.
+
+## Quiz with answer explanations
+`generators-quiz`: does creating a generator prove every record can be parsed? A: yes; B: no. Answer B. Parsing occurs when items are requested; failures can remain undiscovered until late consumption.
+
+## Real-world mini-project
+Implement a bounded-memory CSV row transformation with an explicit close interface and rejection counts. Deliver tests for early stop, full exhaustion, malformed rows, empty input and batch remainder behavior. Report memory measurements only if actually measured.
+
+## Interview questions
+Why can changing an input list after generator creation affect its results? Answer: deferred iteration may read the changed object later. Laziness is not a snapshot and does not imply independent ownership.
+
+## Revision summary
+Yield pauses while return finishes. Track when work begins, who owns the source, how exhaustion behaves and what happens when a consumer stops early.
+
+## Further reading
+- [Python generators](https://docs.python.org/3.12/tutorial/classes.html#generators).
+- [Generator expressions](https://docs.python.org/3.12/reference/expressions.html#generator-expressions).

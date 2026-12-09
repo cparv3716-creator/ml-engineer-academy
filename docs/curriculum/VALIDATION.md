@@ -1,5 +1,11 @@
 # Curriculum validation evidence
 
+## Integration verification — 2026-12-09
+
+On `integration/curriculum`, based on unified commit `8a48ccbb5578d9b32f351fe0dbc5782d2924da54`: **51 tests passed** without warnings (17.51 seconds); **66 example blocks passed** (45 published + 21 editorial draft); **24 published and 10 draft MDX sources compiled** with strict KaTeX and static-content enforcement. Quiz/project validation, the 285-node reviewed DAG and a temporary-copy rebuild check passed. `npm ci --ignore-scripts` reported zero vulnerabilities for the content-only dependency tree. The full audit and gaps are in `content/curriculum/INTEGRATION_STATUS.md`. The record below is retained as historical evidence rather than overwritten.
+
+## Initial curriculum verification — 2026-12-08
+
 Validation date: 2026-12-08. Branch: `codex/curriculum`. Scope: curriculum and curriculum documentation only.
 
 ## Environment observed

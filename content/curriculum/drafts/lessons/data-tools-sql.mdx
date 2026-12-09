@@ -1,0 +1,135 @@
+---
+id: data-tools-sql
+title: "SQL analysis: grouping, NULL and safe joins"
+status: draft
+---
+
+# SQL analysis: grouping, NULL and safe joins
+
+## Introduction
+SQL describes which rows and summaries you want from relational tables. This lesson builds a small SQLite database from the provided CSV, checks grouped results manually and explains how NULL and joins change denominators. SQLite is the executable local teaching engine; no database service is provisioned.
+
+## Learning objectives
+- `sql-analysis-apply`: write SELECT, WHERE, GROUP BY, HAVING and an ordered aggregate query with explicit missingness counts.
+- Use parameterized values, understand left-join filtering and explain the difference between a window result and a grouped result.
+
+## Prerequisites
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+Review files, CSV parsing and means. Run examples from `content/curriculum`. The study-session CSV is explicitly synthetic teaching data with documented provenance.
+
+## Why the concept exists
+Loading a full database into Python just to filter and aggregate it wastes data movement and can exceed memory. SQL lets the database plan those operations near stored data. A clear query can also expose group keys and counts more explicitly than ad hoc loops.
+
+## Real-world motivation
+Report observed study minutes by cohort without treating an empty duration as zero. Analysts also need to know how many sessions were excluded from an average. These six rows teach query semantics; they support no claim about learning outcomes or independent students.
+
+## Intuitive explanation
+Think of the query as building a relation: find source rows, filter them, form groups, compute summaries, filter groups and order the result. This is a reasoning model for logical query semantics, not a promise of the database's physical execution order.
+
+## Detailed theory
+SELECT chooses expressions, FROM identifies sources, WHERE filters rows and GROUP BY forms groups. HAVING filters grouped results. ORDER BY defines result ordering; storage order alone is not a guarantee. Use aliases to name computed columns.
+
+NULL represents missing or unknown information. `minutes = NULL` is not the correct missingness test; use `IS NULL`. COUNT(*) counts rows, COUNT(minutes) counts non-NULL durations and AVG(minutes) averages non-NULL durations. A group containing only NULL durations has no observed mean. SUM ignores NULL values but all-NULL behavior should be checked in the selected engine.
+
+An equality join can multiply rows if keys repeat. A left join retains unmatched left rows, but a WHERE predicate requiring a right-table value can discard them afterward. Put the condition in ON when unmatched left rows must remain. A window function such as `AVG(minutes) OVER (PARTITION BY cohort)` attaches a group statistic to each original row instead of reducing to one row per group.
+
+## Mathematical formulation
+For cohort g, the observed mean is $\bar m_g=\sum_{i\in O_g}m_i/|O_g|$ when $|O_g|>0$. The missing count is $N_g-|O_g|$. SQL implements these distinct denominators with AVG(minutes), COUNT(*) and COUNT(minutes).
+
+## Explanation of every symbol
+g identifies a cohort, $N_g$ its total row count, $O_g$ the set with known minutes and $m_i$ a known duration. The notation does not assume that missing rows were random or that sessions from the same learner are independent.
+
+## Step-by-step derivation
+Load validated values as numbers and missing fields as Python None, which SQLite binds as SQL NULL. Group by cohort. Count every row, count known durations and compute their average. Subtract counts to obtain missingness. Only then apply a group-size criterion if required, and order by cohort for deterministic comparison.
+
+## Solved numerical example
+Cohort A contains 30,45,NULL: total rows 3, observed count 2, missing count 1 and average 37.5. Cohort B contains 60,0,45: total/observed 3, missing 0 and average 35. Zero remains in the denominator. Filtering `minutes > 0` before aggregation would change B's question and its mean.
+
+## Python implementation from scratch
+```python
+values = {'A': [30., 45., None], 'B': [60., 0., 45.]}
+summary = {}
+for cohort, durations in values.items():
+    observed = [value for value in durations if value is not None]
+    summary[cohort] = (len(durations), len(observed), sum(observed)/len(observed))
+assert summary == {'A': (3, 2, 37.5), 'B': (3, 3, 35.0)}
+```
+
+## NumPy implementation
+NumPy can compute equivalent known-value means after explicit missing-value conversion, but it does not implement relational query semantics. Do not compare a NumPy mean that propagates NaN to SQL AVG without first aligning their missingness policies.
+
+## Professional library implementation
+```python
+import csv
+import sqlite3
+with open('datasets/study_sessions.csv', encoding='utf-8', newline='') as handle:
+    records = list(csv.DictReader(handle))
+connection = sqlite3.connect(':memory:')
+try:
+    connection.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY, cohort TEXT NOT NULL, minutes REAL CHECK(minutes >= 0))')
+    connection.executemany('INSERT INTO sessions VALUES (?, ?, ?)', [
+        (row['session_id'], row['cohort'], None if row['minutes'] == '' else float(row['minutes']))
+        for row in records])
+    query = '''SELECT cohort, COUNT(*) AS rows, COUNT(minutes) AS observed,
+        COUNT(*)-COUNT(minutes) AS missing, AVG(minutes) AS mean_minutes
+        FROM sessions GROUP BY cohort HAVING COUNT(*) >= ? ORDER BY cohort'''
+    assert connection.execute(query, (3,)).fetchall() == [('A',3,2,1,37.5), ('B',3,3,0,35.0)]
+    assert connection.execute('SELECT COUNT(*) FROM sessions WHERE minutes IS NULL').fetchone()[0] == 1
+    assert connection.execute('SELECT COUNT(*) FROM sessions WHERE cohort = ?', ("A' OR 1=1 --",)).fetchone()[0] == 0
+    window = connection.execute('''SELECT id, AVG(minutes) OVER (PARTITION BY cohort)
+        FROM sessions ORDER BY id''').fetchall()
+    assert len(window) == 6 and window[0] == ('s1', 37.5)
+finally:
+    connection.close()
+```
+
+## Output interpretation
+Assertions pass silently. The suspicious-looking cohort string is treated as data, returning no matches rather than changing the query. Window output keeps six session rows while grouped output has two rows. The connection is closed explicitly even on an assertion or query failure.
+
+## Visualization
+```text
+FROM/joins → WHERE → groups → aggregates → HAVING → SELECT/ORDER BY
+COUNT(*) = all rows; COUNT(minutes) = known durations
+group aggregate → two cohorts; window aggregate → six sessions
+```
+
+## Practical implications
+Parameter placeholders bind values, not arbitrary table names or column syntax. Choose identifiers from a reviewed allowlist when dynamically selecting them. Use database constraints plus application validation. Inspect an execution plan and representative measurements before adding an index; indexes trade read performance against storage and write work.
+
+## Assumptions
+The fixture follows its documented schema and the installed SQLite supports window functions. The primary key rejects duplicate sessions. Transaction commit and connection closing are separate concepts; this in-memory read exercise does not persist a database artifact.
+
+## Advantages
+Declarative queries make grouping and filtering visible, can reduce transferred data and support constraints close to storage.
+
+## Limitations
+SQL dialects differ, including types, date handling and execution-plan syntax. A correct query cannot repair incorrect source semantics or sampling. A tiny in-memory example measures neither scalability nor production performance.
+
+## Common mistakes
+Using `= NULL`, averaging after a multiplying join, selecting non-grouped arbitrary columns in an aggregate, interpolating values into SQL text and assuming result order without ORDER BY are independent errors. SQLite permits some aggregate forms stricter engines reject; write explicit portable group keys.
+
+## Comparison with alternatives
+Pandas supports convenient local inspection and transformations. SQL often keeps aggregation near stored data. A window preserves row-level detail, whereas GROUP BY reduces it. Choose according to data location, workload and the required output unit.
+
+## Coding exercises
+`sql-coding`: select cohorts with at least three rows but fewer than three observed durations. Answer: use `HAVING COUNT(*) >= 3 AND COUNT(minutes) < 3`; A qualifies, B does not. Verify counts before inferring a cause for missingness.
+
+## Mathematical exercises
+`sql-math`: can the overall mean be computed by averaging the two cohort means here? Answer: not without weights. The correct observed mean is (2×37.5+3×35)/5=36; the unweighted group mean is 36.25.
+
+## Quiz with answer explanations
+`sql-quiz`: does COUNT(minutes) count a row whose minutes is zero? A: yes; B: no. Answer A. Zero is non-NULL and is included; COUNT excludes NULL rather than falsey numbers.
+
+## Real-world mini-project
+Extend the SQL project with a unique cohort metadata table and a left-join audit. Include an unmatched cohort and demonstrate how moving a right-side condition from ON to WHERE can change retained rows. Deliver queries, constraints and hand-checked totals.
+
+## Interview questions
+Why can AVG change after a join even when no numeric value was edited? Answer: duplicated matches reweight source rows. Check key multiplicity, event identity and intended sampling weights before aggregating.
+
+## Revision summary
+Keep row and observed-value counts separate. Declare join cardinality, bind values safely, specify ordering and choose grouped versus row-preserving window output deliberately.
+
+## Further reading
+- [SQLite SELECT semantics](https://www.sqlite.org/lang_select.html).
+- [Python sqlite3 placeholders](https://docs.python.org/3.12/library/sqlite3.html#sqlite3-howto-sql-placeholders).
+- [SQLite aggregate functions](https://www.sqlite.org/lang_aggfunc.html).

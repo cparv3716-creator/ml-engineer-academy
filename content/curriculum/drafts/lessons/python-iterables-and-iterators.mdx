@@ -1,0 +1,138 @@
+---
+id: python-iterables-and-iterators
+title: "Iterables and iterators: reusable data versus traversal state"
+status: draft
+---
+
+# Iterables and iterators: reusable data versus traversal state
+
+## Introduction
+An iterable can supply an iterator. An iterator carries the state of one traversal and supplies successive values. Confusing these roles causes empty second passes over data loaders, unexpectedly shared cursors and attempts to take the length of an unmaterialized stream.
+
+## Learning objectives
+- `python-iterators-apply`: translate a for loop into iter/next operations and predict exhaustion.
+- Design a reusable iterable whose independent traversals do not share state accidentally.
+
+## Prerequisites
+Required lesson IDs: `python-oop-classes-and-objects`, `python-exception-handling`.
+Review classes, methods and exception handling for the protocol example. This is an editorial draft; the OOP catalog lesson is still planned and is a real authoring gap.
+
+## Why the concept exists
+A consumer such as a for loop should not need a separate indexing implementation for a file, list, range and data stream. A shared traversal protocol decouples the consumer from the data source and supports sources whose total length is unknown.
+
+## Real-world motivation
+A training loop may iterate through batches for several epochs. Passing a one-shot iterator can produce batches in the first epoch and none in the next. A fresh iterator per epoch or a deliberately reusable data source is required; resetting a random seed does not restore an exhausted cursor.
+
+## Intuitive explanation
+A list is like a book; an iterator is a bookmark moving through it. Two bookmarks can progress independently through the same book. Handing the same bookmark to two readers shares progress even though the underlying book has not changed.
+
+## Detailed theory
+`iter(source)` obtains an iterator. `next(iterator)` obtains its next item or raises StopIteration on exhaustion. `next(iterator, default)` returns a default instead of raising at exhaustion, but choose a default that cannot be confused with valid data.
+
+An iterator implements `__next__` and returns itself from `__iter__`. A reusable iterable's `__iter__` normally returns a fresh iterator each time. Python also supports some legacy sequence-based iteration; the explicit protocol taught here is the appropriate interface to reason about new iterator implementations.
+
+Once an iterator is exhausted it should continue signaling exhaustion. A second `for` over the same iterator does not reset it. Traversal state and data ownership are distinct: changing a mutable source during iteration can still make results surprising even when cursors are separate.
+
+## Mathematical formulation
+For the bounded counter, state s starts at 0. Each successful next operation returns s, then sets $s\leftarrow s+1$ while $s<n$. At $s=n$ there is no next value and StopIteration is raised.
+
+## Explanation of every symbol
+s is a cursor, n the exclusive count limit. Neither is the value of an entire dataset. The condition defines traversal bounds; it is not a prediction threshold. A reusable iterable creates a new cursor state for every independent traversal.
+
+## Step-by-step derivation
+A for loop first asks for an iterator, then repeatedly asks for the next item. It executes the body for each value returned. StopIteration marks normal completion, so it is handled by the loop machinery. Other exceptions indicate an actual failure and should not automatically be treated as end-of-data.
+
+## Solved numerical example
+Start with values [2,4,6]. Calling next once returns 2. Converting the remaining iterator to a list gives [4,6], and a second conversion yields []. Creating a new iterator from the original list returns the complete sequence again. The list was unchanged; only one cursor was consumed.
+
+## Python implementation from scratch
+```python
+values = [2, 4, 6]
+cursor = iter(values)
+assert next(cursor) == 2
+assert list(cursor) == [4, 6]
+assert list(cursor) == []
+assert list(iter(values)) == [2, 4, 6]
+assert next(cursor, 'END') == 'END'
+```
+
+## NumPy implementation
+NumPy arrays are iterable, but array slicing and vectorized kernels often express numerical work more directly. Iterating a two-dimensional array yields row arrays, not individual scalar cells. An array view is not an iterator cursor; shared storage and shared traversal state are different issues.
+
+## Professional library implementation
+The standard iterator protocol lets custom data sources work with list, sum and for without modifying those consumers. This implementation separates the reusable source from each stateful cursor.
+
+```python
+class CounterCursor:
+    def __init__(self, stop):
+        self.stop, self.position = stop, 0
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self.position >= self.stop:
+            raise StopIteration
+        value = self.position
+        self.position += 1
+        return value
+class CounterSource:
+    def __init__(self, stop):
+        self.stop = stop
+    def __iter__(self):
+        return CounterCursor(self.stop)
+source = CounterSource(3)
+left, right = iter(source), iter(source)
+assert next(left) == next(right) == 0
+assert list(left) == list(right) == [1, 2]
+assert list(source) == list(source) == [0, 1, 2]
+```
+
+## Output interpretation
+Both blocks pass silently. The first demonstrates one-shot exhaustion. The second demonstrates independent cursors and a reusable source. This teaching class assumes a nonnegative integer bound; a public implementation should validate that contract, including its Boolean-input policy.
+
+## Visualization
+```text
+source [2,4,6]
+  ├─ iterator A → consumed 2; next position 1
+  └─ iterator B → next position 0
+same iterator handed to two consumers → one shared position
+```
+
+## Practical implications
+Document whether a data-loader API returns an iterable or one active iterator. For repeated passes, use a factory that opens fresh streams, or cache a bounded dataset intentionally. Do not silently materialize an enormous stream merely to make it reusable.
+
+## Assumptions
+Examples are finite and single-threaded. Concurrent consumers require an explicit synchronization and partition policy. A fresh cursor does not guarantee identical randomized ordering unless that behavior is separately controlled.
+
+## Advantages
+The protocol supports lazy, streaming and unknown-length sources. Consumers can work with different storage representations through the same interface.
+
+## Limitations
+Iterators often have no length or random access. One-shot state is easy to consume inadvertently. Source failures can occur late, during iteration, rather than when an iterator is constructed.
+
+## Common mistakes
+Reusing an exhausted cursor across epochs, assuming `iter(iterator)` rewinds it, using None as an ambiguous end marker and catching every exception as end-of-stream hide missing data or defects.
+
+## Comparison with alternatives
+A list is reusable and indexable but materialized. A generator is a convenient iterator implementation using yield. A database cursor or file iterator may also own external resources that require explicit lifetime management.
+
+## Coding exercises
+`iterators-coding`: show that zipping a cursor with itself pairs adjacent items. Answer: `list(zip(cursor,cursor))` for iter([0,1,2,3]) gives [(0,1),(2,3)], because each pair advances the same cursor twice. Explain the behavior for odd-length input before relying on it.
+
+## Mathematical exercises
+`iterators-reasoning`: an iterator over n items has already returned k items, with 0≤k≤n. How many remain? Answer: n-k under an unchanged finite source and no other consumers. Shared consumption invalidates assumptions about the cursor's position.
+
+## Quiz with answer explanations
+`iterators-quiz`: does `iter(cursor)` reset an ordinary iterator? A: yes; B: no. Answer B. The iterator returns itself; obtain a fresh iterator from a reusable source instead.
+
+## Real-world mini-project
+Design a repeatable minibatch source over a bounded list with a declared final-partial-batch policy. Verify two traversals, independent cursors and an empty dataset. Deliver counts and actual batch contents rather than assumed batch totals.
+
+## Interview questions
+Why can a data pipeline run successfully but train for zero batches on its second pass? Answer: a one-shot iterator was exhausted. Audit traversal ownership and create a fresh source/iterator per pass.
+
+## Revision summary
+An iterable supplies a traversal; an iterator owns its current state. Make exhaustion, reusability, resource ownership and partial consumption explicit.
+
+## Further reading
+- [Python iterator protocol](https://docs.python.org/3.12/library/stdtypes.html#iterator-types).
+- [Python iter and next](https://docs.python.org/3.12/library/functions.html).

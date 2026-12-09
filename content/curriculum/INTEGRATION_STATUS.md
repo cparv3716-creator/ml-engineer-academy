@@ -1,0 +1,71 @@
+# Curriculum integration status
+
+Date: **2026-12-09**. Agent: Codex C. Branch: **integration/curriculum**.
+
+## Git setup and ownership
+
+- The original workspace `C:/Users/hp/projects/ml-ea-curriculum` was clean on `codex/curriculum`.
+- Verified local remote `academy` points to `C:/Users/hp/projects/ml-engineer-academy`; fetched it.
+- Reused the existing clean `integration/curriculum` worktree at `C:/Users/hp/projects/ml-ea-int-curriculum` because that branch was already checked out there. No branch was reset or deleted and no worktree was displaced.
+- Its starting HEAD exactly matched `academy/main`: `8a48ccbb5578d9b32f351fe0dbc5782d2924da54`, containing the unified frontend, backend and curriculum.
+- Changes are confined to `content/curriculum/**` and `docs/curriculum/**`. No `src/**`, `api/**`, root configuration, merge into main or push is included.
+
+## Preserved catalog
+
+| Item | Count |
+|---|---:|
+| Schema version | 1.0.0 |
+| Tracks | 18 |
+| Modules | 54 |
+| Lesson entries | 285 |
+| Published lessons | 24 |
+| Planned lessons | 261 |
+| Draft statuses inside manifest | 0 |
+
+Stable IDs, slugs and published paths are preserved. Published files exist; planned files are allowed to be absent. Canonical lesson paths must agree with their track and slug. No draft is silently promoted.
+
+## Prerequisite audit
+
+Reviewed all **285** lesson relationships. **232** prerequisite lists changed. The original 289 direct edges became 410 concept-based edges; this is not a target to minimize edge count. Many one-edge catalog chains omitted multiple necessary foundations. The revised DAG removes unrelated requirements and transitively redundant direct edges while adding required concepts.
+
+- Basic algebra requires no Python descriptors, concurrency or advanced programming.
+- SQL does not require SQLAlchemy; the ORM depends on SQL.
+- Evaluation splitting precedes metrics-based model tuning rather than depending on the end of the supervised track.
+- Classical tokenization/TF-IDF does not require transformers.
+- Vision, time series, recommendations and RL have independent entry points.
+- Python projects no longer depend on the end of MLOps.
+- Backpropagation requires forward propagation and the mathematical chain rule.
+
+Missing references: **0**. Self-dependencies: **0**. Cycles: **0**. Manifest, graph, all track mirrors, visible published requirements and draft indexes are synchronized. Rebuilds cannot restore the former automatic chains. Full per-lesson before/after lists and the six published units with planned immediate prerequisites are in [the audit](references/prerequisite-audit.json).
+
+## Published content review
+
+Inspected all 24 published units for technical/mathematical accuracy, code, outputs, KaTeX, objectives, prerequisites, applications, assumptions, limitations, exercises, answers and references. See [the 24-row review](../../docs/curriculum/PUBLISHED_REVIEW.md).
+
+Corrections include explicit collection previews in early Python, a central-difference error derivation, zero-mean Gaussian qualification and Euclidean-norm explanation in regression, and integer-only k validation in recall@k. Guide MCQs now have explicit options and a consistent selected answer. Every Python fence is covered by an execution fixture, and assessment packs cannot refer to executable examples as questions.
+
+## Content expansion
+
+Added **10 detailed editorial drafts** for seven remaining Python units plus broadcasting, Pandas joins and SQL. They contain **21 executable blocks** and **30 worked assessment items**, each with an objective, answer, explanation and difficulty. Drafts retain the static lesson structure and are indexed under [drafts](drafts/README.md), outside published catalog paths. Public exercise/question counts remain 70/40.
+
+## Final validation
+
+| Command/check | Result |
+|---|---|
+| `python -m pytest content/curriculum/tests -q` | **51 passed** in 17.51 seconds; no warnings. Includes manifest rejection cases, pedagogical boundary regressions, project tests, draft validation and a rebuild in an isolated temporary copy. |
+| `python content/curriculum/scripts/validate.py --execute --example-timeout 300` | **66 blocks passed**: 45 published and 21 draft blocks. Exact stdout and independent numerical/assertion checks passed. |
+| `npm run check:mdx` from curriculum directory | **24 catalog lessons + 10 editorial drafts compiled** with strict KaTeX and rejection of executable MDX/JSX. |
+| Quiz/assessment validation | 70 public exercises, 40 public quiz questions, 30 draft items; explicit MCQ options/answer agreement, objectives and assembly references checked. |
+| Project validation | All 27 records validated; six complete runnable project contracts tested; 21 specifications remain planned. |
+| Offline rebuild | Temporary-copy rebuild preserved generated metadata and authored content byte-for-byte. |
+| Dependency installation | Content-only `npm ci --ignore-scripts` completed; audit reported zero vulnerabilities. |
+
+The execution checker is a trusted developer tool with fresh per-example globals and shared module caches, not a sandbox for learner submissions. Package versions remain those recorded in `requirements-tested.txt`; no application dependencies were changed.
+
+## Remaining gaps and integration requirements
+
+- **261 catalog lessons remain planned**, including the ten editorial drafts. Nine remaining Python units have no new draft in this increment; most dedicated data, mathematical, statistical, EDA and ML units still require authoring.
+- Six published units have planned immediate foundations. Correct requirements do not make those unavailable pathways complete.
+- **21 project implementations**, later weekly tests, full mock interviews, optional Excel/Parquet labs and broader CampusX verification remain unfinished. Cached video titles are verified observations from 2026-12-08; original playlist membership is unknown.
+- The existing frontend uses an embedded catalog and an adapter accepting published/draft statuses. Loading this larger planned-aware catalog is a separate frontend-owned task. Its Markdown/math renderer was inspected read-only; no UI integration or browser accessibility certification is claimed.
+- Draft promotion, frontend adapters and any publication-count change require a separate deliberate change. No executable MDX imports, custom runtime components or fake integrations were introduced.

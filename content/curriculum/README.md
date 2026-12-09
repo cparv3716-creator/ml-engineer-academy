@@ -4,6 +4,8 @@ This directory is the educational content owned by Agent C. It contains a comple
 
 Current catalog: **18 tracks, 54 modules, 285 lesson entries: 24 published and 261 planned**. Published content includes 15 first-fortnight Python lessons, consolidated NumPy/Pandas guides, derivatives, Bayes, leakage, linear regression, backpropagation, RAG evaluation and model serialization. There are **70 structured exercises, 40 quiz questions, 5 published assessment assemblies, 6 runnable projects and 21 planned project specifications**. Counts exclude reused questions, mini-project prompts and interview prompts inside lessons.
 
+The 2026-12-09 integration increment adds **10 editorial drafts**, **21 draft code blocks** and **30 draft assessment items**, recorded separately in [drafts](drafts/README.md). They correspond to existing planned IDs; the catalog's 24 published/261 planned split is unchanged. See [integration status](INTEGRATION_STATUS.md) for the audit, checks and remaining gaps.
+
 ## Start learning
 
 Follow [the 18-week roadmap](roadmap-18-weeks.md). Week 1 starts at [Python introduction](lessons/python/python-python-introduction.mdx); week 2 completes collections, functions and problem solving. Consult [the master taxonomy](taxonomy.md) for long-term depth. An entry with `status: planned` is a topic commitment, not a readable lesson. Do not equate this first pass with mastery of LLMs, reinforcement learning or production ML.
@@ -18,6 +20,7 @@ taxonomy.md                    human-readable catalog and statuses
 roadmap-18-weeks.md             daily rhythm, weekly topics and exit checks
 tracks/*.json                  exact per-track mirrors of manifest
 lessons/<track>/*.mdx          authored static lessons; no planned stub files
+drafts/                        substantial editorial sources outside catalog lesson paths
 projects/index.json            project metadata and explicit readiness
 projects/*.md                  full briefs or transparently planned specs
 projects/code/*.py             complete published educational project code
@@ -56,7 +59,7 @@ npm ci --ignore-scripts
 npm run check:mdx
 ```
 
-The checker compiles authored lessons with `remark-frontmatter`, `remark-math` and `rehype-katex`, rejects executable MDX expressions/JSX, and enables strict KaTeX errors. These dependencies belong solely to content validation. No application renderer is implemented. A frontend renderer would need equivalent math parsing and KaTeX styles; the owning agent must choose and test its integration.
+The checker compiles all 24 published lessons and 10 editorial drafts with `remark-frontmatter`, `remark-math` and `rehype-katex`, rejects executable MDX expressions/JSX, and enables strict KaTeX errors. These dependencies belong solely to content validation. The unified frontend has its own Markdown/math renderer; this workflow does not wire the 285-entry catalog into that application or change its code. The owning frontend agent must review catalog loading and readiness adaptation separately.
 
 `--execute` runs **trusted repository-authored examples locally**, each in a fresh global namespace in one worker process with a 60-second response timeout and exact stdout checks. The worker reuses imported libraries to avoid repeated startup costs; module caches are shared. `-I` isolates Python import/environment configuration; it is not an operating-system security sandbox. Never use this script to execute learner submissions or uploaded code. The API must continue to use its separately isolated runner. Assertion-based guide examples intentionally emit no output when successful; their text explains the computed values.
 
@@ -77,15 +80,15 @@ The visualization refuses to overwrite an existing file. The neural classifier p
 
 ## Authoring and regeneration
 
-1. Edit the reviewed topic/module map in `scripts/build_catalog.py` for catalog changes.
+1. Edit the topic/module map in `scripts/build_catalog.py` for catalog changes and the reviewed concept requirements in `scripts/prerequisite_policy.py` for dependency changes. Display order creates no dependency edges.
 2. Edit `scripts/author_python.py` for the first-fortnight sources. Edit hand-authored guide MDX directly.
-3. Regenerate in this order: `python scripts/build_catalog.py`, `python scripts/author_python.py`, `python scripts/register_authored.py`, `python scripts/build_projects.py`, `python scripts/build_assessments.py`.
+3. Run `python scripts/rebuild.py` to regenerate the catalog, source-derived Python lessons, guide banks, project briefs, assessment packs, visible requirements and draft indexes. After a prerequisite-policy edit, also run `python scripts/audit_prerequisites.py` to refresh the complete review against the recorded integration baseline.
 4. Re-run all relevant checks and review the diff. These scripts replace their documented generated files; do not hand-edit those files and expect changes to survive regeneration.
 5. Publish only after explanation, worked solutions, assumptions, references and execution checks exist. A heading-count check cannot establish pedagogical quality; review the actual content.
 
 `python scripts/rebuild.py` runs the complete offline regeneration sequence above. It does not refresh video observations or download datasets. Generated text uses UTF-8 with LF line endings across platforms.
 
-Catalog regeneration preserves authored lesson metadata and synchronizes the graph/track mirrors. New hand-authored guides must be registered with actual prerequisite IDs, an objective ID, runnable assertion-based examples and worked assessment answers. Add tests for meaningful edge behavior, not merely for matching code structure. No network is required for normal content/project checks after dependencies are installed.
+Catalog regeneration preserves publication metadata and takes all prerequisite edges from the reviewed policy, including transitive reduction. It synchronizes graph/track mirrors; the rebuild synchronizes visible requirement lists. New hand-authored guides must be registered with an objective ID, runnable assertion-based examples and worked assessment answers. MCQs require explicit options and a matching correctOption/answer. All Python fences must have execution checks. Add tests for meaningful edge behavior, not merely for matching code structure. No network is required for normal content/project checks after dependencies are installed; the audit uses the local recorded Git baseline.
 
 ## Remaining gaps
 

@@ -8,7 +8,7 @@ Assigned tracks: mathematics, ml-foundations, preprocessing, dimensionality,
 supervised, ensembles, unsupervised and evaluation. Baseline remaining work:
 105 lessons. No shared schema, frontend, backend or infrastructure changes.
 
-## Batch 1 — algebra and linear algebra
+## Batch 1 â€” algebra and linear algebra
 
 Seven new published lessons: algebra/functions, exponents/logarithms, summation,
 scalars/vectors/matrices/tensors, dot products/matrix multiplication,
@@ -46,3 +46,17 @@ timeouts. These are trusted author examples, not a learner-code execution servic
 Normal validation downloads no datasets. Silent assertions are not fabricated
 console output or performance benchmarks. This record is incremental; the other
 98 assigned planned entries are not claimed complete.
+
+## Batch 2 — geometry and multivariable calculus
+
+Seven more lessons published: vector spaces, eigenpairs, SVD, partial derivatives
+and chain rule, gradients/Jacobians/Hessians, optimization, random variables and
+distributions. Derivations include eigenpair equations, singular-vector geometry,
+quadratic Taylor expansions and the exact scalar gradient-descent stability range.
+
+Full validation executed **94 example blocks** successfully; strict MDX/KaTeX
+compiled **38 lessons plus 10 drafts**; **51 tests passed**. See
+[batch 2 execution](batch-02-execution.txt). Catalog: 38 published / 247 planned.
+Cumulative newly published: **14**; assigned planned entries remaining: **91**.
+Reproduce with `python content/curriculum/scripts/author_math_calculus.py`, followed
+by the validation commands above.

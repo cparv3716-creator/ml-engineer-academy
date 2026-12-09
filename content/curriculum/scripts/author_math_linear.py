@@ -7,7 +7,7 @@ RECORDS = []
 
 def add(slug, **r):
     r['id'] = 'mathematics-' + slug
-    r['references'] = REF
+    r.setdefault('references', REF)
     r.setdefault('numpy', 'The scratch example uses explicit NumPy arrays and independently specified expected values. Keep the dimensions visible: vectorization changes how operations are expressed, not their mathematical meaning. Use float arrays for division; integer storage can silently discard fractional updates.')
     r.setdefault('library_text', 'The following second check applies the concept to the bundled, measured Iris flower dataset. It downloads nothing. Rows are flowers and the four columns are measurements in centimeters. The calculation is descriptive, not an estimate of deployment performance.')
     r.setdefault('output', 'Both blocks are assertion-based and print nothing on success. The first checks the worked mathematics; the second checks an invariant on measured data. Passing these finite tests does not prove a formula for every possible input, so retain the derivation and assumptions as part of the argument.')

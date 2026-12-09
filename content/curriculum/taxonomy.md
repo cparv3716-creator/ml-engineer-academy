@@ -123,21 +123,21 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 - `mathematics-dot-products-and-matrix-multiplication` — Dot products and matrix multiplication (published)
 - `mathematics-transpose-and-inverse` — Transpose and inverse (published)
 - `mathematics-determinants-and-rank` — Determinants and rank (published)
-- `mathematics-vector-spaces` — Vector spaces (planned)
-- `mathematics-eigenvalues-and-eigenvectors` — Eigenvalues and eigenvectors (planned)
-- `mathematics-svd` — SVD (planned)
+- `mathematics-vector-spaces` — Vector spaces (published)
+- `mathematics-eigenvalues-and-eigenvectors` — Eigenvalues and eigenvectors (published)
+- `mathematics-svd` — SVD (published)
 
 ### Calculus and optimization
 
 - `mathematics-limits-and-derivatives` — Limits and derivatives (published)
-- `mathematics-partial-derivatives-and-chain-rule` — Partial derivatives and chain rule (planned)
-- `mathematics-gradients-jacobians-and-hessians` — Gradients, Jacobians and Hessians (planned)
-- `mathematics-optimization` — Optimization (planned)
+- `mathematics-partial-derivatives-and-chain-rule` — Partial derivatives and chain rule (published)
+- `mathematics-gradients-jacobians-and-hessians` — Gradients, Jacobians and Hessians (published)
+- `mathematics-optimization` — Optimization (published)
 
 ### Probability
 
 - `mathematics-conditional-probability-and-bayes-theorem` — Conditional probability and Bayes theorem (published)
-- `mathematics-random-variables-and-probability-distributions` — Random variables and probability distributions (planned)
+- `mathematics-random-variables-and-probability-distributions` — Random variables and probability distributions (published)
 - `mathematics-expected-value-and-variance` — Expected value and variance (planned)
 
 ### Statistics

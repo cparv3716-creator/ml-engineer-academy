@@ -19,6 +19,17 @@ def test_current_manifest(manifest):
     assert len(check_manifest(manifest)) == 285
 
 
+def test_published_control_character_is_rejected(manifest, tmp_path):
+    lesson = next(l for t in manifest['tracks'] for m in t['modules']
+                  for l in m['lessons'] if l['status'] == 'published')
+    target = tmp_path / lesson['path']
+    target.parent.mkdir(parents=True)
+    source = (ROOT / lesson['path']).read_text(encoding='utf-8')
+    target.write_text(source + '\x08', encoding='utf-8')
+    with pytest.raises(AssertionError, match='control character'):
+        check_manifest(manifest, root=tmp_path)
+
+
 def test_status_typo_is_rejected(manifest):
     first(manifest)['status'] = 'complete'
     with pytest.raises(ValidationError):

@@ -1,0 +1,154 @@
+---
+id: preprocessing-z-score-and-iqr-outlier-handling
+title: "Z-score and IQR outlier handling"
+status: published
+---
+
+# Z-score and IQR outlier handling
+
+## Introduction
+
+Outlier rules identify unusual observations relative to a reference distribution. They do not decide whether an unusual measurement is wrong, important or a distinct valid subgroup.
+
+## Learning objectives
+
+- `preprocessing-z-score-and-iqr-outlier-handling-apply`: derive z-score and IQR fences and demonstrate masking by an extreme value
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `eda-outliers-and-distribution-analysis`, `mathematics-expected-value-and-variance`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+
+A rare error can distort an estimate, but deleting valid rare cases can also damage a model. Separate detection, investigation and treatment.
+
+## Real-world motivation
+
+A flower length far from the training range may be a unit error, a measurement fault or a legitimate unfamiliar case. The operational response should depend on that distinction.
+
+## Intuitive explanation
+
+A z-score measures distance in standard deviations; IQR fences compare against the central half of the data. If the extreme point itself moves the reference center and scale, it can partly hide its own extremeness.
+
+## Detailed theory
+
+Z-score rules depend on mean and standard deviation, which are sensitive to outliers. IQR fences use quartiles and are more resistant but not distribution-free truth detectors. Winsorization clips values; trimming removes observations. Neither is neutral: both alter the target population or measurement representation. Fit thresholds on training data and specify handling of zero scale.
+
+## Mathematical formulation
+
+$z_i=(x_i-\mu)/s$. IQR is $Q_3-Q_1$, with fences $Q_1-c\,IQR$ and $Q_3+c\,IQR$, often c equal to 1.5. These conventional cutoffs are configurable policies, not universal error probabilities.
+
+## Explanation of every symbol
+
+$x_i$ is an observed value, $\mu$ reference mean, s reference standard deviation, $Q_1,Q_3$ lower and upper quartiles, IQR their gap and c a chosen fence multiplier.
+
+## Step-by-step derivation
+
+Standardization subtracts location and divides by a positive scale, expressing deviation in reference-standard-deviation units. IQR fences extend a multiple of the central spread beyond each quartile. For $(1,2,3,4,100)$ using linear sample quantiles, the quartiles are 2 and 4, giving IQR 2 and fences -1 and 7. The extreme value barely changes those quartiles but greatly enlarges the mean and standard deviation.
+
+## Solved numerical example
+
+The five-value mean is 22. Squared deviations sum to 7610, so population-style variance is 1522 and standard deviation about 39.013. The z-score of 100 is only about 1.999, below a three-standard-deviation cutoff; the IQR rule flags it. Different rules answer different reference questions.
+
+## Python implementation from scratch
+
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+x = np.array([1., 2., 3., 4., 100.])
+z = (x-x.mean())/x.std(ddof=0)
+assert np.max(np.abs(z)) < 3.
+q1, q3 = np.quantile(x, [.25, .75])
+lo, hi = q1-1.5*(q3-q1), q3+1.5*(q3-q1)
+np.testing.assert_allclose([q1, q3, lo, hi], [2., 4., -1., 7.])
+np.testing.assert_array_equal((x<lo)|(x>hi), [False, False, False, False, True])
+```
+
+## NumPy implementation
+
+The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
+
+## Professional library implementation
+
+The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import RobustScaler
+X = load_iris().data
+scaler = RobustScaler().fit(X[:100])
+np.testing.assert_allclose(scaler.center_, np.median(X[:100], axis=0))
+out = scaler.transform(X[100:])
+assert out.shape == (50, 4) and np.isfinite(out).all()
+```
+
+## Output interpretation
+
+Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
+
+## Visualization
+
+Draw a boxplot with quartiles and fences, then annotate every flagged point as investigate rather than delete. On a second panel show how adding one extreme observation moves mean and standard deviation.
+
+## Practical implications
+
+Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
+
+## Assumptions
+
+The numerical quartiles use NumPy’s default linear convention. Z-score interpretation depends on the reference population and distribution; a three-sigma rule is not a general false-positive guarantee.
+
+## Advantages
+
+Both rules are simple and inspectable. Mean/scale computation is $O(n)$; exact quartiles can use selection or sorting. Robust summaries resist some contamination.
+
+## Limitations
+
+Skewed valid distributions can produce many flags. Multivariate anomalies can have ordinary univariate values. Zero IQR requires special treatment, not automatic division or blanket deletion.
+
+## Common mistakes
+
+Do not call every flagged record erroneous. Do not delete test cases to improve evaluation scores. Do not use a reference estimated from a different unit convention.
+
+## Comparison with alternatives
+
+Robust losses reduce influence during fitting; transformations change scale; multivariate anomaly detectors consider joint structure. Data-quality correction requires provenance, not only a statistical cutoff.
+
+## Coding exercises
+
+Winsorize the worked values at the displayed fences. Answer: 100 becomes 7 and the others stay unchanged; the new mean is 3.4. Document that the measurement was changed.
+
+## Mathematical exercises
+
+If both quartiles are 5, what is IQR? Answer: zero. Fences coincide at 5; this alone does not prove all other values are invalid.
+
+## Quiz with answer explanations
+
+Does an IQR flag prove a measurement error?
+
+A: Yes
+
+B: No
+
+Answer: B. The rule detects unusual position relative to a chosen reference, not provenance or physical validity.
+
+## Real-world mini-project
+
+Audit Iris feature flags by species and units before considering any treatment. Compare descriptive summaries under no treatment, clipping and robust scaling, without deleting evaluation rows based on their error contribution.
+
+## Interview questions
+
+What is masking? Answer: unusual observations distort reference statistics enough to hide themselves or one another. Why separate a scaler from an outlier remover? Answer: scaling changes representation while removal changes the sample.
+
+## Revision summary
+
+Define reference and cutoff, investigate flags, preserve provenance and evaluate treatment as a modeling choice rather than a cosmetic cleanup.
+
+## Further reading
+
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
+- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

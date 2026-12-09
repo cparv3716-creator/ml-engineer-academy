@@ -1,0 +1,157 @@
+---
+id: preprocessing-log-box-cox-and-yeo-johnson-transformations
+title: "Log, Box-Cox and Yeo-Johnson transformations"
+status: published
+---
+
+# Log, Box-Cox and Yeo-Johnson transformations
+
+## Introduction
+
+Power transformations change spacing along a feature axis. Logs compress multiplicative scale; Box-Cox and Yeo-Johnson choose a power parameter to adapt shape under explicit domain rules.
+
+## Learning objectives
+
+- `preprocessing-log-box-cox-and-yeo-johnson-transformations-apply`: derive the log limit of Box-Cox and distinguish domain-safe power families
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `mathematics-exponents-and-logarithms`, `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+
+A few large values can dominate squared distances and linear fits. Transforming a measurement can make multiplicative changes easier to model, but changes interpretation and does not guarantee predictive improvement.
+
+## Real-world motivation
+
+Positive concentration or size measurements often vary multiplicatively. A ratio of two corresponds to the same log difference regardless of starting scale. Zero and negative values require a different family or a justified measurement model.
+
+## Intuitive explanation
+
+On a log ruler, equal ratios occupy equal distances. A power parameter adjusts the ruler continuously; it does not repair invalid units or make every phenomenon Gaussian.
+
+## Detailed theory
+
+Box-Cox requires strictly positive values and uses a logarithm at zero power. Yeo-Johnson defines separate positive and negative branches, allowing real-valued inputs. Libraries may additionally standardize the transformed values. Estimated powers are fitted state and belong inside validation folds. Transforming a target introduces an inverse-transform problem; a back-transformed conditional mean is not generally the original-scale conditional mean.
+
+## Mathematical formulation
+
+Box-Cox is $B_\lambda(x)=(x^\lambda-1)/\lambda$ for $\lambda\ne0$ and $\log x$ at zero. Yeo-Johnson for $x\ge0$ uses $((x+1)^\lambda-1)/\lambda$, with $\log(1+x)$ at zero. For $x<0$ it is $-((1-x)^{2-\lambda}-1)/(2-\lambda)$, with $-\log(1-x)$ at $\lambda=2$.
+
+## Explanation of every symbol
+
+$x$ is a scalar observation, $\lambda$ a fitted or specified power, B a transformation family and log the natural logarithm. Branch exceptions use continuous limits, not division by zero.
+
+## Step-by-step derivation
+
+Write $x^\lambda=\exp(\lambda\log x)$. Near zero power, exponential expansion gives $1+\lambda\log x+O(\lambda^2)$. Subtract one and divide by lambda, leaving log x plus a vanishing term. This justifies the zero-power Box-Cox branch. Yeo-Johnson applies a shifted positive-base construction on either side of zero so the domain extends to all real x; substituting lambda one gives x on both branches.
+
+## Solved numerical example
+
+For positive values $(1,2,4)$, Box-Cox at power one gives $(0,1,3)$, while power zero gives $(0,\log2,2\log2)$. At power one, Yeo-Johnson returns the original value for both -2 and 2. Different branches must agree with these sanity checks.
+
+## Python implementation from scratch
+
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+def box_cox(x, power):
+    x = np.asarray(x, dtype=float)
+    if np.any(x <= 0):
+        raise ValueError('Box-Cox requires positive values')
+    return np.log(x) if power == 0 else np.expm1(power*np.log(x))/power
+x = np.array([1., 2., 4.])
+np.testing.assert_allclose(box_cox(x, 1.), [0., 1., 3.])
+np.testing.assert_allclose(box_cox(x, 0.), [0., np.log(2), 2*np.log(2)])
+np.testing.assert_allclose(box_cox(x, 1e-7), np.log(x), atol=1e-6)
+```
+
+## NumPy implementation
+
+The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
+
+## Professional library implementation
+
+The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import PowerTransformer
+X = load_iris().data
+for method in ['box-cox', 'yeo-johnson']:
+    transformer = PowerTransformer(method=method).fit(X[:100])
+    transformed = transformer.transform(X[100:])
+    np.testing.assert_allclose(transformer.inverse_transform(transformed), X[100:], atol=1e-8)
+    assert transformer.lambdas_.shape == (4,)
+```
+
+## Output interpretation
+
+Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
+
+## Visualization
+
+Plot raw and log positions of 1, 2, 4 and 8 on number lines: raw gaps grow, log gaps are equal. Add a shape plot before and after transformation, explicitly treating normality as something to inspect rather than assume.
+
+## Practical implications
+
+Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
+
+## Assumptions
+
+Box-Cox inputs must be positive; arbitrary shifting changes the transformation and interpretation. A fitted likelihood-based power choice makes distributional assumptions that need not match downstream prediction goals.
+
+## Advantages
+
+A one-dimensional invertible monotone transform preserves order while changing spacing. Applying a fixed transform costs $O(nd)$; fitting powers adds numerical optimization work.
+
+## Limitations
+
+Inverses can amplify extrapolation errors. Normal-looking marginals do not imply linear relationships or independent Gaussian residuals. Domain violations can occur on future rows.
+
+## Common mistakes
+
+Do not add an undocumented constant solely to pass a positivity check. Do not assume log of an average equals average log. Do not confuse a transformed-target point estimate with an unbiased original-scale mean.
+
+## Comparison with alternatives
+
+Robust scaling changes center and spread without changing relative nonlinear spacing; quantile transforms reshape an empirical distribution; power transforms supply smooth parameterized monotone families.
+
+## Coding exercises
+
+Show that the log difference from 2 to 4 equals that from 4 to 8. Answer: both differences are log 2, corresponding to the same multiplicative factor.
+
+## Mathematical exercises
+
+For Yeo-Johnson at lambda one, evaluate the negative branch at x equal to -2. Answer: minus the quantity $(3^1-1)$, or -2, so the identity sanity check holds.
+
+## Quiz with answer explanations
+
+Can the standard real Box-Cox transform accept zero directly?
+
+A: Yes
+
+B: No
+
+Answer: B. Its specified domain is strictly positive; choose a justified alternative rather than divide or log zero.
+
+## Real-world mini-project
+
+Fit power transformations on training Iris measurements, verify held-out inverse round trips and inspect marginal skewness. Evaluate any predictive benefit in a separate pipeline comparison, not by choosing the prettiest histogram.
+
+## Interview questions
+
+Why does the log appear as a limit? Answer: exponential expansion makes the numerator first-order proportional to power. Why can inverse-transforming a mean be biased? Answer: nonlinear transformations do not commute with expectation.
+
+## Revision summary
+
+State the domain, derive branch limits, fit powers within training boundaries and preserve the distinction between shape transformation and predictive evidence.
+
+## Further reading
+
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
+- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

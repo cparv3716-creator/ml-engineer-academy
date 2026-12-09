@@ -1,0 +1,162 @@
+---
+id: preprocessing-target-encoding
+title: "Target encoding"
+status: published
+---
+
+# Target encoding
+
+## Introduction
+
+Target encoding replaces a category with a statistic of training targets for that category. Its compactness comes with a direct leakage risk: a row must not encode its own answer into its training feature.
+
+## Learning objectives
+
+- `preprocessing-target-encoding-apply`: derive a smoothed category mean and demonstrate an out-of-fold encoding invariant
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `preprocessing-label-ordinal-and-one-hot-encoding`, `evaluation-cross-validation`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+
+Very high-cardinality one-hot features can be expensive and sparse. A supervised summary can shrink rare categories toward a global prior, but only within a carefully nested fitting procedure.
+
+## Real-world motivation
+
+An input category with few observations can borrow strength from the training population mean. Entity identifiers are especially dangerous because their apparent predictive value can come entirely from memorizing labels.
+
+## Intuitive explanation
+
+Blend a category’s average outcome with a population average, giving scarce categories less independent influence. For training rows, calculate this blend using other folds so their own targets are not included.
+
+## Detailed theory
+
+Smoothing trades category-specific evidence against prior strength. Out-of-fold training encodings differ from encodings used for future rows, which can use all training targets. The outer validation fold must remain excluded from both stages. Unknown categories typically fall back to a training prior. Regression, binary and multiclass targets need corresponding output semantics.
+
+## Mathematical formulation
+
+$e_c=(\sum_{i:C_i=c}y_i+\lambda\mu)/(n_c+\lambda)$, where $\mu$ is the training-target mean. For a training row in fold F, estimate every component from rows outside F, including the prior.
+
+## Explanation of every symbol
+
+$C_i$ is input category, $y_i$ target, c a category value, $n_c$ its training count, $\lambda$ nonnegative smoothing strength, $\mu$ a training prior mean and $e_c$ encoded value. F is a held-out inner fold.
+
+## Step-by-step derivation
+
+Interpret the numerator as observed target sum plus lambda pseudo-observations at the prior mean. Divide by real plus pseudo-count. Rearranging gives category mean weighted by $n_c/(n_c+\lambda)$ plus prior weighted by $\lambda/(n_c+\lambda)$. For unseen categories n is zero, so the formula returns the prior when lambda is positive. Excluding the row’s entire inner fold prevents both its direct contribution and its indirect contribution to the prior.
+
+## Solved numerical example
+
+Categories $(a,a,b,b)$ with targets $(0,1,1,1)$ have prior 0.75. At smoothing strength 2, category a encodes as $(1+1.5)/4=0.625$ and b as $(2+1.5)/4=0.875$. These full-fit values are appropriate for future rows, not leakage-safe features for the same training rows.
+
+## Python implementation from scratch
+
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+C = np.array(['a', 'a', 'b', 'b'])
+y = np.array([0., 1., 1., 1.])
+def encoding(category, labels, fit_indices):
+    prior = labels[fit_indices].mean()
+    group = fit_indices[C[fit_indices] == category]
+    return (labels[group].sum()+2*prior)/(len(group)+2)
+all_rows = np.arange(4)
+assert encoding('a', y, all_rows) == .625
+assert encoding('b', y, all_rows) == .875
+outside = np.array([1, 3])
+changed = y.copy()
+changed[0] = 1.
+assert encoding('a', y, outside) == encoding('a', changed, outside)
+```
+
+## NumPy implementation
+
+The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
+
+## Professional library implementation
+
+The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import TargetEncoder
+X, y = load_iris(return_X_y=True)
+category = np.where(X[:, 0] > 5.5, 'long', 'short')[:, None]
+binary = (y == 0).astype(int)
+encoder = TargetEncoder(smooth=2., cv=3, random_state=7)
+train_encoded = encoder.fit_transform(category, binary)
+assert train_encoded.shape == (150, 1)
+assert np.isfinite(train_encoded).all()
+np.testing.assert_allclose(encoder.transform([['unknown']])[0, 0], binary.mean())
+```
+
+## Output interpretation
+
+Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
+
+## Visualization
+
+Draw an outer train-validation split and inner folds inside training. For each inner held-out row, arrows may enter its encoding only from other inner folds; future validation rows receive the frozen all-training encoder.
+
+## Practical implications
+
+Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
+
+## Assumptions
+
+Targets must be available only during fitting. The smoothing prior and category statistics must share the same allowed fitting rows. Cross-fitting needs folds appropriate for time or entity dependence.
+
+## Advantages
+
+Representation can remain compact even for many categories. Building category sums/counts costs $O(n)$ for a fixed fold; cross-fitting multiplies fitting work by the number of folds.
+
+## Limitations
+
+Target relationships can shift and rare categories remain uncertain. Inner encoding choices add complexity to validation and deployment. Numeric output can hide category-specific evidence quality.
+
+## Common mistakes
+
+Do not replace `fit_transform` with `fit` then `transform` on the same training rows when the API implements cross-fitting. Do not compute the prior from held-out targets. Do not fit before outer cross-validation.
+
+## Comparison with alternatives
+
+One-hot encoding is unsupervised and transparent but wide. Frequency encoding uses counts without labels. Target encoding is supervised and requires stronger information-boundary controls.
+
+## Coding exercises
+
+Change row zero’s target and recompute its encoding from outside indices $(1,3)$. Answer: the value stays unchanged because neither category statistics nor prior includes row zero.
+
+## Mathematical exercises
+
+With one observed category target equal to 1, prior 0.25 and lambda 3, compute its smoothed encoding. Answer: $(1+0.75)/(1+3)=0.4375$.
+
+## Quiz with answer explanations
+
+May the prior use a training row’s own label during its out-of-fold encoding?
+
+A: Yes, only category sums need exclusion
+
+B: No, the prior must also exclude that fold
+
+Answer: B. The global prior is another path by which its label could enter its feature.
+
+## Real-world mini-project
+
+Construct high-cardinality teaching categories and compare naive and cross-fitted encodings using nested development splits. Include an explicit own-label perturbation test and keep a final evaluation outside all tuning.
+
+## Interview questions
+
+Why does smoothing not eliminate leakage? Answer: a softened contribution of the row’s own target is still target information. Why are train and future transformations different? Answer: training needs cross-fit features while future rows can use all available training labels.
+
+## Revision summary
+
+Target encoding is supervised estimation inside preprocessing. Smooth sparse evidence, cross-fit all target-derived components and preserve outer evaluation boundaries.
+
+## Further reading
+
+- [Scikit-learn TargetEncoder](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.TargetEncoder.html)

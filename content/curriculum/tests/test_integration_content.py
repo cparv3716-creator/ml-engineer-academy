@@ -62,6 +62,7 @@ def test_required_foundations_are_reachable(lesson,required):
 def test_drafts_do_not_change_publication_counts():
     manifest = catalog()
     nodes = {l['id']:l for t in manifest['tracks'] for m in t['modules'] for l in m['lessons']}
+    statuses = {lid:l['status'] for lid,l in nodes.items()}
     examples,questions,count = check_drafts(nodes)
     from register_drafts import DRAFTS
     pending = {lid for lid in DRAFTS if nodes[lid]['status']=='planned'}
@@ -71,6 +72,7 @@ def test_drafts_do_not_change_publication_counts():
     assert {e['lesson'] for e in examples}==pending
     assert sum(l['status']=='published' for l in nodes.values())>=24
     assert len(nodes)==285
+    assert {lid:l['status'] for lid,l in nodes.items()} == statuses
 
 
 def test_mcq_requires_explicit_choices_and_consistent_answer():

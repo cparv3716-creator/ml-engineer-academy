@@ -1,0 +1,156 @@
+---
+id: preprocessing-standardization-normalization-and-robust-scaling
+title: "Standardization, normalization and robust scaling"
+status: published
+---
+
+# Standardization, normalization and robust scaling
+
+## Introduction
+
+Scaling changes the geometry seen by an estimator. Standardization centers and rescales columns; normalization often rescales each row; robust scaling uses resistant column summaries. These operations are not interchangeable.
+
+## Learning objectives
+
+- `preprocessing-standardization-normalization-and-robust-scaling-apply`: derive standardized variance and contrast feature scaling with row normalization
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+
+Distance, penalties and gradient steps respond to numerical units. A feature measured in millimeters can dominate the same feature measured in meters unless the representation is chosen deliberately.
+
+## Real-world motivation
+
+Iris length measurements share units but have different spreads. Scaling can still change nearest-neighbor geometry and coefficient-penalty meaning. A row direction may be useful for shape comparison while losing overall size.
+
+## Intuitive explanation
+
+Column scaling changes the ruler for each feature. Row normalization moves every nonzero observation onto a unit sphere and deliberately discards its magnitude.
+
+## Detailed theory
+
+StandardScaler uses training column means and population-style standard deviations. RobustScaler uses medians and a quantile range. Min-max scaling maps training extrema to a chosen interval but does not guarantee unseen values remain inside it. L2 normalization divides rows by their own norm. Zero-variance columns and zero-length rows require defined behavior.
+
+## Mathematical formulation
+
+$z_{ij}=(x_{ij}-\mu_j)/s_j$, with $s_j^2=n^{-1}\sum_i(x_{ij}-\mu_j)^2$. Robust scaling uses $(x_{ij}-Q_{2j})/(Q_{3j}-Q_{1j})$. Row normalization is $u_i=x_i/\lVert x_i\rVert_2$ for nonzero rows.
+
+## Explanation of every symbol
+
+$x_{ij}$ is row i feature j, n training count, $\mu_j$ mean, $s_j$ standard deviation, $Q_{2j}$ median, $Q_{1j},Q_{3j}$ quartiles and $u_i$ a normalized row. All column statistics are fitted on training rows only.
+
+## Step-by-step derivation
+
+Summing centered training values gives zero because n copies of the mean equal the original sum. Dividing squared centered values by $s^2$ makes their empirical mean square one when s is positive. This proves zero mean and unit population-style variance on fitted data, not on arbitrary future batches. For row normalization, the squared norm becomes the sum of squared coordinates divided by the original squared norm, which is one.
+
+## Solved numerical example
+
+For column $(1,3)$, mean is 2 and population standard deviation is 1, so standardized values are $(-1,1)$. For row $(3,4)$, Euclidean norm is 5 and normalized row is $(0.6,0.8)$. These are different axes and different invariants.
+
+## Python implementation from scratch
+
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+X = np.array([[1., 10.], [3., 14.]])
+mean, scale = X.mean(axis=0), X.std(axis=0, ddof=0)
+Z = (X-mean)/scale
+np.testing.assert_allclose(Z, [[-1., -1.], [1., 1.]])
+np.testing.assert_allclose(Z.mean(axis=0), 0.)
+np.testing.assert_allclose(Z.var(axis=0), 1.)
+row = np.array([3., 4.])
+np.testing.assert_allclose(row/np.sqrt(row@row), [.6, .8])
+```
+
+## NumPy implementation
+
+The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
+
+## Professional library implementation
+
+The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import StandardScaler, Normalizer, RobustScaler
+X = load_iris().data
+scaler = StandardScaler().fit(X[:100])
+np.testing.assert_allclose(scaler.transform(X[:100]).var(axis=0), 1.)
+np.testing.assert_allclose(np.linalg.norm(Normalizer().transform(X), axis=1), 1.)
+robust = RobustScaler().fit(X[:100])
+np.testing.assert_allclose(robust.center_, np.median(X[:100], axis=0))
+```
+
+## Output interpretation
+
+Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
+
+## Visualization
+
+Draw a stretched point cloud before and after column scaling. Separately project arrows from the origin to a unit circle to show row normalization; points with different magnitude but the same direction collapse together.
+
+## Practical implications
+
+Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
+
+## Assumptions
+
+Feature scales must be positive for manual division. Normalization requires nonzero rows. A robust summary reduces sensitivity but does not diagnose bad data or guarantee a normal distribution.
+
+## Advantages
+
+Scaling can improve conditioning and align distance contributions. Fitting dense column statistics and transforming data cost $O(nd)$, with $O(d)$ fitted statistics.
+
+## Limitations
+
+Scaling can remove meaningful magnitude or amplify near-constant noise. Robust scaling does not remove outliers. A sparse matrix can become dense if centered carelessly.
+
+## Common mistakes
+
+Do not fit a fresh scaler on test rows. Do not equate normalization with standardization. Do not claim standardized data are Gaussian; only two empirical moments were adjusted.
+
+## Comparison with alternatives
+
+Tree threshold models are often less sensitive to monotone feature scaling than distance or penalty-based models. Penalties on coefficients change meaning when feature scales change.
+
+## Coding exercises
+
+Transform a new value 5 using the fitted column mean 2 and scale 1. Answer: standardized value is 3; it need not lie within the training range or have a standard-normal probability interpretation.
+
+## Mathematical exercises
+
+Normalize $(0,0)$ by the displayed formula. Answer: it is undefined because the denominator is zero; define an explicit zero-row policy rather than dividing blindly.
+
+## Quiz with answer explanations
+
+Does standardization make every distribution normal?
+
+A: Yes
+
+B: No
+
+Answer: B. Center and scale do not remove skewness, multimodality or heavy tails.
+
+## Real-world mini-project
+
+Compare raw, column-standardized, robust-scaled and row-normalized Iris geometries. State which information each removes and fit statistics within development training folds before evaluating any classifier.
+
+## Interview questions
+
+Why can scaling affect ridge? Answer: the same coefficient penalty corresponds to different functional changes under different feature units. Why avoid centering sparse inputs? Answer: zeros become nonzero and storage may explode.
+
+## Revision summary
+
+Choose the scaling axis and invariant deliberately. Fit rulers on training data and distinguish numerical conditioning from distributional assumptions.
+
+## Further reading
+
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
+- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

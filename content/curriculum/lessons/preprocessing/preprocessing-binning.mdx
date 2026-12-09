@@ -1,0 +1,155 @@
+---
+id: preprocessing-binning
+title: "Binning"
+status: published
+---
+
+# Binning
+
+## Introduction
+
+Binning replaces a numerical value with an interval identifier. It can express coarse nonlinear effects or domain thresholds, but discards within-bin information and introduces boundary choices.
+
+## Learning objectives
+
+- `preprocessing-binning-apply`: derive interval assignment and compare equal-width with quantile bins
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+
+Some relationships depend on ranges rather than exact differences. A transparent discretization can approximate such effects, but should not be selected using held-out outcomes.
+
+## Real-world motivation
+
+A flower length can be assigned to coarse ranges for a teaching classifier. Any clinically or operationally meaningful threshold would require external justification; data quantiles are not automatically meaningful cutoffs.
+
+## Intuitive explanation
+
+Replace a ruler with labeled buckets. Values in the same bucket become indistinguishable even if they are near opposite ends; values on opposite sides of one boundary can become different despite being almost equal.
+
+## Detailed theory
+
+Equal-width bins divide a numerical range evenly; quantile bins aim for balanced training counts but can collapse when many values tie. Fixed domain bins are specified independently of the fitted sample. Ordinal bin codes impose an order, while one-hot bins permit separate interval effects. Missing, extreme and exactly-on-edge values need explicit conventions.
+
+## Mathematical formulation
+
+With ordered internal edges $b_1<\cdots<b_{K-1}$, define $z(x)=\sum_{j=1}^{K-1}\mathbf1[x\ge b_j]$. Equal-width edges use $b_j=a+j(c-a)/K$ between fitted extrema a and c.
+
+## Explanation of every symbol
+
+$x$ is the numerical value, K requested bin count, $b_j$ internal boundary j, z an ordinal bin index, and a,c training minimum and maximum. The greater-or-equal convention assigns an exact edge value to the higher bin.
+
+## Step-by-step derivation
+
+Each crossed internal boundary increments the bin index once. Below all boundaries the count is zero; above all boundaries it is K minus one. This produces left-closed intervals under the stated edge rule. Equal-width boundaries come from dividing the training span into K identical increments. Quantile boundaries instead solve for cumulative probability levels, which need not yield distinct numeric edges with tied observations.
+
+## Solved numerical example
+
+Using internal edges 2 and 4, values $(1,2,3,4,5)$ map to $(0,1,1,2,2)$. In particular 2 enters the second bin and 4 the third. Equal-width binning of range 0 through 6 into three bins yields exactly these edges.
+
+## Python implementation from scratch
+
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+edges = np.array([2., 4.])
+x = np.array([1., 2., 3., 4., 5.])
+codes = np.array([np.sum(value >= edges) for value in x])
+np.testing.assert_array_equal(codes, [0, 1, 1, 2, 2])
+np.testing.assert_array_equal(codes, np.searchsorted(edges, x, side='right'))
+one_hot = np.eye(3)[codes]
+np.testing.assert_allclose(one_hot.sum(axis=1), 1.)
+```
+
+## NumPy implementation
+
+The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
+
+## Professional library implementation
+
+The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import KBinsDiscretizer
+X = load_iris().data
+binner = KBinsDiscretizer(n_bins=3, encode='ordinal', strategy='uniform').fit(X[:100])
+Z = binner.transform(X[100:])
+assert Z.shape == (50, 4)
+assert np.all((Z >= 0) & (Z <= 2))
+assert all(np.all(np.diff(edges) > 0) for edges in binner.bin_edges_)
+```
+
+## Output interpretation
+
+Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
+
+## Visualization
+
+Mark interval edges on a number line and color each bucket. Put two close points on opposite sides of an edge and two far points inside one wide bin to reveal the induced geometry.
+
+## Practical implications
+
+Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
+
+## Assumptions
+
+The scratch assignment assumes ordered distinct boundaries and nonmissing inputs. Bin-fitting algorithms must specify behavior for constants, ties and future out-of-range observations.
+
+## Advantages
+
+Bins can represent coarse nonlinear effects and produce interpretable ranges. Binary-search assignment costs $O(\log K)$ per value; dense one-hot output costs $O(nK)$ space.
+
+## Limitations
+
+Within-bin information is irreversibly lost. Hard edges create discontinuities. Quantile balancing depends on the training distribution and can change under drift.
+
+## Common mistakes
+
+Do not use test quantiles to fit edges. Do not silently change edge inclusion rules between implementations. Do not assume K requested bins always yields K distinct intervals.
+
+## Comparison with alternatives
+
+Splines provide smoother nonlinear basis functions; trees learn threshold splits using targets; fixed bins are simpler but require manually or empirically selected boundaries.
+
+## Coding exercises
+
+Assign values exactly 2 and 4 using a lower-bin edge convention instead. Answer: they move to codes 0 and 1. Document why results differ rather than calling one implementation wrong.
+
+## Mathematical exercises
+
+Divide training span 2 to 14 into four equal-width bins. Answer: width is 3 and internal edges are 5, 8 and 11.
+
+## Quiz with answer explanations
+
+Does binning preserve all numeric information?
+
+A: Yes
+
+B: No
+
+Answer: B. Every pair inside the same interval shares a code regardless of its original separation.
+
+## Real-world mini-project
+
+Compare fixed-width and training-quantile Iris bins, including repeated values and extreme held-out inputs. Record actual edge arrays and output dimensions, then evaluate any prediction effect inside cross-validation.
+
+## Interview questions
+
+Why can quantile bins collapse? Answer: several quantile levels may correspond to the same repeated value. How does one-hot binning differ from numeric codes? Answer: it permits independent interval coefficients rather than a linear effect of code.
+
+## Revision summary
+
+Binning is a lossy representation with explicit boundary semantics. Fit edges on training data and evaluate the induced geometry, not only count balance.
+
+## Further reading
+
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
+- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

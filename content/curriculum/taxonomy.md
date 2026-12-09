@@ -113,44 +113,44 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Algebra and notation
 
-- `mathematics-basic-algebra-and-functions` — Basic algebra and functions (planned)
-- `mathematics-exponents-and-logarithms` — Exponents and logarithms (planned)
-- `mathematics-summation-notation` — Summation notation (planned)
+- `mathematics-basic-algebra-and-functions` — Basic algebra and functions (published)
+- `mathematics-exponents-and-logarithms` — Exponents and logarithms (published)
+- `mathematics-summation-notation` — Summation notation (published)
 
 ### Linear algebra
 
-- `mathematics-scalars-vectors-matrices-and-tensors` — Scalars, vectors, matrices and tensors (planned)
-- `mathematics-dot-products-and-matrix-multiplication` — Dot products and matrix multiplication (planned)
-- `mathematics-transpose-and-inverse` — Transpose and inverse (planned)
-- `mathematics-determinants-and-rank` — Determinants and rank (planned)
-- `mathematics-vector-spaces` — Vector spaces (planned)
-- `mathematics-eigenvalues-and-eigenvectors` — Eigenvalues and eigenvectors (planned)
-- `mathematics-svd` — SVD (planned)
+- `mathematics-scalars-vectors-matrices-and-tensors` — Scalars, vectors, matrices and tensors (published)
+- `mathematics-dot-products-and-matrix-multiplication` — Dot products and matrix multiplication (published)
+- `mathematics-transpose-and-inverse` — Transpose and inverse (published)
+- `mathematics-determinants-and-rank` — Determinants and rank (published)
+- `mathematics-vector-spaces` — Vector spaces (published)
+- `mathematics-eigenvalues-and-eigenvectors` — Eigenvalues and eigenvectors (published)
+- `mathematics-svd` — SVD (published)
 
 ### Calculus and optimization
 
 - `mathematics-limits-and-derivatives` — Limits and derivatives (published)
-- `mathematics-partial-derivatives-and-chain-rule` — Partial derivatives and chain rule (planned)
-- `mathematics-gradients-jacobians-and-hessians` — Gradients, Jacobians and Hessians (planned)
-- `mathematics-optimization` — Optimization (planned)
+- `mathematics-partial-derivatives-and-chain-rule` — Partial derivatives and chain rule (published)
+- `mathematics-gradients-jacobians-and-hessians` — Gradients, Jacobians and Hessians (published)
+- `mathematics-optimization` — Optimization (published)
 
 ### Probability
 
 - `mathematics-conditional-probability-and-bayes-theorem` — Conditional probability and Bayes theorem (published)
-- `mathematics-random-variables-and-probability-distributions` — Random variables and probability distributions (planned)
-- `mathematics-expected-value-and-variance` — Expected value and variance (planned)
+- `mathematics-random-variables-and-probability-distributions` — Random variables and probability distributions (published)
+- `mathematics-expected-value-and-variance` — Expected value and variance (published)
 
 ### Statistics
 
-- `mathematics-sampling-and-central-limit-theorem` — Sampling and Central Limit Theorem (planned)
-- `mathematics-hypothesis-testing-and-p-values` — Hypothesis testing and p-values (planned)
-- `mathematics-confidence-intervals` — Confidence intervals (planned)
-- `mathematics-maximum-likelihood-estimation` — Maximum Likelihood Estimation (planned)
+- `mathematics-sampling-and-central-limit-theorem` — Sampling and Central Limit Theorem (published)
+- `mathematics-hypothesis-testing-and-p-values` — Hypothesis testing and p-values (published)
+- `mathematics-confidence-intervals` — Confidence intervals (published)
+- `mathematics-maximum-likelihood-estimation` — Maximum Likelihood Estimation (published)
 
 ### Information theory
 
-- `mathematics-entropy-and-cross-entropy` — Entropy and cross entropy (planned)
-- `mathematics-kl-divergence-and-mutual-information` — KL divergence and mutual information (planned)
+- `mathematics-entropy-and-cross-entropy` — Entropy and cross entropy (published)
+- `mathematics-kl-divergence-and-mutual-information` — KL divergence and mutual information (published)
 
 ## Track 4: Data Analysis and EDA
 
@@ -176,45 +176,45 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Learning paradigms
 
-- `ml-foundations-ai-vs-ml-vs-dl` — AI vs ML vs DL (planned)
-- `ml-foundations-traditional-programming-vs-ml` — Traditional programming vs ML (planned)
-- `ml-foundations-supervised-learning` — Supervised learning (planned)
-- `ml-foundations-unsupervised-learning` — Unsupervised learning (planned)
-- `ml-foundations-semi-supervised-learning` — Semi-supervised learning (planned)
-- `ml-foundations-self-supervised-learning` — Self-supervised learning (planned)
-- `ml-foundations-reinforcement-learning` — Reinforcement learning (planned)
+- `ml-foundations-ai-vs-ml-vs-dl` — AI vs ML vs DL (published)
+- `ml-foundations-traditional-programming-vs-ml` — Traditional programming vs ML (published)
+- `ml-foundations-supervised-learning` — Supervised learning (published)
+- `ml-foundations-unsupervised-learning` — Unsupervised learning (published)
+- `ml-foundations-semi-supervised-learning` — Semi-supervised learning (published)
+- `ml-foundations-self-supervised-learning` — Self-supervised learning (published)
+- `ml-foundations-reinforcement-learning` — Reinforcement learning (published)
 
 ### Problem framing
 
-- `ml-foundations-regression-classification-and-clustering` — Regression, classification and clustering (planned)
-- `ml-foundations-features-labels-parameters-and-hyperparameters` — Features, labels, parameters and hyperparameters (planned)
-- `ml-foundations-training-validation-and-testing` — Training, validation and testing (planned)
-- `ml-foundations-generalization-overfitting-and-underfitting` — Generalization, overfitting and underfitting (planned)
-- `ml-foundations-bias-variance-trade-off-and-regularization` — Bias-variance trade-off and regularization (planned)
-- `ml-foundations-ml-lifecycle-and-problem-framing` — ML lifecycle and problem framing (planned)
+- `ml-foundations-regression-classification-and-clustering` — Regression, classification and clustering (published)
+- `ml-foundations-features-labels-parameters-and-hyperparameters` — Features, labels, parameters and hyperparameters (published)
+- `ml-foundations-training-validation-and-testing` — Training, validation and testing (published)
+- `ml-foundations-generalization-overfitting-and-underfitting` — Generalization, overfitting and underfitting (published)
+- `ml-foundations-bias-variance-trade-off-and-regularization` — Bias-variance trade-off and regularization (published)
+- `ml-foundations-ml-lifecycle-and-problem-framing` — ML lifecycle and problem framing (published)
 
 ## Track 6: Data Preprocessing and Feature Engineering
 
 ### Missingness and outliers
 
-- `preprocessing-mcar-mar-and-mnar` — MCAR, MAR and MNAR (planned)
-- `preprocessing-mean-median-and-mode-imputation` — Mean, median and mode imputation (planned)
-- `preprocessing-knn-and-iterative-imputation` — KNN and iterative imputation (planned)
-- `preprocessing-z-score-and-iqr-outlier-handling` — Z-score and IQR outlier handling (planned)
+- `preprocessing-mcar-mar-and-mnar` — MCAR, MAR and MNAR (published)
+- `preprocessing-mean-median-and-mode-imputation` — Mean, median and mode imputation (published)
+- `preprocessing-knn-and-iterative-imputation` — KNN and iterative imputation (published)
+- `preprocessing-z-score-and-iqr-outlier-handling` — Z-score and IQR outlier handling (published)
 
 ### Transformations
 
-- `preprocessing-label-ordinal-and-one-hot-encoding` — Label, ordinal and one-hot encoding (planned)
-- `preprocessing-target-encoding` — Target encoding (planned)
-- `preprocessing-standardization-normalization-and-robust-scaling` — Standardization, normalization and robust scaling (planned)
-- `preprocessing-log-box-cox-and-yeo-johnson-transformations` — Log, Box-Cox and Yeo-Johnson transformations (planned)
-- `preprocessing-binning` — Binning (planned)
+- `preprocessing-label-ordinal-and-one-hot-encoding` — Label, ordinal and one-hot encoding (published)
+- `preprocessing-target-encoding` — Target encoding (published)
+- `preprocessing-standardization-normalization-and-robust-scaling` — Standardization, normalization and robust scaling (published)
+- `preprocessing-log-box-cox-and-yeo-johnson-transformations` — Log, Box-Cox and Yeo-Johnson transformations (published)
+- `preprocessing-binning` — Binning (published)
 
 ### Feature design
 
-- `preprocessing-feature-creation-selection-and-extraction` — Feature creation, selection and extraction (planned)
-- `preprocessing-polynomial-and-interaction-features` — Polynomial and interaction features (planned)
-- `preprocessing-scikit-learn-pipelines` — Scikit-learn pipelines (planned)
+- `preprocessing-feature-creation-selection-and-extraction` — Feature creation, selection and extraction (published)
+- `preprocessing-polynomial-and-interaction-features` — Polynomial and interaction features (published)
+- `preprocessing-scikit-learn-pipelines` — Scikit-learn pipelines (published)
 
 ## Track 7: Dimensionality Reduction
 

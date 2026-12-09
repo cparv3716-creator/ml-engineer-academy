@@ -2,9 +2,14 @@
 
 This directory is the educational content owned by Agent C. It contains a complete master taxonomy and an 18-week accelerated first-pass roadmap, plus an authored foundation. It is a growing curriculum, not a claim that every advanced track is finished.
 
-Current catalog: **18 tracks, 54 modules, 285 lesson entries: 89 published and 196 planned**. All catalog lessons in Development fundamentals (12), Python programming (31), Data tools and libraries (28), and EDA (12) are published. The six existing published lessons in other tracks are preserved. There are **200 structured exercises, 105 quiz questions, 5 published assessment assemblies, 6 runnable projects and 21 planned project specifications**. Counts exclude reused questions, mini-project prompts and interview prompts inside lessons.
+Current catalog: **18 tracks, 54 modules, 285 lesson entries: 135 published and 150 planned**.
 
-The 2026-12-09 publication session adds **65 published lessons**, reusing all ten editorial drafts and preserving their source history. All **232 published Python example blocks** execute successfully; the new public banks add 130 worked exercises and 65 explained MCQs. See [publication evidence](../../docs/curriculum/PYTHON_DATA_PUBLICATION.md). The earlier [integration status](INTEGRATION_STATUS.md) remains historical evidence.
+The Python/Data publication added 65 validated lessons, completing Development fundamentals, Python programming, Data tools and libraries, and EDA. See [publication evidence](../../docs/curriculum/PYTHON_DATA_PUBLICATION.md).
+
+The Mathematics/ML publication added 46 validated lessons, completing Mathematics, ML foundations and Preprocessing. See [publication evidence](../../docs/curriculum/math-ml/PUBLICATION.md).
+
+The original published lessons are preserved. Earlier editorial drafts and integration results are documented in [integration status](INTEGRATION_STATUS.md).
+
 
 ## Start learning
 
@@ -59,7 +64,8 @@ npm ci --ignore-scripts
 npm run check:mdx
 ```
 
-The checker compiles all 89 published lessons and zero pending editorial drafts with `remark-frontmatter`, `remark-math` and `rehype-katex`, rejects executable MDX expressions/JSX, and enables strict KaTeX errors. These dependencies belong solely to content validation. The unified frontend has its own Markdown/math renderer; this workflow does not wire the 285-entry catalog into that application or change its code. The owning frontend agent must review catalog loading and readiness adaptation separately.
+The checker compiles published lessons and pending editorial drafts using remark-frontmatter, remark-math and rehype-katex. It rejects unsupported executable MDX and enables strict KaTeX validation.
+
 
 `--execute` runs **trusted repository-authored examples locally**, each in a fresh global namespace in one worker process with a 60-second response timeout and exact stdout checks. The worker reuses imported libraries to avoid repeated startup costs; module caches are shared. `-I` isolates Python import/environment configuration; it is not an operating-system security sandbox. Never use this script to execute learner submissions or uploaded code. The API must continue to use its separately isolated runner. Assertion-based guide examples intentionally emit no output when successful; their text explains the computed values.
 
@@ -84,7 +90,8 @@ The visualization refuses to overwrite an existing file. The neural classifier p
 2. Edit `scripts/author_python.py` for the first-fortnight sources. Edit hand-authored guide MDX directly.
 3. Run `python scripts/rebuild.py` to regenerate the catalog, source-derived Python lessons, guide banks, project briefs, assessment packs, visible requirements and draft indexes. After a prerequisite-policy edit, also run `python scripts/audit_prerequisites.py` to refresh the complete review against the recorded integration baseline.
 4. Re-run all relevant checks and review the diff. These scripts replace their documented generated files; do not hand-edit those files and expect changes to survive regeneration.
-5. Publish only after explanation, worked solutions, assumptions, references and execution checks exist. A heading-count check cannot establish pedagogical quality; review the actual content.
+5. Mathematics and ML foundations author sources are `scripts/author_math_linear.py`, `author_math_calculus.py`, `author_math_statistics.py`, `author_ml_paradigms.py` and `author_ml_workflow.py`. The preprocessing sources are `author_preprocessing_missing.py` and `author_preprocessing_transforms.py`. Run the seven scripts in that order to reproduce the new lessons and their banks; the scoped publisher changes only assigned track entries and mirrors.
+6. Publish only after explanation, worked solutions, assumptions, references and execution checks exist. A heading-count check cannot establish pedagogical quality; review the actual content.
 
 `python scripts/rebuild.py` runs the complete offline regeneration sequence above. It does not refresh video observations or download datasets. Generated text uses UTF-8 with LF line endings across platforms.
 
@@ -92,7 +99,8 @@ Catalog regeneration preserves publication metadata and takes all prerequisite e
 
 ## Remaining gaps
 
-The complete master curriculum is **not fully authored**. The four assigned tracks are complete at the existing catalog granularity; 196 lessons in the other tracks remain planned, including substantial mathematics/statistics, classical ML, evaluation, deep learning, NLP/LLMs, specialized ML and operations material. The advanced foundation lessons do not replace those tracks. Twenty-one projects still require complete implementations and evaluation; weeks 3–18 need authored assessment packs; a full role-specific mock interview bank is pending. Four CampusX titles are verified, while playlist membership and broader mapping remain unresolved. Excel/openpyxl and Parquet/pyarrow round trips are now executed checks. Live deployment integrations, hosted notebook sign-in, editor GUI workflows and GPU execution have not been exercised.
+The master curriculum is not yet fully authored. 150 lessons remain planned. Remaining work includes classical ML, evaluation, deep learning, NLP, specialized ML and MLOps, along with unfinished projects and assessments. See individual publication reports for execution evidence and limitations.
+
 
 No frontend/backend files, root configuration or shared architecture are modified. No merge or push is performed by the curriculum workflow.
 

@@ -1,0 +1,162 @@
+---
+id: preprocessing-scikit-learn-pipelines
+title: "Scikit-learn pipelines"
+status: published
+---
+
+# Scikit-learn pipelines
+
+## Introduction
+
+A pipeline packages fitted transformations and an estimator into one learning procedure. Its main statistical value is that validation can refit every data-dependent step on the correct training rows.
+
+## Learning objectives
+
+- `preprocessing-scikit-learn-pipelines-apply`: derive training-only transformation flow and verify fold-specific fitted statistics
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `preprocessing-mean-median-and-mode-imputation`, `preprocessing-label-ordinal-and-one-hot-encoding`, `data-tools-scikit-learn`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+
+Correct preprocessing code can still leak if run before a split. A pipeline makes its fit boundary explicit and supports consistent inference with frozen fitted state.
+
+## Real-world motivation
+
+An Iris classifier can impute, scale, select features and fit a predictor within each fold. Target encoding needs its own inner cross-fitting, while the outer pipeline must still exclude outer validation labels.
+
+## Intuitive explanation
+
+Treat preprocessing as part of the model rather than a spreadsheet cleanup done once for everybody. Each validation experiment receives a fresh copy of the entire fitting recipe.
+
+## Detailed theory
+
+During fit, intermediate steps learn on training data and transform it before the final estimator fits. During prediction, fitted transforms apply without refitting. Cross-validation clones and fits the complete pipeline for each fold. Parameters use step-name namespaces for tuning. A pipeline cannot repair a leak already present in a raw feature or an inappropriate row split.
+
+## Mathematical formulation
+
+For training indices T, fit $\hat\phi_T=\operatorname{fitTransform}(X_T)$ and $\hat\theta_T=\operatorname{fit}(\hat\phi_T(X_T),y_T)$. Predict held-out V with $f_{\hat\theta_T}(\hat\phi_T(X_V))$, never a transformation fitted on V.
+
+## Explanation of every symbol
+
+$X_T,y_T$ are training features and targets, V validation indices, $\hat\phi_T$ fitted preprocessing map and $\hat\theta_T$ estimator state. The fitTransform notation denotes learning the transformation; its subsequent application uses the frozen fitted map.
+
+## Step-by-step derivation
+
+A fitted scaler mean is the training feature sum divided by training count. Including validation rows changes that mean, so the predictor now depends on validation inputs even if labels were excluded. Nesting the scaler inside a pipeline lets the cross-validation routine pass only training rows to its fit call. The estimator then sees training-transformed rows and predictions apply the same map to validation. This argument extends to imputation, projection and supervised selection, with appropriate nested fitting for target-derived transforms.
+
+## Solved numerical example
+
+Training features $(0,2)$ have mean 1 and scale 1; labels $(0,2)$ have mean 1. A centered regression has slope 1. A test input 100 transforms to 99, and prediction is $1+99=100$. Refitting a test-batch mean of 100 would transform it to zero and incorrectly predict 1.
+
+## Python implementation from scratch
+
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+train = np.array([0., 2.])
+y = np.array([0., 2.])
+mean, scale = train.mean(), train.std()
+Z = (train-mean)/scale
+intercept = y.mean()
+w = (Z@(y-intercept))/(Z@Z)
+test = np.array([100.])
+prediction = intercept+w*(test-mean)/scale
+np.testing.assert_allclose(prediction, [100.])
+assert mean == 1. and w == 1.
+```
+
+## NumPy implementation
+
+The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
+
+## Professional library implementation
+
+The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedKFold, cross_validate
+X, y = load_iris(return_X_y=True)
+folds = list(StratifiedKFold(3, shuffle=True, random_state=7).split(X, y))
+pipeline = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+result = cross_validate(pipeline, X, y, cv=folds, return_estimator=True)
+for fitted, (train, valid) in zip(result['estimator'], folds):
+    np.testing.assert_allclose(fitted[0].mean_, X[train].mean(axis=0))
+    assert set(train).isdisjoint(valid)
+```
+
+## Output interpretation
+
+Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
+
+## Visualization
+
+Draw three validation folds, each with its own fitted scaler and estimator. A held-out box enters only transform and predict arrows. Cross out a single globally fitted scaler feeding every fold.
+
+## Practical implications
+
+Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
+
+## Assumptions
+
+Steps implement appropriate fit/transform contracts. The splitter must reflect time, groups and deployment. A correct pipeline cannot make unavailable-at-inference features valid.
+
+## Advantages
+
+Pipelines improve reproducibility, fold isolation and consistent inference. Their cost is the sum of step costs per fit, multiplied by validation folds and tuning candidates.
+
+## Limitations
+
+Complex step combinations need schema and sparse/dense compatibility checks. Caching can reduce repeated work but must not change fitting semantics. Transformed feature interpretation may require explicit names.
+
+## Common mistakes
+
+Do not call a transformer’s fit on held-out rows before predict. Do not perform label-based selection outside the pipeline. Do not assume a pipeline prevents entity leakage in a row-random split.
+
+## Comparison with alternatives
+
+ColumnTransformer applies different recipes to feature subsets; Pipeline composes stages sequentially; nested validation evaluates a complete hyperparameter-selection process rather than one fixed fit.
+
+## Coding exercises
+
+Inspect each returned fold estimator’s scaler mean. Answer: it must equal the mean of that fold’s training indices, not the overall feature mean. The provided library check verifies this directly.
+
+## Mathematical exercises
+
+Why does separate fitting on the test batch change the toy prediction to 1? Answer: its own mean becomes 100, so the standardized value becomes zero and only the learned intercept remains.
+
+## Quiz with answer explanations
+
+Can a pipeline repair a feature containing future target information?
+
+A: Yes
+
+B: No
+
+Answer: B. It controls fitting boundaries but cannot redefine what information is available at prediction time.
+
+## Real-world mini-project
+
+Build a mixed-feature pipeline with imputation, encoding and a classifier. Audit fold-specific state, unknown categories and saved inference behavior. Use appropriate group or chronological splits if the simulated application requires them.
+
+## Interview questions
+
+Why tune pipeline step parameters together? Answer: representations and estimators interact, and validation must evaluate the complete procedure. What does cloning accomplish? Answer: each fold starts with independent unfitted state.
+
+## Revision summary
+
+Fit the entire recipe inside each training boundary. Apply frozen transforms consistently and audit both raw-feature provenance and split design.
+
+## Further reading
+
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
+- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

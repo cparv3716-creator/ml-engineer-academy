@@ -27,10 +27,18 @@ A prediction vector stored as a column has shape `(n,1)`, while targets may have
 ## Intuitive explanation
 Align the shapes at their right edges. Each dimension must be equal or one must be 1. A missing leading dimension behaves like a singleton. A singleton operand can supply the same value at each coordinate of the larger dimension; this is conceptual repetition, not necessarily a copied input buffer.
 
+### Guided teaching lab
+
+Broadcasting stretches compatible axes conceptually, but cannot know which entries represent the same observation. A perfectly legal operation can calculate the wrong comparisons.
+
 ## Detailed theory
 For `(3,2)` with `(2,)`, trailing dimensions are 2/2 and leading dimensions are 3/1, yielding `(3,2)`. For `(3,2)` with `(3,)`, trailing dimensions 2/3 conflict. To subtract one number per row, reshape the three values to `(3,1)`.
 
 Vectorization applies array operations to many elements through optimized kernels. It does not guarantee constant memory or automatic speedup. Chained expressions may allocate temporaries; `np.vectorize` wraps scalar Python calls for convenience and is not a general compiler. A broadcasted view can share storage and may be read-only, while a computed output still needs its own storage unless a suitable output buffer is used.
+
+### Guided teaching lab
+
+Compare shapes from the right; equal lengths or a length-one axis can align. Subtracting (3,1) from (3,) creates (3,3), pairing each prediction with every target. A matched residual vector requires matching one-dimensional shapes or matching column shapes before subtraction.
 
 ## Mathematical formulation
 Column centering is $C_{ij}=X_{ij}-\mu_j$. Matched mean squared error is $J=(1/n)\sum_i(y_i-p_i)^2$. Accidental pairwise subtraction instead forms $E_{ij}=y_j-p_i$, whose mean square averages n² comparisons rather than n matched comparisons.
@@ -41,8 +49,30 @@ $X$ is an n-by-d feature matrix, i indexes rows and j indexes features in the ce
 ## Step-by-step derivation
 For centering, keep the row axis and select each column's mean, hence shape `(d,)` broadcasts across n rows. For matched residuals, observation i must subtract prediction i, so both arrays must represent that same one-dimensional coordinate. A column prediction and row-shaped target instead introduce two independent axes. Write the desired residual shape `(n,)` before computing it and assert that invariant.
 
+### Guided mathematical steps
+
+**Step 1.** The accidental broadcast compares every target j with prediction i; these indices do not denote matched observations.
+
+$$R_{ij}=y_j-p_i$$
+
+**Step 2.** Square every cell of the three by three residual table and add the row totals.
+
+$$\sum_{i,j}R_{ij}^2=5+2+14=21$$
+
+**Step 3.** The accidental mean divides by nine comparisons.
+
+$$J_{\mathrm{broadcast}}=21/9=7/3$$
+
+**Step 4.** Matching each observation once produces the intended loss.
+
+$$J_{\mathrm{matched}}=(0^2+0^2+(-1)^2)/3=1/3$$
+
 ## Solved numerical example
 Targets [1,2,3] and predictions [1,2,4] have residuals [0,0,-1], giving MSE 1/3. With a column prediction, the first pairwise row is [0,1,2], the second [-1,0,1] and third [-3,-2,-1]. Their squared sum is 21, so the wrong mean is 21/9=7/3.
+
+### Guided teaching lab
+
+Targets [1,2,3] minus prediction rows [1],[2],[4] produce rows [0,1,2],[-1,0,1],[-3,-2,-1]. Squared row sums are five, two and fourteen; total twenty-one over nine cells gives 7/3. Matched residuals [0,0,-1] instead give 1/3.
 
 ## Python implementation from scratch
 ```python
@@ -53,6 +83,19 @@ matched = [actual-estimate for actual, estimate in zip(y, prediction, strict=Tru
 assert matched == [0., 0., -1.]
 assert sum(error*error for error in matched)/len(y) == 1/3
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Evaluate the right-hand side and bind `(y, prediction)` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 2: Test `len(y) != len(prediction) or not y` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 3: Raise `ValueError('equal nonempty sequences required')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+- Line 4: Evaluate the right-hand side and bind `matched` to its result. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
+- Line 5: Check the independently stated condition `matched == [0.0, 0.0, -1.0]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Check the independently stated condition `sum((error * error for error in matched)) / len(y) == 1 / 3`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## NumPy implementation
 ```python
@@ -78,6 +121,33 @@ else:
     raise AssertionError('incompatible shape accepted')
 ```
 
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `y` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Evaluate the right-hand side and bind `column` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 4: Evaluate the right-hand side and bind `wrong` to its result. This expression uses `subtract` on `y` and `column`; grouping and shapes determine the mathematical operation.
+- Line 5: Check the independently stated condition `wrong.shape == (3, 3)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+- Line 7: Evaluate the right-hand side and bind `prediction` to its result. Change the axis layout while preserving element count; the new shape is part of the contract.
+- Line 8: Check the independently stated condition `y.shape == prediction.shape`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 9: Evaluate the right-hand side and bind `residual` to its result. This expression uses `subtract` on `y` and `prediction`; grouping and shapes determine the mathematical operation.
+- Line 10: Check the independently stated condition `residual.shape == (3,)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 11: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+- Line 12: Evaluate the right-hand side and bind `x` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 13: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+- Line 14: Check the independently stated condition `np.broadcast_shapes((3, 1), (2,)) == (3, 2)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 15: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
+- Line 16: Call `np.broadcast_shapes` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 17: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
+- Line 18: Perform no operation in this branch; the surrounding handler or class still has the stated control-flow meaning.
+- Line 19: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
+- Line 20: Raise `AssertionError('incompatible shape accepted')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
 ## Professional library implementation
 An established metric can be an independent comparison after input alignment. Do not rely on library coercion as your only shape specification.
 
@@ -89,6 +159,19 @@ prediction = np.array([1., 2., 4.])
 assert y.ndim == prediction.ndim == 1
 np.testing.assert_allclose(mean_squared_error(y, prediction), 1/3)
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Import sklearn.metrics import mean_squared_error; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 3: Evaluate the right-hand side and bind `y` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 4: Evaluate the right-hand side and bind `prediction` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 5: Check the independently stated condition `y.ndim == prediction.ndim == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 Assertions pass silently. The pairwise calculation runs successfully yet differs by a factor of seven from the intended matched MSE in this example. An exception-free array operation is therefore insufficient evidence that the mathematics matches the task.
@@ -115,11 +198,19 @@ Outputs and intermediates can still be large. Shape compatibility does not estab
 ## Common mistakes
 Using list repetition as numerical scaling, treating `*` as matrix multiplication, flattening multi-output data indiscriminately and averaging an unintended n-by-n residual matrix can all yield wrong results.
 
+### Guided teaching lab
+
+An unexpected residual matrix can silently change your loss. Assert target and prediction shapes before computing it. np.vectorize is not a promise of a compiled high-performance numeric kernel.
+
 ## Comparison with alternatives
 An explicit loop is a useful reference implementation. Broadcasting suits regular numerical structure. Matrix multiplication performs contraction rather than elementwise expansion. Chunked computation trades some overhead for bounded intermediate memory.
 
 ## Coding exercises
 `broadcasting-coding`: subtract row means from a `(4,3)` matrix. Answer: use `x-x.mean(axis=1, keepdims=True)`; the means have shape `(4,1)`. Assert each output row has mean approximately zero and compare to a loop.
+
+### Guided teaching lab
+
+Center each row of a (4,3) matrix. Hint 1: row means reduce axis one. Hint 2: retain the length-one column axis. Worked solution: subtract x.mean(axis=1,keepdims=True), whose shape is (4,1). Assert row means near zero; a legal output shape alone is insufficient to verify intended alignment.
 
 ## Mathematical exercises
 `broadcasting-math`: what shape results from `(5,1,3)` and `(1,7,1)`? Answer: `(5,7,3)`. A float64 output has 105 cells and 840 data bytes. The actual memory footprint also includes object metadata and any temporaries.

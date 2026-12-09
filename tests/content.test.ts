@@ -85,6 +85,14 @@ describe("trusted MDX boundary", () => {
   ])("refuses executable or unapproved content: %s", (body) =>
     expect(() => parseTrustedLesson(source(body), "safe-lesson")).toThrow(),
   );
+  it("accepts Dockerfile fences as inert lesson content", () => {
+    expect(() =>
+      parseTrustedLesson(
+        source("```dockerfile\nFROM python:3.12-slim\n```"),
+        "safe-lesson",
+      ),
+    ).not.toThrow();
+  });
   it("keeps math and code as data and maps only approved components", () => {
     const content = parseTrustedLesson(
       source(

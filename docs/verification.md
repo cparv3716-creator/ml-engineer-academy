@@ -1,4 +1,53 @@
-# Milestone 2 verification - 8 December 2026
+# Unified repository integration verification - 9 December 2026
+
+The final full run from `integration/backend`, based on unified `academy/main`
+at `8a48ccb`, passed **118 tests, zero failed, zero skipped, in 194.41 seconds**.
+This includes 77 unit/contract tests and 41 live Docker/PostgreSQL/HTTP tests.
+All runner images were built from the unified checkout; development and test
+databases migrated to `0001 (head)`. FastAPI and the standalone reaper started
+from that checkout; health/readiness returned 200 on port 8001 (8000 was occupied
+by the prior backend worktree). Actual authenticated Python, C++ and Java calls
+read stdin and returned stdout `42`, exit 0, completed status and execution time.
+
+The added live cases cover CRUD and cross-owner denial for progress, quiz
+results, bookmarks, notes, study sessions and goals, profile persistence, private
+dataset bytes/metadata, and both 503 envelopes. Browser-facing preflight,
+Authorization/Content-Type, 401 and 429/Retry-After checks also passed. Existing
+compiler/runtime/timeout/artifact/output/isolation/admission/reaper checks passed.
+
+The first run had 110 passes and eight failures: enforced compiler deadlines,
+Docker SDK transport timeouts and an immediate cleanup assertion. The reapers
+subsequently cleared the remaining sandboxes. The unchanged full suite passed
+on the rerun; no limits were relaxed and no runtime source changed. Both reports
+are retained. This records local load sensitivity rather than hiding failures.
+
+See [integration status and exact PowerShell commands](backend/INTEGRATION_STATUS.md),
+[final JUnit](backend/evidence/integration/pytest.xml),
+[first JUnit](backend/evidence/integration/pytest-first.xml), and
+[environment/image/migration evidence](backend/evidence/integration/environment.json).
+Effective container snapshots and actual execution JSON are linked in the status
+record. No Academy sandbox containers remained after verification.
+
+The standalone reaper test was additionally repeated with all other known Academy
+API/reaper processes stopped: **1 passed in 16.37 seconds**, so another reaper
+could not satisfy its cleanup assertion. See
+[isolated report](backend/evidence/integration/reaper-isolated.xml).
+Afterward the unified worktree API/reaper replaced the prior development services
+on port 8000; [final service evidence](backend/evidence/integration/final-service.json)
+records healthy checks, matching live OpenAPI and zero remaining sandboxes.
+
+Ruff lint/format (43 files), `pip check`, Compose configuration and whitespace
+checks passed; OpenAPI regeneration produced no drift. Postman collection lint
+passed and its real local smoke run passed all four assertions across three
+requests on port 8001, exit 0. This session's local Postman run was available;
+the historical policy limitation below applies only to the earlier milestone.
+One Starlette/httpx deprecation warning remains. A real production identity
+provider, frontend browser sign-in flow, stronger sandbox runtime and deployed
+multi-host environment remain unverified. RS256 verification was exercised with
+ephemeral test-only signing keys, with no verifier bypass or development tokens.
+Docker shared-kernel limitations in [security](security.md) still apply.
+
+## Historical milestone 2 verification - 8 December 2026
 
 **Final result: 109 passed, zero failed, zero skipped, in 145.59 seconds.**
 This comprises 77 unit/contract tests and 32 real integration cases, including

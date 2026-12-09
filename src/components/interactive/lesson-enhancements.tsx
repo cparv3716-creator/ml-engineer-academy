@@ -49,6 +49,48 @@ export function EmbeddedInteractions({
 }
 export const sectionId = (title: string) =>
   title.toLowerCase().replaceAll(" ", "-");
+const stages = [
+  ["Objectives", "learning-objectives"],
+  ["Theory", "detailed-theory"],
+  ["Mathematics", "mathematical-formulation"],
+  ["Implementation", "python-implementation-from-scratch"],
+  ["Experiments", "embedded-learning"],
+  ["Practice", "interactive-practice"],
+  ["Revision", "revision-summary"],
+];
+export function LearningStages({
+  lessonId,
+  sections,
+}: {
+  lessonId: string;
+  sections: string[];
+}) {
+  const { progress } = useProgress(),
+    viewed = progress.sectionViews?.[lessonId] || [];
+  const available = stages.filter(
+    ([, id]) =>
+      ["embedded-learning", "interactive-practice"].includes(id) ||
+      sections.some((s) => sectionId(s) === id),
+  );
+  return (
+    <div className="learning-stage-strip">
+      <nav className="lesson-stage-nav" aria-label="Learning stages">
+        {available.map(([label, id]) => (
+          <a key={id} href={"#" + id}>
+            {label}
+          </a>
+        ))}
+      </nav>
+      <small>
+        {
+          viewed.filter((id) => sections.some((s) => sectionId(s) === id))
+            .length
+        }{" "}
+        / {sections.length} sections viewed · saved on this device
+      </small>
+    </div>
+  );
+}
 export function LessonNavigation({
   lessonId,
   sections,
@@ -88,15 +130,6 @@ export function LessonNavigation({
     });
     return () => observer.disconnect();
   }, [lessonId, sections, ready, update, progress.sectionViews]); // Persisted data hydrates before observation; no runtime starts here.
-  const stages = [
-    ["Objectives", "learning-objectives"],
-    ["Theory", "detailed-theory"],
-    ["Mathematics", "mathematical-formulation"],
-    ["Implementation", "python-implementation-from-scratch"],
-    ["Experiments", "embedded-learning"],
-    ["Practice", "interactive-practice"],
-    ["Revision", "revision-summary"],
-  ];
   return (
     <div>
       <p>
@@ -106,13 +139,6 @@ export function LessonNavigation({
         }{" "}
         / {sections.length} sections viewed · local reading progress
       </p>
-      <nav className="lesson-stage-nav" aria-label="Learning stages">
-        {stages.map(([label, id]) => (
-          <a key={id} href={"#" + id}>
-            {label}
-          </a>
-        ))}
-      </nav>
       <nav aria-label="Lesson sections">
         {sections.map((s) => (
           <a key={s} href={"#" + sectionId(s)}>

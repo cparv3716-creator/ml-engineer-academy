@@ -31,7 +31,7 @@ export function codeCompatibility(
         "Requires a native ML framework or accelerator. Run in a configured native CPython environment; GPU execution is not available here.",
     };
   if (
-    /\b(subprocess|multiprocessing|concurrent\.futures|venv|socket|psycopg|sqlalchemy|boto3|google\.colab|joblib\.load)\b|\b(__import__|eval|exec)\s*\(/.test(
+    /\b(subprocess|multiprocessing|concurrent\.futures|venv|socket|psycopg|sqlalchemy|boto3|google\.colab|joblib\.load)\b/.test(
       source,
     )
   )

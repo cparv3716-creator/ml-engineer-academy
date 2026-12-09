@@ -1,7 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import { loader } from "@monaco-editor/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLessonRuntime } from "./lesson-runtime";
 import { codeCompatibility } from "@/lib/code-compatibility";
 import type { ExecutionResult } from "@/lib/execution";
@@ -33,6 +33,8 @@ export function InlineCode({
 }) {
   const runtime = useLessonRuntime(),
     { theme, ready } = useProgress();
+  const alive = useRef(true),
+    runRef = useRef<() => void>(() => {});
   const [code, setCode] = useState(source),
     [stdin, setStdin] = useState(""),
     [result, setResult] = useState<ExecutionResult | null>(null),
@@ -43,13 +45,14 @@ export function InlineCode({
     originalCompatibility = codeCompatibility(language, source),
     editing = runtime.activeEditor === id,
     running = runtime.busy === id;
-  useEffect(
-    () => () => {
-      /* Lesson provider owns worker disposal. */
-    },
-    [],
-  );
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   async function run() {
+    if (!ready || runtime.busy || !compatibility.runnable) return;
     setResult(null);
     setStatus("Starting…");
     try {
@@ -58,18 +61,25 @@ export function InlineCode({
         language === "sql" ? "sql" : "python",
         code + (checks ? "\n" + checks : ""),
         stdin,
-        setStatus,
+        (message) => {
+          if (alive.current) setStatus(message);
+        },
       );
+      if (!alive.current) return;
       setResult(r);
       setStatus(r.exit_code === 0 ? "Completed" : "Execution error");
       onChecked?.(r.exit_code === 0);
     } catch (error) {
+      if (!alive.current) return;
       setStatus(
         error instanceof Error ? error.message : "Runtime unavailable.",
       );
       onChecked?.(false);
     }
   }
+  useEffect(() => {
+    runRef.current = run;
+  });
   return (
     <section
       className="inline-playground"
@@ -115,6 +125,12 @@ export function InlineCode({
           value={code}
           theme={theme === "dark" ? "vs-dark" : "vs-light"}
           onChange={(v) => setCode(v || "")}
+          onMount={(editor, monaco) => {
+            editor.addCommand(
+              monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter,
+              () => runRef.current(),
+            );
+          }}
           options={{
             minimap: { enabled: false },
             fontSize: 13,
@@ -140,16 +156,18 @@ export function InlineCode({
       {originalCompatibility.runnable ||
       ["python", "py", "sql"].includes(language) ? (
         <>
-          <details>
-            <summary>Standard input</summary>
-            <textarea
-              aria-label={`Standard input ${id}`}
-              value={stdin}
-              onChange={(e) => setStdin(e.target.value)}
-              disabled={!!runtime.busy}
-              rows={2}
-            />
-          </details>
+          {language !== "sql" && (
+            <details>
+              <summary>Standard input</summary>
+              <textarea
+                aria-label={`Standard input ${id}`}
+                value={stdin}
+                onChange={(e) => setStdin(e.target.value)}
+                disabled={!!runtime.busy || !compatibility.runnable}
+                rows={2}
+              />
+            </details>
+          )}
           <div className="interactive-controls">
             <button
               onClick={run}
@@ -177,7 +195,7 @@ export function InlineCode({
             >
               Reset code
             </button>
-            <span role="status">
+            <span role="status" title="Ctrl/Cmd + Enter runs the active editor">
               {running
                 ? status
                 : result

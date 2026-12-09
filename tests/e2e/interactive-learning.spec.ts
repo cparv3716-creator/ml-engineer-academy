@@ -35,7 +35,7 @@ test("gold standard: actual editable Python, reset, math, neuron, walkthrough an
   await cell.getByRole("button", { name: "Run Python", exact: true }).click();
   await expect(cell.getByRole("log")).toContainText("Changed output: 42");
   await edit(page, cell, 'print("Changed output:", 9)');
-  await cell.getByRole("button", { name: "Run Python", exact: true }).click();
+  await page.keyboard.press("Control+Enter");
   await expect(cell.getByRole("log")).toContainText("Changed output: 9");
   await cell.getByRole("button", { name: "Reset code" }).click();
   await expect(cell.locator(".monaco-editor")).toContainText("import math");
@@ -181,6 +181,16 @@ test("universal experiment selector executes actual DuckDB SQL and rejects nativ
     timeout: 150000,
   });
   await expect(sql.getByRole("log")).toContainText("9");
+  for (const [view, result] of [
+    ["1", "mean_value"],
+    ["2", "Alpha"],
+  ] as const) {
+    await page.getByLabel("View: 0 rows, 1 group means, 2 join").fill(view);
+    await sql.getByRole("button", { name: "Run SQL", exact: true }).click();
+    await expect(sql.getByRole("log")).toContainText(result, {
+      timeout: 150000,
+    });
+  }
   const cell = page.locator('[data-fence-id="fence-0"]');
   await edit(page, cell, "import torch\nprint(torch.cuda.is_available())");
   await expect(
@@ -190,10 +200,18 @@ test("universal experiment selector executes actual DuckDB SQL and rejects nativ
 });
 test("math and editors stay within mobile viewport in both themes", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openPage(page, route);
   await page.getByRole("button", { name: "Show all steps" }).click();
+  await expect(
+    page.getByRole("navigation", { name: "Learning stages" }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Learning stages" })
+      .getByRole("link", { name: "Experiments", exact: true }),
+  ).toHaveAttribute("href", "#embedded-learning");
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -206,4 +224,63 @@ test("math and editors stay within mobile viewport in both themes", async ({
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+  await page
+    .getByRole("region", { name: "Chain rule, one step at a time" })
+    .scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: testInfo.outputPath("interactive-math-dark-mobile.png"),
+  });
+});
+test("registered teaching models expose working controls and render without browser errors", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await openPage(page, "/lessons/python-variables");
+  const selector = page.getByLabel("Registered experiment");
+  await selector.selectOption("activation-functions");
+  await page
+    .getByLabel("Activation: 0 sigmoid, 1 ReLU, 2 tanh, 3 softplus")
+    .fill("1");
+  await expect(page.locator(".calculation-results")).toContainText("ReLU");
+  await selector.selectOption("learning-rate");
+  await expect(page.locator(".calculation-results")).toContainText(
+    "Learning rate: 0.100",
+  );
+  const ids = await selector
+    .locator("option")
+    .evaluateAll((options) =>
+      options.map((o) => (o as HTMLOptionElement).value),
+    );
+  for (const id of ids) {
+    await selector.selectOption(id);
+    await expect(page.locator(".registered-experiment")).toHaveAttribute(
+      "data-preset",
+      id,
+    );
+    if (!["single-neuron", "sql-operations"].includes(id))
+      await expect(page.locator(".js-plotly-plot")).toBeVisible({
+        timeout: 30000,
+      });
+  }
+  expect(errors).toEqual([]);
+});
+test("authored assessment browser selects real curriculum question IDs", async ({
+  page,
+}) => {
+  await openPage(page, "/assessments");
+  await page
+    .getByLabel("Assessment lesson")
+    .selectOption("deep-learning-backpropagation-and-chain-rule");
+  const quiz = page.locator('[data-question-id="backprop-quiz"]');
+  await quiz.getByLabel("no", { exact: true }).check();
+  await quiz.getByRole("button", { name: "Check answer" }).click();
+  await expect(quiz.getByRole("status")).toContainText("Correct.");
+  await page.getByLabel("Assessment lesson").selectOption("python-variables");
+  await expect(
+    page.locator('[data-question-id="python-variables-quiz"]'),
+  ).toBeVisible();
+  await expect(page.locator('[data-question-id="backprop-quiz"]')).toHaveCount(
+    0,
+  );
 });

@@ -123,6 +123,22 @@ describe("strict sidecar contract", () => {
   });
 });
 describe("experiment calculations", () => {
+  it("evaluates activations, empty tokenization and a learning-rate adaptation", () => {
+    expect(computeExperiment("activation-functions", 1, -2).metrics).toContain(
+      "At x=0: 0.0000",
+    );
+    expect(computeExperiment("activation-functions", 2, 0).metrics).toContain(
+      "At x=0: 0.0000",
+    );
+    expect(computeExperiment("tokenization", 0, 10, "   ").metrics).toContain(
+      "Tokens: 0",
+    );
+    expect(computeExperiment("learning-rate", 0.1, 0)).toEqual(
+      computeLab("Gradient descent", 20 * 0.1 - 4.1, 0),
+    );
+    expect(controlsFor("pca")[1].disabled).toBe(true);
+    expect(controlsFor("decision-trees")[0].disabled).toBe(true);
+  });
   it("computes and trains the worked sigmoid neuron correctly", () => {
     const g = neuron(2, 0, 0, 1);
     expect(g).toMatchObject({ p: 0.5, dw: -1, db: -0.5 });

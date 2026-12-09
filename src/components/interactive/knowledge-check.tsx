@@ -266,7 +266,7 @@ function WrittenPractice({ q }: { q: LessonQuestion }) {
       {progress.scores[q.id] !== undefined && (
         <p role="status">
           {backprop
-            ? "Deterministic checks passed"
+            ? "Previously passed deterministic checks saved locally"
             : "Practice completion recorded locally"}{" "}
           · {q.id}
         </p>

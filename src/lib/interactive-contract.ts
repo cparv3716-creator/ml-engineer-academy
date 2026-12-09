@@ -54,6 +54,8 @@ export interface LessonQuestion {
   learningObjective: string;
 }
 export const customExperimentIds = [
+  "activation-functions",
+  "learning-rate",
   "single-neuron",
   "variable-loop-tracing",
   "list-operations",

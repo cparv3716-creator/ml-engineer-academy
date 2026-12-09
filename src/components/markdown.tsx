@@ -5,6 +5,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import {
+  memo,
   createContext,
   useContext,
   useMemo,
@@ -113,7 +114,7 @@ const components: Components = {
     </a>
   ),
 };
-export function Markdown({
+export const Markdown = memo(function Markdown({
   children,
   interactive,
   codeFences,
@@ -145,4 +146,4 @@ export function Markdown({
       </div>
     </MarkdownContext.Provider>
   );
-}
+});

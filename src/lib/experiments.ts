@@ -5,6 +5,7 @@ import {
 } from "./interactive-contract";
 import { computeLab, type LabName, type LabResult } from "./labs";
 export interface Control {
+  disabled?: boolean;
   label: string;
   min: number;
   max: number;
@@ -19,6 +20,91 @@ const control = (
   initial = 1,
 ): Control => ({ label, min, max, step, initial });
 export const experimentControls: Record<string, [Control, Control]> = {
+  "activation-functions": [
+    control("Activation: 0 sigmoid, 1 ReLU, 2 tanh, 3 softplus", 0, 3, 1, 0),
+    control("Input shift", -4, 4, 0.1, 0),
+  ],
+  "learning-rate": [
+    control("Learning rate", 0.01, 1.2, 0.01, 0.1),
+    control("Initial weight", -4, 4, 0.1, 0),
+  ],
+  "loss-functions": [
+    control("Huber threshold magnitude"),
+    control("Reference residual", -4, 4, 0.1, 0),
+  ],
+  softmax: [control("Class A logit"), control("Class B logit", -4, 4, 0.1, 0)],
+  "bias-variance": [
+    control("Illustrative bias-decay control"),
+    control("Noise control: |B| / 10", -4, 4, 0.1, 0),
+  ],
+  "ridge-lasso": [
+    control("Penalty magnitude"),
+    control("Unregularized coefficient", -4, 4, 0.1, 0),
+  ],
+  knn: [
+    control("Neighbor-count control", -4, 4, 0.5, 0),
+    control("Query horizontal coordinate", -4, 4, 0.1, 0),
+  ],
+  "k-means": [
+    control("Cluster-count control", -1, 2, 1, 0),
+    control("Iteration-count control", -4, 4, 1, 0),
+  ],
+  pca: [
+    control("Projection angle offset", -4, 4, 0.1, 0),
+    { ...control("Not used in this model", 0, 1, 1, 0), disabled: true },
+  ],
+  "decision-trees": [
+    { ...control("Not used in this model", 0, 1, 1, 0), disabled: true },
+    control("Split threshold", -4, 4, 0.1, 0),
+  ],
+  "information-gain": [
+    { ...control("Not used in this model", 0, 1, 1, 0), disabled: true },
+    control("Split threshold", -4, 4, 0.1, 0),
+  ],
+  entropy: [
+    control("Probability control: (A + 4) / 8", -4, 4, 0.1, 0),
+    { ...control("Not used in this model", 0, 1, 1, 0), disabled: true },
+  ],
+  "random-forest": [
+    control("Number-of-stumps control", -4, 4, 0.5, 0),
+    control("Central split", -4, 4, 0.1, 0),
+  ],
+  svm: [
+    control("Margin scale magnitude"),
+    control("Boundary intercept", -4, 4, 0.1, 0),
+  ],
+  "confusion-matrix": [
+    control("Threshold control: (A + 4) / 8", -4, 4, 0.1, 0),
+    control("Score shift control: B × 0.03", -4, 4, 0.1, 0),
+  ],
+  "roc-curve": [
+    control("Threshold control: (A + 4) / 8", -4, 4, 0.1, 0),
+    control("Score shift control: B × 0.03", -4, 4, 0.1, 0),
+  ],
+  "precision-recall": [
+    control("Threshold control: (A + 4) / 8", -4, 4, 0.1, 0),
+    control("Score shift control: B × 0.03", -4, 4, 0.1, 0),
+  ],
+  "forward-propagation": [
+    control("Neuron weight"),
+    control("Neuron bias", -4, 4, 0.1, 0),
+  ],
+  backpropagation: [
+    control("Neuron weight"),
+    control("Neuron bias", -4, 4, 0.1, 0),
+  ],
+  convolution: [
+    control("Edge-kernel strength"),
+    control("Stride switch: 0 means 1, 1 means 2", 0, 1, 1, 0),
+  ],
+  attention: [
+    control("First query: second component × 2"),
+    control("Fourth query: first component × 2", -4, 4, 0.1, 0),
+  ],
+  "transformer-architecture": [
+    control("First query: second component × 2"),
+    control("Fourth query: first component × 2", -4, 4, 0.1, 0),
+  ],
   "variable-loop-tracing": [
     control("Loop iterations", 0, 10, 1, 4),
     control("Initial accumulator", -4, 4, 1, 0),
@@ -133,6 +219,8 @@ export function computeExperiment(
   b: number,
   text = "Machine learning is useful. Machine learning needs careful data.",
 ): LabResult {
+  if (id === "learning-rate")
+    return computeLab("Gradient descent", 20 * a - 4.1, b);
   if (Object.hasOwn(existingExperimentMap, id))
     return computeLab(
       existingExperimentMap[
@@ -144,9 +232,47 @@ export function computeExperiment(
   let data: Data[] = [],
     metrics: string[] = [],
     explanation = "";
-  const xlabel = "Step",
-    ylabel = "Value";
-  if (id === "variable-loop-tracing") {
+  const axes: Record<string, [string, string]> = {
+    "activation-functions": ["Input x", "Activation"],
+    "variable-loop-tracing": ["Iteration", "Accumulator"],
+    "list-operations": ["List index", "Value"],
+    "numpy-broadcasting": ["Column", "Row"],
+    "dataframe-filtering": ["Record ID", "Score"],
+    "groupby-aggregation": ["Group", "Selected statistic"],
+    "functions-derivatives": ["x", "Function / tangent value"],
+    "vector-operations": ["First coordinate", "Second coordinate"],
+    "matrix-transformations": ["First coordinate", "Second coordinate"],
+    "probability-distributions": ["Number of successes", "Probability"],
+    sampling: ["Draw number", "Uniform value"],
+    "central-limit-theorem": ["Sample mean", "Frequency"],
+    tokenization: ["Token index", "Character length"],
+    "embedding-similarity": ["First component", "Second component"],
+    chunking: ["Chunk index", "Character length"],
+    "retrieval-ranking": ["Document", "Lexical cosine similarity"],
+  };
+  const [xlabel, ylabel] = axes[id] || ["Step", "Value"];
+  if (id === "activation-functions") {
+    const x = Array.from({ length: 81 }, (_, i) => i / 10 - 4),
+      names = ["Sigmoid", "ReLU", "Tanh", "Softplus"];
+    const f = (v: number) =>
+      a === 0
+        ? neuron(0, 0, v, 0).p
+        : a === 1
+          ? Math.max(0, v)
+          : a === 2
+            ? Math.tanh(v)
+            : Math.max(0, v) + Math.log1p(Math.exp(-Math.abs(v)));
+    data = [
+      series(
+        x,
+        x.map((v) => f(v + b)),
+        names[a],
+      ),
+    ];
+    metrics = [`Activation: ${names[a]}`, `At x=0: ${f(b).toFixed(4)}`];
+    explanation =
+      "Choose a real activation function and shift its input. Sigmoid saturates between 0 and 1, ReLU clips negative inputs, tanh spans -1 to 1, and stable softplus smooths the positive-part shape. These curves are function evaluations, not a trained network.";
+  } else if (id === "variable-loop-tracing") {
     let total = b;
     const values = [total];
     for (let i = 1; i <= a; i++) {
@@ -360,7 +486,9 @@ export function computeExperiment(
   } else if (id === "tokenization") {
     const tokens =
       (a === 0
-        ? text.trim().split(/\s+/)
+        ? text.trim()
+          ? text.trim().split(/\s+/)
+          : []
         : text.match(/[\p{L}\p{N}]+|[^\s\p{L}\p{N}]/gu)) || [];
     metrics = [
       `Tokens: ${tokens.length}`,

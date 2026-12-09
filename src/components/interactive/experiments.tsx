@@ -4,6 +4,7 @@ import { experimentIds, type ExperimentId } from "@/lib/interactive-contract";
 import { computeExperiment, controlsFor, neuron } from "@/lib/experiments";
 import { Plot } from "../plot";
 import { InlineCode } from "./inline-code";
+import { useLessonRuntime } from "./lesson-runtime";
 export function SingleNeuron() {
   const [x, setX] = useState(2),
     [y, setY] = useState(1),
@@ -129,6 +130,7 @@ export function SingleNeuron() {
   );
 }
 function Calculation({ preset }: { preset: ExperimentId }) {
+  const runtime = useLessonRuntime();
   const controls = controlsFor(preset),
     [a, setA] = useState(controls[0].initial),
     [b, setB] = useState(controls[1].initial),
@@ -157,6 +159,9 @@ function Calculation({ preset }: { preset: ExperimentId }) {
           <label key={i}>
             {c.label}: {(i === 0 ? a : b).toFixed(c.step >= 1 ? 0 : 2)}
             <input
+              disabled={
+                c.disabled || (preset === "sql-operations" && !!runtime.busy)
+              }
               aria-label={c.label}
               type="range"
               min={c.min}

@@ -14,8 +14,12 @@ test("complete roadmap shows every module with published links only", async ({
   await openPage(page, "/roadmap");
   await expect(page.locator("[data-module-id]")).toHaveCount(54);
   await expect(page.locator(".track-group")).toHaveCount(18);
-  await expect(page.locator("a.lesson-row")).toHaveCount(allLessons.filter(l=>l.status==="published").length);
-  await expect(page.locator("div.lesson-row")).toHaveCount(allLessons.filter(l=>l.status==="planned").length);
+  await expect(page.locator("a.lesson-row")).toHaveCount(
+    allLessons.filter((l) => l.status === "published").length,
+  );
+  await expect(page.locator("div.lesson-row")).toHaveCount(
+    allLessons.filter((l) => l.status === "planned").length,
+  );
   await openPage(page, "/academy");
   await expect(page.locator("a.content-card")).toHaveCount(18);
   const planned = allLessons.find((l) => l.status === "planned")!;
@@ -31,7 +35,9 @@ test("actual MDX renders code, math and interactive regression", async ({
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await openPage(page, "/lessons/python-variables");
-  await expect(page.locator(".prose")).toContainText("Variables");
+  await expect(page.locator(".lesson-article > .prose").first()).toContainText(
+    "Variables",
+  );
   await expect(
     page.getByRole("button", { name: "Copy code" }).first(),
   ).toBeVisible();

@@ -1,5 +1,7 @@
 # Validation report
 
+The current interactive-engine validation is recorded in [INTERACTIVE_DELIVERY.md](INTERACTIVE_DELIVERY.md). The reports below are retained as historical evidence.
+
 This is the historical MVP report. See [INTEGRATION_STATUS.md](INTEGRATION_STATUS.md) for the 9 December unified-curriculum integration results (103 unit/component tests, an additional optional HTTP simulation test, and 18 production browser workflows).
 
 Verified on 8 December 2026, using Node 24 on Windows. No backend or AI service was connected.

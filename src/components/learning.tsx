@@ -7,9 +7,10 @@ import {
 import {
   EmbeddedInteractions,
   LessonNavigation,
+  LearningStages,
 } from "./interactive/lesson-enhancements";
 import { AuthoredPractice } from "./interactive/knowledge-check";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -304,6 +305,11 @@ export function Lesson({
   content: LessonContent;
 }) {
   const { progress, update } = useProgress();
+  const walkthroughs = useMemo(
+    () =>
+      content.interactions?.blocks.filter((b) => b.kind === "codeWalkthrough"),
+    [content.interactions],
+  );
   const bookmarked = progress.bookmarks.includes(lesson.id),
     completed = progress.completed.includes(lesson.id);
   function toggle(key: "completed" | "bookmarks") {
@@ -338,15 +344,17 @@ export function Lesson({
         <div className="lesson-layout">
           <div>
             <article className="panel lesson-article">
+              <LearningStages
+                lessonId={lesson.id}
+                sections={content.sections}
+              />
               <SessionControls />
               {content.blocks.map((block, i) =>
                 block.type === "markdown" ? (
                   <Markdown
                     key={i}
                     codeFences={block.fences}
-                    walkthroughs={content.interactions?.blocks.filter(
-                      (b) => b.kind === "codeWalkthrough",
-                    )}
+                    walkthroughs={walkthroughs}
                   >
                     {block.source}
                   </Markdown>

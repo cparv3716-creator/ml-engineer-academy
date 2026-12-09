@@ -66,7 +66,7 @@ self.onmessage = async ({ data: { code, stdin, isolated } }) => {
       preview.destroy();
     } else if(value&&typeof value.tolist==='function'&&typeof value.shape!=='undefined'&&Number(value.size)<=400){
       const values=value.tolist(),shape=value.shape;
-      artifacts.push({type:'array',data:JSON.stringify({shape:shape.toJs(),values:values.toJs?values.toJs():values})});
+      artifacts.push({type:'array',data:JSON.stringify({shape:shape.toJs(),values:values.toJs?values.toJs():values},(_,v)=>typeof v==='bigint'?v.toString():typeof v==='number'&&!Number.isFinite(v)?String(v):v)});
       values.destroy?.();shape.destroy?.();
     } else if (value !== undefined && value !== null) {
       stdout +=

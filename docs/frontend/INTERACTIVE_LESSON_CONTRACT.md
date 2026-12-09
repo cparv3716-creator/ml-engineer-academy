@@ -110,3 +110,50 @@ Until curriculum-owned sidecars arrive, `src/lib/backprop-companion.ts` supplies
 ## Extending safely
 
 A curriculum author can add any validated sidecar using registered blocks/presets without touching frontend code. A new kind or calculation requires a reviewed registry/type/validator/renderer change plus tests. Keep native requirements explicit, include a data/parameter explanation and a hand-checkable result, and never execute content-supplied JavaScript. Content changes require rebuild/redeployment to refresh prerendered routes and cached question-bank metadata.
+
+## Registered preset inventory
+
+- `activation-functions`
+- `learning-rate`
+- `single-neuron`
+- `variable-loop-tracing`
+- `list-operations`
+- `numpy-broadcasting`
+- `dataframe-filtering`
+- `groupby-aggregation`
+- `sql-operations`
+- `functions-derivatives`
+- `vector-operations`
+- `matrix-transformations`
+- `probability-distributions`
+- `sampling`
+- `central-limit-theorem`
+- `tokenization`
+- `embedding-similarity`
+- `chunking`
+- `retrieval-ranking`
+- `linear-regression`
+- `gradient-descent`
+- `logistic-regression`
+- `loss-functions`
+- `softmax`
+- `bias-variance`
+- `ridge-lasso`
+- `knn`
+- `k-means`
+- `pca`
+- `decision-trees`
+- `entropy`
+- `information-gain`
+- `random-forest`
+- `svm`
+- `confusion-matrix`
+- `roc-curve`
+- `precision-recall`
+- `forward-propagation`
+- `backpropagation`
+- `convolution`
+- `attention`
+- `transformer-architecture`
+
+There are 42 registered presets. `learning-rate` adapts the existing gradient-descent calculation; it does not duplicate the optimizer. `activation-functions` compares sigmoid, ReLU, tanh and stable softplus. Labels explain each legacy model parameter, and unused legacy parameters are disabled. The Random Forest view remains a deterministic stump-voting illustration; transformer architecture isolates attention, not a complete trained transformer.

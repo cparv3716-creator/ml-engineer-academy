@@ -146,3 +146,18 @@ Fifteen new CPU blocks and fifteen worked items. Validation: 257 blocks, 102 cat
 plus ten draft compilations, 53 tests passed. Local pointer changes and point-in-time
 SQL joins are actually checked; distributed rollout and external stores are not claimed.
 Next: thirteen portfolio lessons and complete offline capstones with observed results.
+
+## Batch 13 — seven portfolio lessons and ten complete capstones
+
+Published Python, analysis, SQL, regression, classification, clustering and NLP
+portfolio units. Eighty-five new lessons; catalog 109 published, 176 planned.
+Twenty-one new example blocks and 21 worked items. Ten additional complete offline
+capstones have runnable code, READMEs, dataset descriptions, actual result records,
+extensions and interview guidance. Project library: 37 entries, sixteen runnable,
+21 earlier specifications still planned. No pending real-data or deployment project
+was silently replaced or marked complete.
+
+Validation: 278 trusted blocks passed; 109 catalog plus ten draft sources compiled;
+56 tests passed, including actual capstone execution and cross-implementation
+parity. Recorded sentiment macro F1 is 0.5, with negation errors preserved rather
+than hidden. Actual results: references/portfolio-results.json.

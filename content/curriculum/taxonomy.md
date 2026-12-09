@@ -468,13 +468,13 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Practice projects
 
-- `portfolio-python-projects` — Python projects (planned)
-- `portfolio-data-analysis-projects` — Data analysis projects (planned)
-- `portfolio-sql-projects` — SQL projects (planned)
-- `portfolio-regression-projects` — Regression projects (planned)
-- `portfolio-classification-projects` — Classification projects (planned)
-- `portfolio-clustering-projects` — Clustering projects (planned)
-- `portfolio-nlp-projects` — NLP projects (planned)
+- `portfolio-python-projects` — Python projects (published)
+- `portfolio-data-analysis-projects` — Data analysis projects (published)
+- `portfolio-sql-projects` — SQL projects (published)
+- `portfolio-regression-projects` — Regression projects (published)
+- `portfolio-classification-projects` — Classification projects (published)
+- `portfolio-clustering-projects` — Clustering projects (published)
+- `portfolio-nlp-projects` — NLP projects (published)
 - `portfolio-deep-learning-projects` — Deep Learning projects (planned)
 - `portfolio-time-series-projects` — Time Series projects (planned)
 - `portfolio-production-ml-projects` — Production ML projects (planned)

@@ -156,15 +156,15 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Data understanding
 
-- `eda-data-types-and-dataset-understanding` — Data types and dataset understanding (planned)
-- `eda-data-quality` — Data quality (planned)
-- `eda-missing-data` — Missing data (planned)
-- `eda-outliers-and-distribution-analysis` — Outliers and distribution analysis (planned)
+- `eda-data-types-and-dataset-understanding` — Data types and dataset understanding (published)
+- `eda-data-quality` — Data quality (published)
+- `eda-missing-data` — Missing data (published)
+- `eda-outliers-and-distribution-analysis` — Outliers and distribution analysis (published)
 
 ### Exploration
 
-- `eda-univariate-analysis` — Univariate analysis (planned)
-- `eda-bivariate-analysis` — Bivariate analysis (planned)
+- `eda-univariate-analysis` — Univariate analysis (published)
+- `eda-bivariate-analysis` — Bivariate analysis (published)
 - `eda-multivariate-analysis` — Multivariate analysis (planned)
 - `eda-skewness-and-kurtosis` — Skewness and kurtosis (planned)
 - `eda-correlation-and-covariance` — Correlation and covariance (planned)

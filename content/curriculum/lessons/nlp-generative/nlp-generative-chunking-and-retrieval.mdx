@@ -1,0 +1,133 @@
+---
+id: nlp-generative-chunking-and-retrieval
+title: "Chunking and retrieval: preserve evidence boundaries and provenance"
+status: published
+---
+
+# Chunking and retrieval: preserve evidence boundaries and provenance
+
+## Introduction
+Chunking divides documents into retrievable units. The unit must be small enough to search and place in context, yet large enough to retain the evidence needed for an answer. Stable identifiers and source offsets make retrieved text inspectable and maintainable.
+
+## Learning objectives
+- `nlp-generative-chunking-and-retrieval-apply`: implement bounded overlapping chunks, calculate window count and evaluate evidence fragmentation versus context cost.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `nlp-generative-bag-of-words-and-tf-idf`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Whole documents may exceed model context or dilute ranking with unrelated sections. Very short fragments may omit conditions, headings or definitions. Chunking is a retrieval design choice rather than a universal fixed number of characters.
+
+## Real-world motivation
+A policy statement can span a heading, a condition and an exception. Splitting after the condition may cause retrieval to return an apparently broad rule without its limiting exception.
+
+## Intuitive explanation
+Cut a manual into cards that remain understandable on their own, then attach the page and revision to every card. Overlap can preserve boundary-spanning sentences, but duplicates consume search and context capacity.
+
+## Detailed theory
+Token-based windows align budgets with the model tokenizer; character windows do not guarantee token limits. Structural splitting can respect headings or paragraphs, with fallback splitting for oversized sections. Overlap changes stride and creates correlated chunks. Store document ID, revision, ordinal and source offsets; update/delete must replace the right version rather than appending stale duplicates. Deduplicate or diversify retrieved neighbors so overlapping windows do not crowd out other evidence. Relevance labels should allow multiple chunks containing the same evidence without inflating recall through duplicate counting. The core lab uses whitespace tokens and explicitly does not claim a production tokenizer.
+
+## Mathematical formulation
+For token length T, window width W and overlap O with $0\leq O<W$, stride is $S=W-O$. With no redundant final window, chunk count is one for $0<T\leq W$, otherwise $1+\lceil(T-W)/S\rceil$; empty input yields zero chunks.
+
+## Explanation of every symbol
+T counts source tokens, W maximum chunk width, O overlap and S positive stride. Start/end offsets refer to the original token sequence in this lab. A real parser must state whether offsets count characters, bytes or tokenizer positions.
+
+## Step-by-step derivation
+Emit the first W-token window. If it reaches the end, stop. Otherwise move forward by W-O and emit the next bounded window. Repeat until a window reaches the end. The ceiling counts additional strides needed to cover the remaining T-W tokens. Stopping immediately avoids redundant windows that contain only the already-covered tail.
+
+## Solved numerical example
+For tokens a through j, T=10, W=4 and O=1 give stride three and windows [a,b,c,d], [d,e,f,g], [g,h,i,j]. There are three chunks and twelve total stored token occurrences because overlap duplicates two tokens.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def chunks(tokens,width,overlap):
+    if type(width) is not int or type(overlap) is not int or not 0<=overlap<width: raise ValueError('window')
+    out=[]; start=0
+    while start<len(tokens):
+        end=min(start+width,len(tokens)); out.append((start,end,tokens[start:end]))
+        if end==len(tokens): break
+        start+=width-overlap
+    return out
+out=chunks(list('abcdefghij'),4,1)
+assert [(a,b) for a,b,_ in out]==[(0,4),(3,7),(6,10)]
+assert chunks([],4,1)==[] and len(chunks(list('abcd'),4,1))==1
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+covered=np.zeros(10,dtype=int)
+for start,end in [(0,4),(3,7),(6,10)]: covered[start:end]+=1
+assert (covered>=1).all() and covered.sum()==12
+assert (covered>1).sum()==2
+```
+
+## Professional library implementation
+Use the actual encoder tokenizer to count production tokens, and a tested parser for source structure. Python standard-library hashing can create revision-sensitive content identifiers without an external service.
+
+```python
+import hashlib
+def chunk_id(doc,revision,start,end):
+    payload=f"{doc}|{revision}|{start}|{end}".encode()
+    return hashlib.sha256(payload).hexdigest()
+assert chunk_id("policy","v1",0,4)!=chunk_id("policy","v2",0,4)
+assert chunk_id("policy","v1",0,4)==chunk_id("policy","v1",0,4)
+```
+
+## Output interpretation
+The windows cover every source token, overlap exactly where intended and stop without redundant tails. The hash distinguishes revisions but is not an authorization mechanism or proof that source content is unchanged.
+
+## Visualization
+```text
+document + revision -> structure-aware spans -> bounded chunks + offsets -> index -> diverse evidence set
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Evaluate multiple chunk strategies with fixed queries and gold evidence. Track retrieval recall, duplicate context, answer support and actual tokenizer lengths. Preserve source references through every transformation.
+
+## Assumptions
+The lab source is an ordered reusable token list. Overlap is smaller than width, guaranteeing progress. Real documents need parsing and layout policies beyond whitespace.
+
+## Advantages
+Bounded chunks make context budgeting predictable. Overlap can preserve boundary evidence and offsets enable inspection.
+
+## Limitations
+No window size is universally best. Overlap increases storage and can duplicate retrieval hits; structural splitting depends on parser quality.
+
+## Common mistakes
+Allowing overlap at least width creates a nonprogressing loop. Losing revisions, mixing offset units and counting duplicate overlapping evidence as distinct relevant facts distort retrieval.
+
+## Comparison with alternatives
+Fixed windows are simple; sentence or paragraph chunks preserve structure; parent-child retrieval can search small units and supply larger supporting context.
+
+## Coding exercises
+Use W=4 and O=0 for ten tokens. Answer: windows start at 0,4,8 and end at 4,8,10. The final short chunk is valid and every token is covered once.
+
+## Mathematical exercises
+For T=11,W=4,O=1, how many chunks? Answer: 1+ceil(7/3)=4; the last window starts at nine and contains two tokens.
+
+## Quiz with answer explanations
+Does a 1000-character window guarantee at most 1000 model tokens? A: yes; B: no. Answer B. Character and tokenizer units differ, including byte and special-token behavior.
+
+## Real-world mini-project
+Build a chunking experiment over authored policies containing boundary-spanning exceptions. Deliver stable IDs, offset reconstruction tests, revision replacement, retrieval comparisons and examples where isolated fragments change meaning.
+
+## Interview questions
+Why overlap? Answer: to retain boundary context, at the cost of duplication. Why keep source offsets? Answer: to reconstruct and inspect the original supporting span.
+
+## Revision summary
+Chunking balances evidence integrity and retrieval/context budgets. Enforce progress, coverage, provenance and duplicate-aware evaluation.
+
+## Further reading
+- [Python hashlib](https://docs.python.org/3/library/hashlib.html).
+- [Transformers tokenizers](https://huggingface.co/docs/transformers/main_classes/tokenizer).

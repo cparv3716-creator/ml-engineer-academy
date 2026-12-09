@@ -1,0 +1,133 @@
+---
+id: nlp-generative-llm-deployment
+title: "LLM deployment: request budgets, batching and observable serving"
+status: published
+---
+
+# LLM deployment: request budgets, batching and observable serving
+
+## Introduction
+Deploying a language model means serving bounded requests under latency, memory and reliability constraints. Tokenization, generation, queueing and model state all affect capacity. A local budget simulator can establish correct arithmetic before any expensive model server is launched.
+
+## Learning objectives
+- `nlp-generative-llm-deployment-apply`: estimate KV-cache size, enforce input/output token budgets and distinguish prefill, decode and end-to-end latency.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `nlp-generative-llm-fundamentals-and-tokenization`, `mlops-batch-inference-and-real-time-inference`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A model that fits once in memory may still fail under concurrent requests or long outputs. Serving needs admission control, bounded work, compatible artifacts and a rollback plan, not just a call to generate.
+
+## Real-world motivation
+An internal assistant may receive short questions and long document contexts simultaneously. Without token budgets and queue limits, a few long requests can exhaust memory or delay all users.
+
+## Intuitive explanation
+A request first reads its supplied context, then writes new tokens one at a time. Cached keys and values save repeated work but occupy memory for every active token. The queue and cache are shared capacity, so request size matters.
+
+## Detailed theory
+Prefill processes prompt tokens; autoregressive decode extends the sequence and commonly uses a KV cache. Time to first token includes queueing and prefill, while inter-token latency describes ongoing decode. Continuous batching can admit or finish requests dynamically, with scheduler-specific tradeoffs. Quantization reduces selected storage/compute costs but needs quality and hardware checks. Cache size depends on layers, key/value heads, head width, token count, dtype and active sequences. Grouped-query attention uses fewer KV heads than query heads. Context budgets must reserve generated tokens and special-template overhead. Serving artifacts include model, tokenizer, generation configuration and preprocessing version. No actual endpoint or cloud deployment is created by this content lab.
+
+## Mathematical formulation
+An approximate uncompressed KV-cache byte count is $B=2LHTds$, where L is layer count, H KV-head count, T cached tokens across active sequences, d head width and s bytes per scalar. The factor two stores keys and values. Actual allocation adds implementation overhead.
+
+## Explanation of every symbol
+B is cache bytes, not total model memory. L,H,d describe architecture, T sums active cached token positions and s follows cache dtype. Query-head count may differ from H. Weights, activations, workspaces and allocator overhead are additional memory components.
+
+## Step-by-step derivation
+Each layer stores one key vector and one value vector for each KV head and token. Multiply two tensors by layers, heads, head width, token positions and bytes per element. For admission control, count actual tokenized prompt plus maximum new tokens and compare with context and cache budgets. Reject or queue bounded work before generation rather than waiting for an out-of-memory error.
+
+## Solved numerical example
+With two layers, two KV heads, head width four, sixteen cached tokens and two bytes per scalar, cache size is 2*2*2*16*4*2=1024 bytes. This tiny example excludes weights and overhead. A context limit of 128 with a 100-token prompt leaves at most 28 tokens before template overhead.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def kv_bytes(layers,heads,tokens,width,bytes_per_scalar):
+    values=[layers,heads,tokens,width,bytes_per_scalar]
+    if any(type(v) is not int or v<0 for v in values): raise ValueError('nonnegative integers')
+    return 2*layers*heads*tokens*width*bytes_per_scalar
+assert kv_bytes(2,2,16,4,2)==1024
+def admitted(prompt,new,limit): return prompt>=0 and new>=0 and prompt+new<=limit
+assert admitted(100,28,128) and not admitted(100,29,128)
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+prompt=np.array([20,60,100]); reserve=np.array([20,20,40]); limit=128
+eligible=prompt+reserve<=limit
+assert eligible.tolist()==[True,True,False]
+queue_ms=np.array([5.,20.]); prefill_ms=np.array([10.,30.])
+np.testing.assert_allclose(queue_ms+prefill_ms,[15.,50.])
+```
+
+## Professional library implementation
+Transformers can test generation mechanics with a tiny random local model. It downloads no weights, produces no meaningful language and is not a production server. A real pretrained deployment may need a GPU or substantial CPU memory; benchmark its chosen runtime explicitly.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+from transformers import GPT2Config, GPT2LMHeadModel
+cfg=GPT2Config(vocab_size=20,n_positions=16,n_embd=16,n_layer=1,n_head=2,bos_token_id=1,eos_token_id=2,pad_token_id=0)
+model=GPT2LMHeadModel(cfg).eval()
+ids=torch.tensor([[1,3,4]])
+with torch.no_grad(): out=model.generate(ids,attention_mask=torch.ones_like(ids),max_new_tokens=2,do_sample=False)
+assert 3<=out.shape[1]<=5
+```
+
+## Output interpretation
+The arithmetic checks request bounds and an idealized cache estimate. The latency values are supplied synthetic measurements, not benchmark results. The optional random generator tests output-length bounds only.
+
+## Visualization
+```text
+authenticate -> tokenize / budget -> bounded queue -> prefill -> cached decode -> stream / validate -> metrics
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Record latency percentiles, throughput, queue depth, memory, generated-token counts, errors and task quality. Pin artifacts, load-test realistic request lengths and retain a rollback-compatible serving revision.
+
+## Assumptions
+The cache formula assumes a conventional dense uncompressed representation with stated KV heads and dtype. Runtime paging, quantization and parallelism change allocation details.
+
+## Advantages
+Explicit admission control makes resource demand inspectable. Separate prefill/decode metrics help identify whether long contexts, generation or queueing dominate delays.
+
+## Limitations
+A formula is not a capacity benchmark. Hardware kernels, batching, allocator behavior and output-length distributions affect actual performance and reliability.
+
+## Common mistakes
+Counting only weight memory, using query heads instead of KV heads, forgetting prompt-template tokens and claiming a random-model script is a deployed service misrepresent readiness.
+
+## Comparison with alternatives
+Managed APIs outsource model serving but retain application budgets and evaluation responsibilities. Self-hosting exposes more runtime control and operational work.
+
+## Coding exercises
+Double active cached tokens with every other cache parameter fixed. Answer: ideal cache bytes double. Separately measure whether runtime allocation follows the estimate under its paging policy.
+
+## Mathematical exercises
+If queue time is 20 ms and prefill is 30 ms, can time to first token be reported as 30 ms end to end? Answer: no. At least 50 ms has elapsed before additional transport and first-token overhead.
+
+## Quiz with answer explanations
+Does the KV-cache estimate include model weight memory? A: yes; B: no. Answer B. Weights and other runtime allocations are separate capacity components.
+
+## Real-world mini-project
+Build an offline request-budget simulator with prompt lengths, output reserves, a bounded queue and a mock timing trace. Deliver rejection tests, memory estimates and a deployment checklist. Add real runtime measurements only after a documented optional model-serving run.
+
+## Interview questions
+Why separate prefill and decode? Answer: their workloads and bottlenecks differ. Why bound output tokens? Answer: generation length affects latency, cache use and capacity for other requests.
+
+## Revision summary
+Serving quality requires token budgets, queue controls, compatible artifacts and measured resource use. Distinguish formulas, simulations and actual deployment evidence.
+
+## Further reading
+- [Transformers KV-cache guidance](https://huggingface.co/docs/transformers/kv_cache).
+- [Transformers generation](https://huggingface.co/docs/transformers/main_classes/text_generation).

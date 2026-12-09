@@ -371,18 +371,18 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 - `nlp-generative-transformers-and-bert` — Transformers and BERT (published)
 - `nlp-generative-llm-fundamentals-and-tokenization` — LLM fundamentals and tokenization (published)
 - `nlp-generative-attention-and-pretraining` — Attention and pretraining (published)
-- `nlp-generative-fine-tuning` — Fine-tuning (planned)
-- `nlp-generative-prompt-engineering` — Prompt engineering (planned)
+- `nlp-generative-fine-tuning` — Fine-tuning (published)
+- `nlp-generative-prompt-engineering` — Prompt engineering (published)
 
 ### Retrieval systems
 
-- `nlp-generative-semantic-search-and-vector-databases` — Semantic search and vector databases (planned)
-- `nlp-generative-rag-architecture` — RAG architecture (planned)
-- `nlp-generative-chunking-and-retrieval` — Chunking and retrieval (planned)
-- `nlp-generative-reranking` — Reranking (planned)
+- `nlp-generative-semantic-search-and-vector-databases` — Semantic search and vector databases (published)
+- `nlp-generative-rag-architecture` — RAG architecture (published)
+- `nlp-generative-chunking-and-retrieval` — Chunking and retrieval (published)
+- `nlp-generative-reranking` — Reranking (published)
 - `nlp-generative-rag-evaluation` — RAG evaluation (published)
-- `nlp-generative-hallucinations-and-guardrails` — Hallucinations and guardrails (planned)
-- `nlp-generative-llm-deployment` — LLM deployment (planned)
+- `nlp-generative-hallucinations-and-guardrails` — Hallucinations and guardrails (published)
+- `nlp-generative-llm-deployment` — LLM deployment (published)
 
 ## Track 14: Specialized ML
 

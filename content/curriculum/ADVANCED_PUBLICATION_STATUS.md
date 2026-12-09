@@ -55,3 +55,17 @@ and 53 tests passed. Added twenty CPU blocks and 24 worked assessment items.
 Synthetic embeddings, random architecture configs and tiny corpora are explicitly
 distinguished from useful pretrained-model results. Current work: remaining eight
 adaptation/retrieval/serving lessons, including LoRA and QLoRA in fine-tuning.
+
+## Batch 4 — complete NLP and Generative AI track
+
+Published fine-tuning/LoRA/QLoRA, prompt engineering, semantic search/vector
+databases, RAG architecture, chunking/retrieval, reranking, hallucinations/guardrails
+and LLM deployment. All 17 NLP/Generative AI entries are published, including the
+existing RAG evaluation lesson. Thirty-two newly published lessons total.
+Catalog: 56 published, 229 planned. Added twenty CPU checks and 24 worked items.
+Validation: 140 executed blocks, strict compilation of 56 catalog plus ten draft
+sources, 53 tests passed. Optional model examples remain transparently unexecuted.
+Extractive retrieval, synthetic metrics and resource simulations are explicitly
+distinguished from live generation, semantic benchmarks and deployed services.
+
+Next batch: computer vision and time-series foundations in Specialized ML.

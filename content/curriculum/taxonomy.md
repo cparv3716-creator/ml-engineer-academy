@@ -165,12 +165,12 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 - `eda-univariate-analysis` — Univariate analysis (published)
 - `eda-bivariate-analysis` — Bivariate analysis (published)
-- `eda-multivariate-analysis` — Multivariate analysis (planned)
-- `eda-skewness-and-kurtosis` — Skewness and kurtosis (planned)
-- `eda-correlation-and-covariance` — Correlation and covariance (planned)
-- `eda-visualization` — Visualization (planned)
+- `eda-multivariate-analysis` — Multivariate analysis (published)
+- `eda-skewness-and-kurtosis` — Skewness and kurtosis (published)
+- `eda-correlation-and-covariance` — Correlation and covariance (published)
+- `eda-visualization` — Visualization (published)
 - `eda-data-leakage` — Data leakage (published)
-- `eda-eda-reports` — EDA reports (planned)
+- `eda-eda-reports` — EDA reports (published)
 
 ## Track 5: Machine Learning Fundamentals
 

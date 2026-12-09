@@ -1,0 +1,131 @@
+---
+id: specialized-forecasting-and-evaluation
+title: "Forecast evaluation: rolling origins, horizons and honest baselines"
+status: published
+---
+
+# Forecast evaluation: rolling origins, horizons and honest baselines
+
+## Introduction
+A forecast is made at an origin using only information available then. Evaluation must reproduce that situation at relevant horizons. Random row splits and one aggregate score can conceal leakage, horizon degradation or unstable performance.
+
+## Learning objectives
+- `specialized-forecasting-and-evaluation-apply`: construct rolling-origin evaluation, compute horizon errors and compare naive forecasts under an explicit protocol.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `specialized-lag-features`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Forecast deployment repeatedly predicts the future from changing history. A single random holdout cannot represent the chronology or repeated updates of that process.
+
+## Real-world motivation
+An inventory system may need one-day and seven-day forecasts with different cost consequences. A model that performs well tomorrow can still be poor at the ordering horizon that matters.
+
+## Intuitive explanation
+Move a historical clock forward, stop at each origin, train or update as planned and predict the next requested steps. Score those predictions only after revealing the future observations.
+
+## Detailed theory
+An expanding window retains all earlier history; a sliding window limits training to recent history. Refit cadence must match the intended service or be reported as an experimental difference. Naive forecasts repeat the latest observation; seasonal-naive forecasts repeat the matching previous seasonal position. Evaluate errors by horizon, entity and time regime. Overlapping forecast windows produce dependent errors, so naive independent standard errors may be misleading. MAPE is undefined at zero targets and unstable near zero; MAE and RMSE use target units, while scaled metrics require a training-only denominator. Prediction intervals need coverage and width evaluation, not just point accuracy.
+
+## Mathematical formulation
+$e_{t,h}=y_{t+h}-\hat y_{t+h\mid t}$. For N scored origin-horizon pairs, $MAE=N^{-1}\sum|e|$ and $RMSE=\sqrt{N^{-1}\sum e^2}$. Empirical interval coverage is the fraction with $l_{t,h}\leq y_{t+h}\leq u_{t,h}$.
+
+## Explanation of every symbol
+t is forecast origin, h positive horizon, y observed future value and y-hat a prediction made using origin-t information. e is forecast error, N the number of scored pairs, and l,u lower/upper interval bounds. Count pairs and aggregation weights explicitly.
+
+## Step-by-step derivation
+List evaluation origins, available training timestamps and horizons before fitting. At each origin create the permitted training data, fit or update according to policy and save forecasts. Join predictions to later realized values by entity, origin and horizon. Compute per-horizon errors first, then a documented weighted aggregate and baseline comparison.
+
+## Solved numerical example
+For true future values [12,14] and predictions [10,10], errors are [2,4], MAE=3 and RMSE=sqrt(10), about 3.1623. A [9,13] interval covers the first target but not the second, giving 50% coverage on this tiny illustration.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+y=[12.,14.]; pred=[10.,10.]; e=[a-b for a,b in zip(y,pred)]
+assert sum(abs(v) for v in e)/len(e)==3.
+assert abs(math.sqrt(sum(v*v for v in e)/len(e))-math.sqrt(10))<1e-12
+coverage=sum(9<=v<=13 for v in y)/len(y)
+assert coverage==.5
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+y=np.arange(10.,18.); origins=[3,4,5]; horizon=2
+errors=[]
+for t in origins:
+    available=y[:t+1]; forecast=np.repeat(available[-1],horizon)
+    errors.append(y[t+1:t+1+horizon]-forecast)
+E=np.array(errors)
+np.testing.assert_allclose(E,[[1.,2.]]*3)
+np.testing.assert_allclose(np.abs(E).mean(axis=0),[1.,2.])
+```
+
+## Professional library implementation
+TimeSeriesSplit creates chronological training/validation index blocks. Its gap can enforce a separation policy, but the caller still defines horizons, release delays and retraining cadence.
+
+```python
+import numpy as np
+from sklearn.model_selection import TimeSeriesSplit
+for train,test in TimeSeriesSplit(n_splits=3,test_size=2,gap=1).split(np.arange(12)):
+    assert train.max()+1<test.min()
+    assert len(test)==2
+```
+
+## Output interpretation
+The naive synthetic ramp errors increase with horizon exactly as expected. Interval coverage on two cases illustrates counting only; it is far too small to establish calibrated uncertainty.
+
+## Visualization
+```text
+origin -> available history -> fit/update -> horizon forecasts -> later observations -> paired baseline errors
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Persist origin/horizon keys, compare the same cases for every model and audit data release times. Report failures, missing forecasts and business-weighted errors rather than silently dropping difficult origins.
+
+## Assumptions
+Targets eventually become observable and predictions are stored before that reveal. Time steps and update policies are well-defined.
+
+## Advantages
+Rolling origins reproduce repeated deployment decisions and reveal horizon-specific degradation. Simple baselines make added complexity accountable.
+
+## Limitations
+Historical regimes may not cover future changes. Overlapping errors are dependent and intervals may be misspecified.
+
+## Common mistakes
+Selecting models on final test windows, using realized future covariates, mixing horizons in an unexplained mean and reporting MAPE with zero targets distort conclusions.
+
+## Comparison with alternatives
+A static holdout is simpler but samples fewer origins. Rolling and sliding evaluations trade computation and recency; their protocols should match the intended decision.
+
+## Coding exercises
+Compute MAE separately for horizons one and two in the synthetic ramp. Answer: one and two respectively. Their equal-weight average is 1.5, but a business policy may weight horizons differently.
+
+## Mathematical exercises
+Why can two overlapping forecast windows have dependent errors? Answer: they share training history and often the same realized target dates, violating independent-observation assumptions.
+
+## Quiz with answer explanations
+Does a chronological index split alone define the whole forecasting evaluation protocol? A: yes; B: no. Answer B. Horizon, availability, fitting cadence and aggregation still need specification.
+
+## Real-world mini-project
+Create a complete rolling-origin naive/seasonal-naive benchmark on a documented synthetic series. Deliver saved predictions, per-horizon metrics, interval diagnostics and an optional fitted-model comparison with real executed results.
+
+## Interview questions
+Why report a naive baseline? Answer: it tests whether model complexity adds value. Why store forecasts at origin? Answer: it prevents later information from contaminating reconstructed predictions.
+
+## Revision summary
+Forecast evaluation is a time-indexed experiment. Preserve availability, origin and horizon, compare identical cases and measure uncertainty separately.
+
+## Further reading
+- [Forecasting accuracy](https://otexts.com/fpp3/accuracy.html).
+- [Scikit-learn TimeSeriesSplit](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html).

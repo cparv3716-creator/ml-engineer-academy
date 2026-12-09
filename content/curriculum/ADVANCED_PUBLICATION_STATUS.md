@@ -78,3 +78,12 @@ Thirty-nine new lessons total; catalog 63 published, 222 planned. Sixteen new CP
 blocks and 21 worked assessment items. All 156 blocks passed, 63 catalog plus ten
 draft sources compiled, 53 tests passed. Optional framework and pretrained-model
 examples remain clearly separated from executed numerical fixtures.
+
+## Batch 6 — forecasting and recommendation foundations
+
+Published seven units: autocorrelation/differencing, lag features, ARIMA/SARIMA,
+forecast evaluation, content-based filtering, collaborative matrices and similarity.
+Forty-six new lessons; catalog 70 published, 215 planned. Twenty new CPU checks and
+21 worked items. Validation: 176 executable blocks, 70 catalog plus ten draft
+MDX/KaTeX sources, 53 tests passed. Remaining Specialized ML: factorization,
+ranking and five reinforcement-learning units.

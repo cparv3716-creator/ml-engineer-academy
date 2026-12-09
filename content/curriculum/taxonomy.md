@@ -398,16 +398,16 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 ### Time Series
 
 - `specialized-trend-seasonality-and-stationarity` — Trend, seasonality and stationarity (published)
-- `specialized-autocorrelation-and-differencing` — Autocorrelation and differencing (planned)
-- `specialized-lag-features` — Lag features (planned)
-- `specialized-arima-and-sarima` — ARIMA and SARIMA (planned)
-- `specialized-forecasting-and-evaluation` — Forecasting and evaluation (planned)
+- `specialized-autocorrelation-and-differencing` — Autocorrelation and differencing (published)
+- `specialized-lag-features` — Lag features (published)
+- `specialized-arima-and-sarima` — ARIMA and SARIMA (published)
+- `specialized-forecasting-and-evaluation` — Forecasting and evaluation (published)
 
 ### Recommendation Systems
 
-- `specialized-content-based-filtering` — Content-based filtering (planned)
-- `specialized-collaborative-filtering-and-user-item-matrices` — Collaborative filtering and user-item matrices (planned)
-- `specialized-similarity` — Similarity (planned)
+- `specialized-content-based-filtering` — Content-based filtering (published)
+- `specialized-collaborative-filtering-and-user-item-matrices` — Collaborative filtering and user-item matrices (published)
+- `specialized-similarity` — Similarity (published)
 - `specialized-matrix-factorization` — Matrix factorization (planned)
 - `specialized-ranking-metrics` — Ranking metrics (planned)
 

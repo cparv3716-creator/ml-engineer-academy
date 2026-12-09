@@ -27,8 +27,16 @@ A policy statement can span a heading, a condition and an exception. Splitting a
 ## Intuitive explanation
 Cut a manual into cards that remain understandable on their own, then attach the page and revision to every card. Overlap can preserve boundary-spanning sentences, but duplicates consume search and context capacity.
 
+### Guided teaching lab
+
+Chunking divides a source into retrievable units. Overlap preserves some boundary context while repeating content and consuming more storage/context budget.
+
 ## Detailed theory
 Token-based windows align budgets with the model tokenizer; character windows do not guarantee token limits. Structural splitting can respect headings or paragraphs, with fallback splitting for oversized sections. Overlap changes stride and creates correlated chunks. Store document ID, revision, ordinal and source offsets; update/delete must replace the right version rather than appending stale duplicates. Deduplicate or diversify retrieved neighbors so overlapping windows do not crowd out other evidence. Relevance labels should allow multiple chunks containing the same evidence without inflating recall through duplicate counting. The core lab uses whitespace tokens and explicitly does not claim a production tokenizer.
+
+### Guided teaching lab
+
+Width and overlap determine stride; requiring overlap smaller than width guarantees progress. Store source revision and offsets so updates/deletes affect the intended chunks. Token windows must use the actual model tokenizer in production; whitespace pieces are only the transparent teaching unit.
 
 ## Mathematical formulation
 For token length T, window width W and overlap O with $0\leq O<W$, stride is $S=W-O$. With no redundant final window, chunk count is one for $0<T\leq W$, otherwise $1+\lceil(T-W)/S\rceil$; empty input yields zero chunks.
@@ -39,36 +47,94 @@ T counts source tokens, W maximum chunk width, O overlap and S positive stride. 
 ## Step-by-step derivation
 Emit the first W-token window. If it reaches the end, stop. Otherwise move forward by W-O and emit the next bounded window. Repeat until a window reaches the end. The ceiling counts additional strides needed to cover the remaining T-W tokens. Stopping immediately avoids redundant windows that contain only the already-covered tail.
 
+### Guided mathematical steps
+
+**Step 1.** s is positive stride, W window width and O overlap, with zero at most O less than W.
+
+$$s=W-O=4-1=3$$
+
+**Step 2.** Advance starts by three and stop when the source end ten is reached.
+
+$$[0,4),\ [3,7),\ [6,10)$$
+
+**Step 3.** Count stored token occurrences separately from source token positions.
+
+$$N_{\mathrm{stored}}=4+4+4=12,\quad N_{\mathrm{distinct}}=10$$
+
 ## Solved numerical example
 For tokens a through j, T=10, W=4 and O=1 give stride three and windows [a,b,c,d], [d,e,f,g], [g,h,i,j]. There are three chunks and twelve total stored token occurrences because overlap duplicates two tokens.
+
+### Guided teaching lab
+
+Ten tokens, width four and overlap one give stride three. Windows [0,4),[3,7),[6,10) contain abcd,defg,ghij. Twelve stored occurrences cover ten distinct source positions because d and g repeat. Width four without overlap gives [0,4),[4,8),[8,10).
 
 ## Python implementation from scratch
 The assertions are independent checks of the worked calculation. Successful execution is silent.
 
 ```python
-def chunks(tokens,width,overlap):
-    if type(width) is not int or type(overlap) is not int or not 0<=overlap<width: raise ValueError('window')
-    out=[]; start=0
-    while start<len(tokens):
-        end=min(start+width,len(tokens)); out.append((start,end,tokens[start:end]))
-        if end==len(tokens): break
-        start+=width-overlap
+def chunks(tokens, width, overlap):
+    if type(width) is not int or type(overlap) is not int or (not 0 <= overlap < width):
+        raise ValueError('window')
+    out = []
+    start = 0
+    while start < len(tokens):
+        end = min(start + width, len(tokens))
+        out.append((start, end, tokens[start:end]))
+        if end == len(tokens):
+            break
+        start += width - overlap
     return out
-out=chunks(list('abcdefghij'),4,1)
-assert [(a,b) for a,b,_ in out]==[(0,4),(3,7),(6,10)]
-assert chunks([],4,1)==[] and len(chunks(list('abcd'),4,1))==1
+out = chunks(list('abcdefghij'), 4, 1)
+assert [(a, b) for a, b, _ in out] == [(0, 4), (3, 7), (6, 10)]
+assert chunks([], 4, 1) == [] and len(chunks(list('abcd'), 4, 1)) == 1
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Define `chunks(tokens, width, overlap)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 2: Test `type(width) is not int or type(overlap) is not int or (not 0 <= overlap < width)` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 3: Raise `ValueError('window')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+- Line 4: Evaluate the right-hand side and bind `out` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 5: Evaluate the right-hand side and bind `start` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 6: Repeat while `start < len(tokens)` is true. The body must make progress toward a stopping condition or use an intentional bound.
+- Line 7: Evaluate the right-hand side and bind `end` to its result. Call `min` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 8: Mutate the existing list by adding this item; every alias to that list sees the change.
+- Line 9: Test `end == len(tokens)` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 10: Exit the nearest loop immediately; later iterations are skipped.
+- Line 11: Update `start` using `width - overlap`. This augmented operation can mutate an array/object in place; other aliases may observe it.
+- Line 12: Return `out` to the caller and stop this function call; later statements in this call do not run.
+- Line 13: Evaluate the right-hand side and bind `out` to its result. Call `chunks` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 14: Check the independently stated condition `[(a, b) for a, b, _ in out] == [(0, 4), (3, 7), (6, 10)]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 15: Check the independently stated condition `chunks([], 4, 1) == [] and len(chunks(list('abcd'), 4, 1)) == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## NumPy implementation
 The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
-covered=np.zeros(10,dtype=int)
-for start,end in [(0,4),(3,7),(6,10)]: covered[start:end]+=1
-assert (covered>=1).all() and covered.sum()==12
-assert (covered>1).sum()==2
+covered = np.zeros(10, dtype=int)
+for start, end in [(0, 4), (3, 7), (6, 10)]:
+    covered[start:end] += 1
+assert (covered >= 1).all() and covered.sum() == 12
+assert (covered > 1).sum() == 2
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `covered` to its result. Allocate zeros with the specified shape; these initialize state rather than representing missing measurements.
+- Line 3: Visit `[(0, 4), (3, 7), (6, 10)]` one item at a time, binding `(start, end)`. The indented body repeats; initialize accumulators outside when they must persist.
+- Line 4: Update `covered[start:end]` using `1`. This augmented operation can mutate an array/object in place; other aliases may observe it.
+- Line 5: Check the independently stated condition `(covered >= 1).all() and covered.sum() == 12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Check the independently stated condition `(covered > 1).sum() == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Professional library implementation
 Use the actual encoder tokenizer to count production tokens, and a tested parser for source structure. Python standard-library hashing can create revision-sensitive content identifiers without an external service.
@@ -81,6 +147,19 @@ def chunk_id(doc,revision,start,end):
 assert chunk_id("policy","v1",0,4)!=chunk_id("policy","v2",0,4)
 assert chunk_id("policy","v1",0,4)==chunk_id("policy","v1",0,4)
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import hashlib; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Define `chunk_id(doc, revision, start, end)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 3: Evaluate the right-hand side and bind `payload` to its result. Call `f'{doc}|{revision}|{start}|{end}'.encode` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 4: Return `hashlib.sha256(payload).hexdigest()` to the caller and stop this function call; later statements in this call do not run.
+- Line 5: Check the independently stated condition `chunk_id('policy', 'v1', 0, 4) != chunk_id('policy', 'v2', 0, 4)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Check the independently stated condition `chunk_id('policy', 'v1', 0, 4) == chunk_id('policy', 'v1', 0, 4)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 The windows cover every source token, overlap exactly where intended and stop without redundant tails. The hash distinguishes revisions but is not an authorization mechanism or proof that source content is unchanged.
@@ -107,11 +186,19 @@ No window size is universally best. Overlap increases storage and can duplicate 
 ## Common mistakes
 Allowing overlap at least width creates a nonprogressing loop. Losing revisions, mixing offset units and counting duplicate overlapping evidence as distinct relevant facts distort retrieval.
 
+### Guided teaching lab
+
+Repeated overlapping chunks can inflate relevance counts and crowd context. A content identifier is not a permission check. Character length does not guarantee token length under a model’s tokenizer.
+
 ## Comparison with alternatives
 Fixed windows are simple; sentence or paragraph chunks preserve structure; parent-child retrieval can search small units and supply larger supporting context.
 
 ## Coding exercises
 Use W=4 and O=0 for ten tokens. Answer: windows start at 0,4,8 and end at 4,8,10. The final short chunk is valid and every token is covered once.
+
+### Guided teaching lab
+
+Set overlap equal to width and explain why it is rejected. Hint 1: compute stride. Hint 2: a zero stride cannot advance. Worked solution: four minus four is zero, so validation must fail. For empty input, return no chunks; for exactly four tokens, return one chunk and stop without an extra duplicate.
 
 ## Mathematical exercises
 For T=11,W=4,O=1, how many chunks? Answer: 1+ceil(7/3)=4; the last window starts at nine and contains two tokens.

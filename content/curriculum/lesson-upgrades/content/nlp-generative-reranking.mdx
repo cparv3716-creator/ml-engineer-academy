@@ -1,0 +1,192 @@
+---
+id: nlp-generative-reranking
+title: "Reranking: candidate quality, joint scoring and rank fusion"
+status: published
+---
+
+# Reranking: candidate quality, joint scoring and rank fusion
+
+## Introduction
+A retriever quickly selects candidates; a reranker spends more computation ordering that smaller set. Joint query-document scoring can improve relevance among candidates, while rank fusion combines retrieval lists when their raw scores are not comparable.
+
+## Learning objectives
+- `nlp-generative-reranking-apply`: calculate reciprocal rank fusion, distinguish reranking from candidate generation and evaluate recall-latency tradeoffs.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `nlp-generative-chunking-and-retrieval`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+An inexpensive first-stage score may not capture detailed query-document relevance. Applying an expensive scorer to every document is often impractical, so a two-stage pipeline limits the expensive work.
+
+## Real-world motivation
+A search assistant can retrieve fifty candidates, rerank them and place only a few evidence chunks in context. A missed supporting document cannot be recovered by reranking a candidate set that never contained it.
+
+## Intuitive explanation
+First gather plausible applicants quickly, then read those applications carefully. Rank fusion combines independent nomination lists; a cross-encoder reads the query and candidate together before assigning a score.
+
+### Guided teaching lab
+
+First-stage retrieval finds candidates cheaply; reranking spends additional effort ordering that limited set. It cannot recover a relevant document that never became a candidate.
+
+## Detailed theory
+Bi-encoders independently encode query and document, enabling precomputed document vectors. Cross-encoders jointly process the pair and can model detailed interactions, but typically require a forward pass per pair or batch. Their scores need not be calibrated probabilities. Reciprocal rank fusion combines positions rather than raw similarity scales. It is not a trained semantic reranker. Evaluate candidate recall before reranking, then ranking metrics such as MRR or NDCG, plus downstream answer support and latency. Preserve permissions and source IDs throughout. Deduplicate near-identical overlapping chunks so they do not dominate final context.
+
+### Guided teaching lab
+
+Bi-encoders permit independent document preprocessing; cross-encoders jointly score query/document pairs. Reciprocal rank fusion combines positions across lists rather than their incompatible raw score scales. It is an offline ranking baseline, not a trained neural semantic scorer.
+
+## Mathematical formulation
+$\operatorname{RRF}(d)=\sum_{\ell:d\in\ell}1/(c+r_\ell(d))$, where ranks start at one and c is a positive smoothing constant. Reciprocal rank for one query is $1/r_*$ when the first relevant result occurs at rank $r_*$, otherwise zero.
+
+## Explanation of every symbol
+d is a candidate ID, ell one ranked list, r_ell(d) its one-based position and c a chosen fusion constant. r-star denotes the first relevant rank, not the number of relevant documents. Mean reciprocal rank averages query-level reciprocal ranks.
+
+## Step-by-step derivation
+For each retrieval list, assign each candidate a contribution inversely related to its rank plus c. Sum contributions by stable ID, then sort descending with a tie rule. A candidate supported by multiple lists can outrank a high result from only one list. Separately, compute first-relevant reciprocal rank to evaluate final ordering.
+
+### Guided mathematical steps
+
+**Step 1.** F is fusion score, c positive smoothing constant and r_l the one-based rank in list l.
+
+$$F(d)=\sum_{\ell:d\in\ell}\frac1{c+r_\ell(d)}$$
+
+**Step 2.** Insert c=10 and the two demonstrated rankings.
+
+$$F(a)=1/11,\quad F(b)=1/12+1/11,\quad F(c)=1/12$$
+
+**Step 3.** Compare scores for the final ordering; absent candidates receive no invented relevance.
+
+$$F(b)>F(a)>F(c)$$
+
+## Solved numerical example
+With c=10, lists [a,b] and [b,c] give a=1/11, b=1/12+1/11 and c=1/12. Thus b ranks first despite being second in one list. If the first relevant item is at rank three, reciprocal rank is one third.
+
+### Guided teaching lab
+
+With c=10, lists [a,b],[b,c] give a=1/11, b=1/12+1/11, c=1/12. Thus b,a,c is the order. If b is removed from the second list, that list becomes [c], so a and c tie at 1/11 while b has 1/12; lexical tie-breaking gives a,c,b.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def rrf(lists,c=10):
+    if c<=0: raise ValueError('positive constant')
+    score={}
+    for ranking in lists:
+        if len(set(ranking))!=len(ranking): raise ValueError('duplicate ID')
+        for rank,key in enumerate(ranking,1): score[key]=score.get(key,0)+1/(c+rank)
+    return sorted(score,key=lambda k:(-score[k],k)),score
+order,score=rrf([['a','b'],['b','c']])
+assert order==['b','a','c']
+assert abs(score['b']-(1/11+1/12))<1e-12
+```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Define `rrf(lists, c)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 2: Test `c <= 0` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 3: Evaluate the right-hand side and bind `score` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 4: Visit `lists` one item at a time, binding `ranking`. The indented body repeats; initialize accumulators outside when they must persist.
+- Line 5: Test `len(set(ranking)) != len(ranking)` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 6: Visit `enumerate(ranking, 1)` one item at a time, binding `(rank, key)`. The indented body repeats; initialize accumulators outside when they must persist.
+- Line 7: Return `(sorted(score, key=lambda k: (-score[k], k)), score)` to the caller and stop this function call; later statements in this call do not run.
+- Line 8: Evaluate the right-hand side and bind `(order, score)` to its result. Call `rrf` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 9: Check the independently stated condition `order == ['b', 'a', 'c']`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 10: Check the independently stated condition `abs(score['b'] - (1 / 11 + 1 / 12)) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+relevance = np.array([False, False, True, True])
+positions = np.flatnonzero(relevance)
+rr = 1 / (positions[0] + 1) if positions.size else 0.0
+assert rr == 1 / 3
+candidates = {'a', 'b'}
+relevant = {'c'}
+assert len(candidates & relevant) == 0
+```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `relevance` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Evaluate the right-hand side and bind `positions` to its result. Call `np.flatnonzero` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 4: Evaluate the right-hand side and bind `rr` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 5: Check the independently stated condition `rr == 1 / 3`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Evaluate the right-hand side and bind `candidates` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 7: Evaluate the right-hand side and bind `relevant` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 8: Check the independently stated condition `len(candidates & relevant) == 0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
+## Professional library implementation
+A real cross-encoder requires a compatible trained checkpoint, tokenizer and measured pair-inference budget. The offline standard-library fusion implementation above is complete and runnable but deliberately not called a neural reranker. For production, batch pair scoring, retain candidate IDs and compare with the unchanged first-stage ranking before adopting the additional model.
+
+## Output interpretation
+Fusion promotes the candidate supported by both lists. The empty candidate/gold intersection demonstrates a ceiling: later ordering cannot invent a missing document.
+
+## Visualization
+```text
+lexical / dense retrieval -> permitted candidates -> fusion or pair scorer -> final ranked evidence
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Choose candidate count using a recall-latency curve. Cache only where query, source revision and permissions make it valid. Log both original and reranked IDs to diagnose regressions.
+
+## Assumptions
+Input lists use stable deduplicated IDs and one-based ranks. Relevance judgments match the task. Fusion constant is a tunable policy, not a universal optimum.
+
+## Advantages
+Two-stage retrieval concentrates expensive scoring on a small set. Rank fusion combines heterogeneous lists without pretending their score units match.
+
+## Limitations
+Reranking cannot recover absent candidates. Cross-encoders add latency and model dependencies; rank fusion ignores actual score gaps.
+
+## Common mistakes
+Calling fusion a learned cross-encoder, mixing zero-based and one-based ranks, comparing raw scores across unrelated retrievers and dropping authorization metadata can invalidate the pipeline.
+
+### Guided teaching lab
+
+A cross-encoder score is not necessarily a calibrated probability. Measure candidate recall before investing in reranking and include pair-inference latency. Permissions and source IDs survive every stage.
+
+## Comparison with alternatives
+Candidate generation optimizes broad recall; reranking emphasizes fine ordering; context selection also balances diversity and token limits. These are related but different decisions.
+
+## Coding exercises
+Remove b from the second list and recompute scores. Answer: a retains 1/11, b gets only 1/12, and c gets 1/11 if it becomes first; apply the documented stable tie rule.
+
+### Guided teaching lab
+
+Calculate the changed order by hand. Hint 1: ranks in the shortened list are recomputed. Hint 2: use the documented key tie-break. Worked solution: a,c,b. Duplicating an ID within one ranking is rejected; do not let duplicate candidates count as independent ranking evidence.
+
+## Mathematical exercises
+Can MRR distinguish two rankings whose first relevant item is rank one but later evidence differs? Answer: no. Both have reciprocal rank one; use additional coverage or graded metrics when later evidence matters.
+
+## Quiz with answer explanations
+Can a reranker recover a relevant document absent from every candidate? A: yes; B: no. Answer B. It only reorders the supplied candidate set.
+
+## Real-world mini-project
+Create a hybrid lexical/dense ranking fixture with gold relevance labels. Deliver RRF, candidate-recall and MRR calculations, deterministic ties and a latency protocol for an optional cross-encoder. Record real model measurements only after execution.
+
+## Interview questions
+Why use ranks instead of raw scores? Answer: retrievers can use incompatible scales. Why measure candidate recall first? Answer: it limits what reranking can achieve.
+
+## Revision summary
+Separate gathering from ordering. Reranking quality is bounded by candidate coverage, and fusion is a transparent alternative to joint neural scoring.
+
+## Further reading
+- [Reciprocal rank fusion paper](https://dl.acm.org/doi/10.1145/1571941.1572114).
+- [Sentence Transformers cross-encoders](https://www.sbert.net/examples/cross_encoder/applications/README.html).

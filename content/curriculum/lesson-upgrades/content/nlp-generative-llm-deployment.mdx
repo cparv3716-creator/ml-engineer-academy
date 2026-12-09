@@ -1,0 +1,214 @@
+---
+id: nlp-generative-llm-deployment
+title: "LLM deployment: request budgets, batching and observable serving"
+status: published
+---
+
+# LLM deployment: request budgets, batching and observable serving
+
+## Introduction
+Deploying a language model means serving bounded requests under latency, memory and reliability constraints. Tokenization, generation, queueing and model state all affect capacity. A local budget simulator can establish correct arithmetic before any expensive model server is launched.
+
+## Learning objectives
+- `nlp-generative-llm-deployment-apply`: estimate KV-cache size, enforce input/output token budgets and distinguish prefill, decode and end-to-end latency.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `nlp-generative-llm-fundamentals-and-tokenization`, `mlops-batch-inference-and-real-time-inference`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A model that fits once in memory may still fail under concurrent requests or long outputs. Serving needs admission control, bounded work, compatible artifacts and a rollback plan, not just a call to generate.
+
+## Real-world motivation
+An internal assistant may receive short questions and long document contexts simultaneously. Without token budgets and queue limits, a few long requests can exhaust memory or delay all users.
+
+## Intuitive explanation
+A request first reads its supplied context, then writes new tokens one at a time. Cached keys and values save repeated work but occupy memory for every active token. The queue and cache are shared capacity, so request size matters.
+
+### Guided teaching lab
+
+Serving a language model involves prompt processing, token-by-token decoding and cached state. A memory arithmetic lab can plan capacity but does not deploy an endpoint.
+
+## Detailed theory
+Prefill processes prompt tokens; autoregressive decode extends the sequence and commonly uses a KV cache. Time to first token includes queueing and prefill, while inter-token latency describes ongoing decode. Continuous batching can admit or finish requests dynamically, with scheduler-specific tradeoffs. Quantization reduces selected storage/compute costs but needs quality and hardware checks. Cache size depends on layers, key/value heads, head width, token count, dtype and active sequences. Grouped-query attention uses fewer KV heads than query heads. Context budgets must reserve generated tokens and special-template overhead. Serving artifacts include model, tokenizer, generation configuration and preprocessing version. No actual endpoint or cloud deployment is created by this content lab.
+
+### Guided teaching lab
+
+KV cache stores keys and values per layer, cached token and KV head. Query-head count may differ under grouped-query attention. Runtime paging/allocation, weights, activations and temporary buffers add overhead. Admission must reserve output and template tokens as well as prompt tokens.
+
+## Mathematical formulation
+An approximate uncompressed KV-cache byte count is $B=2LHTds$, where L is layer count, H KV-head count, T cached tokens across active sequences, d head width and s bytes per scalar. The factor two stores keys and values. Actual allocation adds implementation overhead.
+
+## Explanation of every symbol
+B is cache bytes, not total model memory. L,H,d describe architecture, T sums active cached token positions and s follows cache dtype. Query-head count may differ from H. Weights, activations, workspaces and allocator overhead are additional memory components.
+
+## Step-by-step derivation
+Each layer stores one key vector and one value vector for each KV head and token. Multiply two tensors by layers, heads, head width, token positions and bytes per element. For admission control, count actual tokenized prompt plus maximum new tokens and compare with context and cache budgets. Reject or queue bounded work before generation rather than waiting for an out-of-memory error.
+
+### Guided mathematical steps
+
+**Step 1.** For one active sequence, L is layers, H KV heads, T cached tokens, D head width and b bytes per scalar; factor two counts keys and values.
+
+$$B_{\mathrm{KV}}=2LHTDb$$
+
+**Step 2.** Insert the tiny example dimensions; exclude weights and runtime overhead.
+
+$$B_{\mathrm{KV}}=2(2)(2)(16)(4)(2)=1024\ \mathrm{bytes}$$
+
+**Step 3.** With six additional template tokens, reserve only twenty-two new tokens under the stated total context limit.
+
+$$N_{\mathrm{new}}\le128-100-6=22$$
+
+## Solved numerical example
+With two layers, two KV heads, head width four, sixteen cached tokens and two bytes per scalar, cache size is 2*2*2*16*4*2=1024 bytes. This tiny example excludes weights and overhead. A context limit of 128 with a 100-token prompt leaves at most 28 tokens before template overhead.
+
+### Guided teaching lab
+
+Two layers, two KV heads, sixteen tokens, head width four and two bytes per scalar require 1024 ideal cache bytes for one sequence. Doubling cached tokens gives 2048. A 128-token limit with a hundred-token prompt allows twenty-eight new tokens only before any uncounted template overhead.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def kv_bytes(layers,heads,tokens,width,bytes_per_scalar):
+    values=[layers,heads,tokens,width,bytes_per_scalar]
+    if any(type(v) is not int or v<0 for v in values): raise ValueError('nonnegative integers')
+    return 2*layers*heads*tokens*width*bytes_per_scalar
+assert kv_bytes(2,2,16,4,2)==1024
+def admitted(prompt,new,limit): return prompt>=0 and new>=0 and prompt+new<=limit
+assert admitted(100,28,128) and not admitted(100,29,128)
+```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Define `kv_bytes(layers, heads, tokens, width, bytes_per_scalar)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 2: Evaluate the right-hand side and bind `values` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 3: Test `any((type(v) is not int or v < 0 for v in values))` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 4: Return `2 * layers * heads * tokens * width * bytes_per_scalar` to the caller and stop this function call; later statements in this call do not run.
+- Line 5: Check the independently stated condition `kv_bytes(2, 2, 16, 4, 2) == 1024`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Define `admitted(prompt, new, limit)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 7: Check the independently stated condition `admitted(100, 28, 128) and (not admitted(100, 29, 128))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+prompt = np.array([20, 60, 100])
+reserve = np.array([20, 20, 40])
+limit = 128
+eligible = prompt + reserve <= limit
+assert eligible.tolist() == [True, True, False]
+queue_ms = np.array([5.0, 20.0])
+prefill_ms = np.array([10.0, 30.0])
+np.testing.assert_allclose(queue_ms + prefill_ms, [15.0, 50.0])
+```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `prompt` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Evaluate the right-hand side and bind `reserve` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 4: Evaluate the right-hand side and bind `limit` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 5: Evaluate the right-hand side and bind `eligible` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 6: Check the independently stated condition `eligible.tolist() == [True, True, False]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 7: Evaluate the right-hand side and bind `queue_ms` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 8: Evaluate the right-hand side and bind `prefill_ms` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 9: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
+## Professional library implementation
+Transformers can test generation mechanics with a tiny random local model. It downloads no weights, produces no meaningful language and is not a production server. A real pretrained deployment may need a GPU or substantial CPU memory; benchmark its chosen runtime explicitly.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+from transformers import GPT2Config, GPT2LMHeadModel
+cfg=GPT2Config(vocab_size=20,n_positions=16,n_embd=16,n_layer=1,n_head=2,bos_token_id=1,eos_token_id=2,pad_token_id=0)
+model=GPT2LMHeadModel(cfg).eval()
+ids=torch.tensor([[1,3,4]])
+with torch.no_grad(): out=model.generate(ids,attention_mask=torch.ones_like(ids),max_new_tokens=2,do_sample=False)
+assert 3<=out.shape[1]<=5
+```
+
+### Guided code walkthroughs
+
+**Optional framework example 1: read before executing.**
+
+- Line 1: Import torch; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Import transformers import GPT2Config, GPT2LMHeadModel; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 3: Evaluate the right-hand side and bind `cfg` to its result. Call `GPT2Config` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 4: Evaluate the right-hand side and bind `model` to its result. Switch module training/evaluation behavior; gradient recording is controlled separately.
+- Line 5: Evaluate the right-hand side and bind `ids` to its result. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 6: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
+- Line 7: Check the independently stated condition `3 <= out.shape[1] <= 5`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
+## Output interpretation
+The arithmetic checks request bounds and an idealized cache estimate. The latency values are supplied synthetic measurements, not benchmark results. The optional random generator tests output-length bounds only.
+
+## Visualization
+```text
+authenticate -> tokenize / budget -> bounded queue -> prefill -> cached decode -> stream / validate -> metrics
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Record latency percentiles, throughput, queue depth, memory, generated-token counts, errors and task quality. Pin artifacts, load-test realistic request lengths and retain a rollback-compatible serving revision.
+
+## Assumptions
+The cache formula assumes a conventional dense uncompressed representation with stated KV heads and dtype. Runtime paging, quantization and parallelism change allocation details.
+
+## Advantages
+Explicit admission control makes resource demand inspectable. Separate prefill/decode metrics help identify whether long contexts, generation or queueing dominate delays.
+
+## Limitations
+A formula is not a capacity benchmark. Hardware kernels, batching, allocator behavior and output-length distributions affect actual performance and reliability.
+
+## Common mistakes
+Counting only weight memory, using query heads instead of KV heads, forgetting prompt-template tokens and claiming a random-model script is a deployed service misrepresent readiness.
+
+### Guided teaching lab
+
+Time to first token includes queue/prefill and differs from inter-token decode latency. A random local generation check tests shape, not useful language or a running server. Real deployments need model/tokenizer/runtime versions and measured resource budgets.
+
+## Comparison with alternatives
+Managed APIs outsource model serving but retain application budgets and evaluation responsibilities. Self-hosting exposes more runtime control and operational work.
+
+## Coding exercises
+Double active cached tokens with every other cache parameter fixed. Answer: ideal cache bytes double. Separately measure whether runtime allocation follows the estimate under its paging policy.
+
+### Guided teaching lab
+
+Add six template tokens to that budget. Hint 1: include them before checking admission. Hint 2: total prompt becomes 106. Worked solution: at most twenty-two new tokens fit the limit. Multiply the ideal cache estimate by active sequence count, then compare against actual runtime allocation rather than claiming exact resident memory.
+
+## Mathematical exercises
+If queue time is 20 ms and prefill is 30 ms, can time to first token be reported as 30 ms end to end? Answer: no. At least 50 ms has elapsed before additional transport and first-token overhead.
+
+## Quiz with answer explanations
+Does the KV-cache estimate include model weight memory? A: yes; B: no. Answer B. Weights and other runtime allocations are separate capacity components.
+
+## Real-world mini-project
+Build an offline request-budget simulator with prompt lengths, output reserves, a bounded queue and a mock timing trace. Deliver rejection tests, memory estimates and a deployment checklist. Add real runtime measurements only after a documented optional model-serving run.
+
+## Interview questions
+Why separate prefill and decode? Answer: their workloads and bottlenecks differ. Why bound output tokens? Answer: generation length affects latency, cache use and capacity for other requests.
+
+## Revision summary
+Serving quality requires token budgets, queue controls, compatible artifacts and measured resource use. Distinguish formulas, simulations and actual deployment evidence.
+
+## Further reading
+- [Transformers KV-cache guidance](https://huggingface.co/docs/transformers/kv_cache).
+- [Transformers generation](https://huggingface.co/docs/transformers/main_classes/text_generation).

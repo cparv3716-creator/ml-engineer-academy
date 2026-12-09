@@ -47,6 +47,8 @@ def augment(lid,profile,stage='foundation-pilot'):
     sections['Solved numerical example']+='\n\n### Guided teaching lab\n\n'+profile['trace']
     sections['Coding exercises']+='\n\n### Guided teaching lab\n\n'+profile['exercise']
     sections['Common mistakes']+='\n\n### Guided teaching lab\n\n'+profile['debug']
+    if profile.get('visual'):
+        sections['Visualization']+='\n\n### Guided teaching lab\n\n```text\n'+profile['visual']+'\n```\n\nTrace one input through these boundaries and name the state or evidence produced at each arrow.'
     steps=profile.get('derivation',[])
     blocks=[]
     if steps:
@@ -56,9 +58,12 @@ def augment(lid,profile,stage='foundation-pilot'):
     blocks.append(dict(id='guided-check',kind='knowledgeCheck',prompt=question,options=options,correctIndex=index,explanation=feedback))
     if profile.get('preset'):
         blocks.append(dict(id='parameter-experiment',kind='experiment',title=profile.get('experimentTitle','Change one value and predict the result'),preset=profile['preset'],instructions=profile['instructions']))
+    for title,code,steps in profile.get('additionalWalkthroughs',[]):
+        sections['Professional library implementation']+='\n\n### Guided code walkthroughs\n\n**'+title+'**\n\n'+'\n'.join(f"- Line {step['lineStart']}: {step['explanation']}" for step in steps)
     # All-fence indices are calculated only after the final source is assembled.
     final='\n'.join('## '+heading+'\n'+body for heading,body in sections.items())
     walks=[(f'Understand Python example {i+1}',code,walkthrough(code)) for i,(language,code) in enumerate(fences(final)) if language.startswith('python')]
+    walks.extend(profile.get('additionalWalkthroughs',[]))
     save_upgrade(lid,sections,blocks,walks,stage=stage,math_status='complete' if steps else profile.get('mathStatus','not-applicable'),stdouts=expected)
 
 

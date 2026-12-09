@@ -53,3 +53,21 @@ Lesson checks compare known outputs and assert numerical invariants, including f
 ## Limits and unexecuted work
 
 These are developer content checks, not a security sandbox or proof of educational outcomes. No frontend/browser integration, API service, Docker build, cloud deployment, registry, drift monitor or real generator was tested. Optional Excel/Parquet engines were not installed/exercised. SVG structure was tested; a browser rendering/accessibility review remains an integration task. Planned project datasets need source/license review and acquisition before implementation. Remaining 261 lessons, 21 project solutions, later weekly tests and the full mock interview bank are not claimed as delivered.
+
+
+## Advanced publication final evidence — 2026-12-09
+
+Branch: `content/advanced-ai`; common baseline: `5d35571` (contains `ba93b4e`).
+Worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
+
+- `python content/curriculum/scripts/validate.py --execute --example-timeout 300`: **296 blocks passed**: 275 published blocks (230 new), 21 earlier draft blocks. Schema, IDs, paths, graph/mirrors, visible requirements, questions/answers and project metadata passed.
+- `npm run check:mdx --prefix content/curriculum`: **115 published plus ten editorial draft sources compiled** with strict KaTeX and static-only MDX.
+- `python -m pytest content/curriculum/tests -q`: **59 passed in 13.84 seconds**. Includes unassigned-track metadata preservation, all 94 assigned entries published, 91 new lesson records, optional syntax/labels, six mixed packs, ten actual capstones, source-hash evidence and isolated-copy rebuild preservation.
+- `python content/curriculum/projects/code/portfolio_lab.py all`: all ten complete offline capstones executed. Actual results/environment/source hashes: `content/curriculum/references/portfolio-results.json`.
+- `git diff --check`: passed. Diff against baseline has no src/api/apps/services/root-configuration or shared-schema/prerequisite-graph edits; only curriculum-owned paths.
+
+Catalog: 18 tracks, 54 modules, 285 entries; **115 published, 170 planned**. All 94 assigned-track entries published, including three prior units. New content: 91 lessons, 230 CPU blocks, 182 worked exercises and 91 MCQs. Overall: 252 exercises, 131 quiz questions, eleven published packs, sixteen planned weekly packs; 37 projects (sixteen runnable, 21 earlier planned specifications).
+
+Observed capstone environment: Python 3.12.10, NumPy 2.5.5, Pandas 3.1.2, scikit-learn 1.9.1. Dataset/source hashes are recorded. Synthetic/bundled tasks are explicitly labeled; actual sentiment macro F1 0.5 and its negation failures remain visible. No quality threshold was invented to force success.
+
+Thirty-two optional framework blocks are syntax checked and explicitly unexecuted. Two isolated CPU PyTorch downloads timed out (dependency download, then 126.6 MB wheel). No TensorFlow/Transformers/MLflow/Prefect/Gymnasium optional runtime, GPU training, external model download, paid API, Docker/cloud deployment or live registry is claimed. The local production capstone is a trusted temporary artifact round trip, not a hosted service. No new drafts were created, no frontend/backend changes were made, and no merge/push is included.

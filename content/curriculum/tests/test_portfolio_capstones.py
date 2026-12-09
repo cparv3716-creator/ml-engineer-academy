@@ -1,8 +1,16 @@
 """Actual offline capstone execution and cross-implementation invariants."""
 import json
+import hashlib
 import numpy as np
 import pytest
-from portfolio_lab import run_all
+from portfolio_lab import ROOT,run_all
+
+
+def test_recorded_results_identify_current_executed_sources():
+    record=json.loads((ROOT/'references'/'portfolio-results.json').read_text(encoding='utf-8'))
+    assert len(record['results'])==10
+    for path,digest in record['sourceSha256'].items():
+        assert hashlib.sha256((ROOT/path).read_bytes()).hexdigest()==digest
 
 
 @pytest.fixture(scope='module')

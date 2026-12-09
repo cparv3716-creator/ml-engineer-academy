@@ -1,5 +1,51 @@
 # Advanced AI publication — 2026-12-09
 
+## Current delivery — batch 14 complete
+
+All **91 remaining lessons** in the six assigned tracks are published. Assigned
+totals: Deep Learning 17/17, NLP/Generative AI 17/17, Specialized ML 21/21, Software
+Engineering 10/10, MLOps 16/16 and Portfolio/Interviews 13/13. The three earlier
+advanced publications remain intact. Master catalog: 18 tracks, 54 modules,
+285 entries, **115 published and 170 planned**. The twelve unassigned tracks,
+prerequisite graph and shared schema were preserved.
+
+New teaching material: approximately 96,306 whitespace-delimited source words
+across 91 static MDX units (minimum 958 per unit), 230 checked CPU blocks,
+182 worked coding/mathematical items and 91 explicit MCQs. Overall banks contain
+252 exercises and 131 quiz questions. Six new mixed applied track assessments
+bring the published pack count to eleven; sixteen later weekly packs remain planned.
+
+Ten new complete offline capstones include code, README, provenance, evaluation,
+actual results, limitations, extensions and interview guidance. Project library:
+37 records, **16 runnable and 21 planned**. Original incomplete real-data/deployment
+specifications retain their identities and planned statuses.
+
+Batch 14 publishes neural, time-series and production portfolio projects plus
+system design, worked interviews and evidence-backed resume/portfolio presentation.
+It adds eighteen CPU blocks and eighteen worked items. All six assigned tracks are
+authored at the existing manifest granularity. No new drafts were created.
+
+Final checks cover 296 trusted blocks (275 published, 21 earlier draft fixtures),
+115 published sources plus ten earlier drafts under strict MDX/KaTeX/static
+validation, JSON Schema/unique IDs/paths, synchronized mirrors/prerequisites,
+question answers and project metadata, ten capstone runs, source hashes and
+deterministic rebuild preservation. Final pytest: **59 passed in 13.84 seconds**. Exact commands are recorded in
+`docs/curriculum/VALIDATION.md`.
+
+Thirty-two framework blocks are explicitly `python optional`, syntax checked and
+unexecuted. Two CPU PyTorch package downloads timed out. No pretrained-model,
+GPU, paid API, external registry, cloud, Docker or orchestration execution is
+claimed. Core capstones and the 230 new lightweight blocks actually execute.
+
+Remaining work: 170 planned entries in unassigned tracks (including prerequisites),
+21 earlier project implementations, later weekly packs, broader CampusX mapping,
+optional framework/runtime execution and frontend-owned display integration.
+No frontend/backend/infrastructure files, root configuration or shared schema
+were changed. No merge or push is performed.
+
+The numbered sections below are historical checkpoints; the current delivery
+above supersedes their earlier counts and pending lists.
+
 Worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`. Branch: `content/advanced-ai`.
 Baseline: `5d35571` on main, which contains curriculum commit `ba93b4e`.
 Only assigned-track lesson entries are changed. No application infrastructure is changed.

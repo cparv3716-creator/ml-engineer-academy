@@ -475,12 +475,12 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 - `portfolio-classification-projects` — Classification projects (published)
 - `portfolio-clustering-projects` — Clustering projects (published)
 - `portfolio-nlp-projects` — NLP projects (published)
-- `portfolio-deep-learning-projects` — Deep Learning projects (planned)
-- `portfolio-time-series-projects` — Time Series projects (planned)
-- `portfolio-production-ml-projects` — Production ML projects (planned)
+- `portfolio-deep-learning-projects` — Deep Learning projects (published)
+- `portfolio-time-series-projects` — Time Series projects (published)
+- `portfolio-production-ml-projects` — Production ML projects (published)
 
 ### Career preparation
 
-- `portfolio-ml-system-design` — ML system design (planned)
-- `portfolio-interview-questions` — Interview questions (planned)
-- `portfolio-resume-projects-and-github-portfolio` — Resume projects and GitHub portfolio (planned)
+- `portfolio-ml-system-design` — ML system design (published)
+- `portfolio-interview-questions` — Interview questions (published)
+- `portfolio-resume-projects-and-github-portfolio` — Resume projects and GitHub portfolio (published)

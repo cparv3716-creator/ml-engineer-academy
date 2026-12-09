@@ -18,13 +18,15 @@ The schema does not encode arbitrary track counts as a generic platform feature:
 
 ## Prerequisites and learning paths
 
-Prerequisite edges run from a lesson to the lessons it expects before study. The graph is validated as acyclic and references only known IDs. `scripts/prerequisite_policy.py` explicitly reviews entry concepts for every module and individual exceptions, independently of display order; redundant direct edges are transitively reduced. Visible published prerequisite lists and draft indexes follow the same policy. Availability must be checked separately: six published units currently have immediate prerequisites still marked planned. The accelerated roadmap is an instructional schedule interleaving tracks, not an automatic execution of all graph nodes.
+Prerequisite edges run from a lesson to the lessons it expects before study. The graph is validated as acyclic and references only known IDs. `scripts/prerequisite_policy.py` explicitly reviews entry concepts for every module and individual exceptions, independently of display order; redundant direct edges are transitively reduced. Visible published prerequisite lists and draft indexes follow the same policy. Availability must be checked separately: advanced units can still rely on foundations planned in another owner's track. The publication branch preserves those edges rather than bypassing them. The accelerated roadmap interleaves tracks and is not an automatic execution of all graph nodes.
 
 The master catalog groups some requested subtopics into a single lesson. For example, the NumPy creation/shape guide currently consolidates the module; later standalone labs remain planned. Do not infer that every topic mentioned in an authored guide has a separate complete lesson.
 
 ## MDX and mathematics
 
 Authored lessons are static prose, tables, fenced code and KaTeX-compatible math using `$...$` and `$$...$$`. Frontmatter contains `id`, `title` and `status`. The validation pipeline uses `remark-frontmatter`, `remark-math` and `rehype-katex` and rejects all executable MDX nodes. Literal braces/comparisons in prose must be escaped or enclosed in inline code. Code blocks are not executed by the renderer.
+
+Advanced units distinguish core `python` fences, which have exact registered execution checks, from `python optional` framework fences. Optional snippets are parsed as Python for syntax, labeled as unexecuted and excluded from executed-example counts. This explicit boundary covers unavailable heavyweight dependencies, not a claim that framework behavior was verified. No arbitrary MDX imports or expressions are introduced.
 
 A future UI must supply accessible typography, responsive code/table handling, KaTeX styles and any interactive visualizations. No custom MDX component names are invented in this content. Text diagrams are the current visual fallback. A successful compiler check does not prove browser layout or accessibility; those are integration checks for the owning frontend.
 
@@ -34,7 +36,11 @@ Question records have an ID, type, prompt, answer, explanation, difficulty, rela
 
 Assessment assemblies reference bank IDs and do not duplicate questions for counting. Published assemblies require a nonempty selection and a time allowance. Suggested pass thresholds are teaching policies, not validated credential standards. Lesson interview prompts have answer guidance; a complete role-specific mock interview bank remains pending.
 
+The advanced publication adds one mixed applied pack per assigned track, with five MCQs, three coding tasks and two mathematical/reasoning tasks each. Worked interview practice is published in the portfolio track; broader role-specific simulations remain extensible.
+
 Projects have readiness, a brief path, optional code path, prerequisite IDs and dataset description. Published projects require real runnable code and tests. Planned specifications explicitly contain no complete solution. Do not present planned prediction APIs, Docker deployments or registry workflows as live features.
+
+Ten additional `capstone-*` records link the complete offline `portfolio_lab.py` runner, observed result evidence and individual READMEs. Several share the runner file but use distinct documented subcommands. Earlier project specifications retain their original dataset and readiness commitments; synthetic capstones do not silently satisfy those separate real-data/deployment specifications.
 
 `drafts/index.json` is an editorial worklist rather than a second catalog. Each draft uses an existing planned lesson ID and a path under `drafts/lessons`; it does not change the manifest's planned status or populate the published path. Draft examples and answer banks are validated separately and are not counted as published material.
 

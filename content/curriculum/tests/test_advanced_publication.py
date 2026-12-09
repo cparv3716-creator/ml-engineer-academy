@@ -7,6 +7,26 @@ from validate import ROOT
 from publish_advanced import OWNED
 
 
+def test_all_assigned_catalog_lessons_are_published():
+    manifest=json.loads((ROOT/'manifest.json').read_text(encoding='utf-8'))
+    assigned=[l for t in manifest['tracks'] if t['id'] in OWNED for m in t['modules'] for l in m['lessons']]
+    assert len(assigned)==94
+    assert all(l['status']=='published' for l in assigned)
+    records=json.loads((ROOT/'references'/'advanced-publication.json').read_text(encoding='utf-8'))['lessons']
+    assert len(records)==91 and sum(r['cpuBlocks'] for r in records)==230
+
+
+def test_completed_tracks_have_mixed_applied_assessments():
+    bank=json.loads((ROOT/'quizzes'/'advanced-topic.json').read_text(encoding='utf-8'))+json.loads((ROOT/'quizzes'/'advanced-exercises.json').read_text(encoding='utf-8'))
+    by_id={q['id']:q for q in bank}
+    packs=json.loads((ROOT/'quizzes'/'assessments.json').read_text(encoding='utf-8'))['assessments']
+    selected=[p for p in packs if p['id'].startswith('advanced-track-')]
+    assert len(selected)==6
+    for pack in selected:
+        assert len(pack['questionIds'])==10
+        assert {by_id[q]['type'] for q in pack['questionIds']}=={'mcq','coding','mathematical'}
+
+
 def test_unassigned_track_metadata_matches_common_baseline():
     repo=ROOT.parents[1]
     result=subprocess.run(['git','show','5d35571:content/curriculum/manifest.json'],cwd=repo,check=True,capture_output=True,text=True,encoding='utf-8')

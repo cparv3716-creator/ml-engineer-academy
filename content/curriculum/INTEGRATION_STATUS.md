@@ -1,5 +1,16 @@
 # Curriculum integration status
 
+## Current authoring follow-up — 2026-12-09
+
+Branch `content/advanced-ai` in the same worktree was created from main at
+`5d35571`, which contains `ba93b4e`. All 91 remaining assigned-track lessons
+are now published: 115 master-catalog publications, 170 planned entries in the
+unassigned tracks. Ten additional offline capstones, actual results and six track
+assessments are included. See [current publication status](ADVANCED_PUBLICATION_STATUS.md)
+and [README](README.md). The integration report below is a historical checkpoint;
+its 24/261 counts were intentionally superseded by authorized publication.
+No frontend/backend changes, merge or push are included.
+
 Date: **2026-12-09**. Agent: Codex C. Branch: **integration/curriculum**.
 
 ## Git setup and ownership

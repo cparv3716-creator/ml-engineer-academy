@@ -2,78 +2,17 @@
 
 Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `content/advanced-ai`; worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
 
-## Advanced publication batch 1 — 2026-12-09
+## Advanced publication completed — 2026-12-09
 
-Latest milestone: batch 13 adds seven portfolio units and ten complete offline
-capstones. Eighty-five new lessons; catalog 109 published/176 planned. Project
-library: sixteen runnable and 21 planned. Checks: 278 examples, 109 catalog + ten
-draft compilations, 56 tests. Developing the last six portfolio/career lessons.
-
-Latest milestone: batch 12 completes MLOps, sixteen of sixteen entries published.
-Seventy-eight new lessons; catalog 102 published/183 planned. Tests: 257 trusted
-blocks, 102 catalog + ten draft compilations, 53 tests. Developing thirteen portfolio
-units plus ten runnable offline capstones. External deployment remains unclaimed.
-
-Latest milestone: batch 11 adds delivery/cloud/orchestration/monitoring/retraining.
-Seventy-three new lessons; catalog 97 published/188 planned. Checks: 242 examples,
-97 catalog + ten draft sources, 53 tests. Developing the final five MLOps units;
-portfolio lessons and reproducible capstones follow.
-
-Latest milestone: batch 10 publishes five MLOps units. Sixty-eight new lessons;
-catalog 92 published/193 planned. Tests: 230 executed blocks, 92 catalog + ten
-draft compilations, 53 tests. Developing delivery/orchestration/monitoring and
-retraining. Publisher preflight is now nonpartial on source-check failures.
-
-Latest milestone: batch 9 completes Software Engineering, ten of ten published.
-Sixty-three new lessons; catalog 87 published/198 planned. Validation: 218 examples,
-87 catalog + ten draft strict MDX/KaTeX sources, 53 tests passed. Developing MLOps;
-portfolio lessons and incomplete project implementations remain pending.
-
-Latest milestone: batch 8 adds five Software Engineering foundations. Fifty-eight
-new lessons; catalog 82 published/203 planned. Validation: 205 trusted examples,
-82 catalog + ten draft strict compilations, 53 tests. Developing remaining five
-Software Engineering units. MLOps and portfolio expansion remain pending.
-
-Latest milestone: batch 7 completes all Specialized ML entries. Fifty-three new
-lessons; Deep Learning 17/17, NLP/Generative AI 17/17, Specialized ML 21/21 published.
-Catalog 77 published/208 planned; 191 executed blocks, 77 catalog + ten draft
-compilations, 53 tests passed. Pending assigned entries: software engineering ten,
-MLOps fifteen, portfolio thirteen. No incomplete project is promoted.
-
-Latest milestone: batch 6 adds seven forecasting/recommendation lessons. Forty-six
-new publications; catalog 70 published/215 planned. Checks: 176 trusted examples,
-70 catalog + ten draft strict compilations, 53 tests passed. Developing the last
-seven Specialized ML units. Optional Statsmodels training remains unexecuted.
-
-Latest milestone: batch 5 adds seven Specialized ML units (all six computer-vision
-entries plus time-series introduction). Thirty-nine new lessons; catalog 63/222
-published/planned. Checks: 156 examples, 63 catalog + ten draft compilations,
-53 tests passed. Developing remaining forecasting and recommendation/RL units.
-
-Latest milestone: batch 4 completes Deep Learning and NLP/Generative AI (17 entries
-each). Thirty-two new lessons, 74 new CPU checks and 96 new worked assessment items.
-Catalog: 56 published/229 planned. Tests: 140 examples, 56 catalog + ten draft
-MDX/KaTeX compilations, 53 tests passed. Developing Specialized ML; software
-engineering, MLOps and portfolio remain pending. No new drafts were created.
-
-Latest milestone: batch 3 publishes eight NLP foundations. Twenty-four new lessons
-total; catalog 48 published/237 planned. All 120 trusted blocks and 53 tests passed;
-48 catalog plus ten draft sources compiled. Remaining adaptation/retrieval/serving
-lessons are being authored. Specialized ML and the other assigned tracks remain pending.
-
-Latest milestone: batch 2 completes all 17 Deep Learning lesson entries. Sixteen
-new publications total; catalog 40 published/245 planned. Validation: 100 executed
-blocks, 40 catalog plus ten draft MDX/KaTeX compilations, 53 passing tests.
-Currently developing NLP/Generative AI. Both isolated PyTorch download attempts
-timed out; optional framework code is syntax checked, not claimed executed.
-
-- Completed: eight new published Deep Learning lessons, 18 checked CPU blocks, 24 worked assessment items. Catalog: 32 published, 253 planned; track/module/lesson totals unchanged.
-- Developing: remaining Deep Learning architecture/framework lessons, followed by NLP and generative AI.
-- Pending: assigned specialized ML, software engineering, MLOps and portfolio units; external-track foundations remain the other authors' responsibility.
-- Known issues: optional framework snippets are syntax checked and explicitly labeled; first PyTorch dependency download timed out. A second isolated installation is in progress. No heavy execution is claimed.
-- Tests executed: 84 trusted examples; strict compilation of 32 catalog lessons plus ten existing drafts; 51 existing tests. Additional scope/optional-example checks run before commit.
-- Integration: publication is now allowed beyond the historical 24-lesson snapshot. Exact registered publication counts and unassigned-track metadata are protected. Shared schema and frontend/backend files are unchanged.
-- Decisions: main contained ba93b4e, so branch was created from main at 5d35571. Source generation and publication are separate; optional snippets never count as executed blocks. See ADVANCED_PUBLICATION_STATUS.md.
+- Completed: all 91 remaining assigned lessons published in fourteen batches. Deep Learning 17/17, NLP/Generative AI 17/17, Specialized ML 21/21, Software Engineering 10/10, MLOps 16/16, Portfolio/Interviews 13/13.
+- Completed: 230 new tested CPU blocks, 182 worked exercises, 91 MCQs and six mixed applied track packs. Catalog: 18 tracks, 54 modules, 285 entries; 115 published and 170 planned. Overall banks: 252 exercises, 131 quiz questions, eleven published packs.
+- Completed: ten complete offline capstones with code, READMEs, data/provenance, actual metrics, extensions and interview guidance. Project library: sixteen runnable, 21 earlier specifications still planned. Results include source/fixture hashes and Python/NumPy/Pandas/scikit-learn versions.
+- Current development: completed this publication increment; no remaining planned lesson entries in assigned tracks.
+- Pending: 170 entries in unassigned tracks; their unavailable prerequisites; 21 earlier real-data/deployment projects; later weekly packs; broader CampusX mapping; optional framework execution and frontend-owned display checks.
+- Known limitations: 32 framework snippets are syntax checked and explicitly unexecuted. Two isolated CPU PyTorch downloads timed out. No GPU, paid API, cloud, Docker, external registry or orchestration run is claimed. Core capstones run offline.
+- Tests executed: 296 trusted blocks; strict static MDX/KaTeX for 115 published plus ten earlier drafts; complete capstone runs and parity tests; schema/IDs/paths/graph/banks/project validation; rebuild preservation. Final pytest result: 59 passed in 13.84 seconds; exact commands are recorded in docs/curriculum/VALIDATION.md.
+- Integration requirements: preserve existing schema, prerequisite graph and unassigned track metadata. Published content is eligible for the frontend's existing loader contract; actual display remains owned by frontend. No src/api/apps/services/root configuration edits.
+- Decisions: branch content/advanced-ai starts at main 5d35571, containing ba93b4e. No branch reset, merge or push. No new draft collection. Original pending projects were not renamed or silently replaced. Exact batch evidence: ADVANCED_PUBLICATION_STATUS.md.
 
 ## Integration increment — 2026-12-09
 

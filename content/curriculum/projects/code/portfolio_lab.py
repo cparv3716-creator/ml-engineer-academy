@@ -136,7 +136,12 @@ LABS={'python':python_project,'data':data_project,'sql':sql_project,'regression'
 
 
 def run_all():
-    return {'python':platform.python_version(),'numpy':np.__version__,'results':{name:fn() for name,fn in LABS.items()}}
+    import pandas
+    import sklearn
+    sources=[Path(__file__),Path(__file__).with_name('neural_classifier.py'),ROOT/'datasets'/'study_sessions.csv']
+    return {'python':platform.python_version(),'numpy':np.__version__,'pandas':pandas.__version__,'scikitLearn':sklearn.__version__,
+            'sourceSha256':{p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sources},
+            'results':{name:fn() for name,fn in LABS.items()}}
 
 
 if __name__=='__main__':

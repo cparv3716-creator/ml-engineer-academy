@@ -66,6 +66,19 @@ def publish():
     for name, data in [('advanced-examples',examples),('advanced-exercises',exercises),('advanced-topic',quizzes)]:
         write(ROOT/'quizzes'/f'{name}.json',data)
     write(ROOT/'references'/'advanced-publication.json',dict(schemaVersion='1.0.0',baseline='5d35571',lessons=records))
+    assemblies_path=ROOT/'quizzes'/'assessments.json'
+    assemblies=json.loads(assemblies_path.read_text(encoding='utf-8'))
+    assemblies['assessments']=[a for a in assemblies['assessments'] if not a['id'].startswith('advanced-track-')]
+    for track in manifest['tracks']:
+        if track['id'] not in OWNED:
+            continue
+        lids={l['id'] for m in track['modules'] for l in m['lessons']}
+        selected=[q['id'] for q in quizzes if q['lesson'] in lids][:5]
+        selected += [q['id'] for q in exercises if q['lesson'] in lids and q['type']=='coding'][:3]
+        selected += [q['id'] for q in exercises if q['lesson'] in lids and q['type']=='mathematical'][:2]
+        if selected:
+            assemblies['assessments'].append(dict(id='advanced-track-'+track['id'],title=track['title']+' applied assessment',type='module',status='published',durationMinutes=90,questionIds=selected,passPercent=70,policy='First attempt without worked solutions. Explain corrections; coding tasks require boundary checks. Suggested 70% plus repair of critical input failures; practice, not a validated credential.'))
+    write(assemblies_path,assemblies)
     print(f'Registered {len(records)} advanced lessons, {len(examples)} executable checks, {len(exercises)+len(quizzes)} worked assessment items.')
 
 

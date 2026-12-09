@@ -113,16 +113,16 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Algebra and notation
 
-- `mathematics-basic-algebra-and-functions` — Basic algebra and functions (planned)
-- `mathematics-exponents-and-logarithms` — Exponents and logarithms (planned)
-- `mathematics-summation-notation` — Summation notation (planned)
+- `mathematics-basic-algebra-and-functions` — Basic algebra and functions (published)
+- `mathematics-exponents-and-logarithms` — Exponents and logarithms (published)
+- `mathematics-summation-notation` — Summation notation (published)
 
 ### Linear algebra
 
-- `mathematics-scalars-vectors-matrices-and-tensors` — Scalars, vectors, matrices and tensors (planned)
-- `mathematics-dot-products-and-matrix-multiplication` — Dot products and matrix multiplication (planned)
-- `mathematics-transpose-and-inverse` — Transpose and inverse (planned)
-- `mathematics-determinants-and-rank` — Determinants and rank (planned)
+- `mathematics-scalars-vectors-matrices-and-tensors` — Scalars, vectors, matrices and tensors (published)
+- `mathematics-dot-products-and-matrix-multiplication` — Dot products and matrix multiplication (published)
+- `mathematics-transpose-and-inverse` — Transpose and inverse (published)
+- `mathematics-determinants-and-rank` — Determinants and rank (published)
 - `mathematics-vector-spaces` — Vector spaces (planned)
 - `mathematics-eigenvalues-and-eigenvectors` — Eigenvalues and eigenvectors (planned)
 - `mathematics-svd` — SVD (planned)

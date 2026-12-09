@@ -107,3 +107,7 @@ Added revealed mathematical steps with named symbols and actual calculations for
 ## Milestone 9: eleven calculus/statistics lessons
 
 Every published mathematics lesson now has a reviewed step-by-step mathematical walkthrough, named symbols, worked values and code walkthroughs. Added independent arithmetic regression checks for projection, mixed curvature, oscillation, changed targets, broadcast comparisons, confidence endpoints, asymmetric KL and rank truncation. Cumulative: 86 reviewed/improved/code/configuration/executed lessons, 38 mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources, 179 sidecar equations and targeted core examples. Corrected an MDX-sensitive comparison in explanatory prose before acceptance. Next: twelve EDA publications. Manifest remains unchanged.
+
+## Milestone 10: twelve EDA lessons
+
+Completed every published EDA lesson. Added explicit reasoning for observation units, overlapping quality flags, missing-data denominators, outlier investigation, paired rows, group reversals, moment conventions, covariance, histogram area, leakage and reproducible reporting. Cumulative: 98 reviewed/improved/code/configuration/executed lessons, fifty mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 85 tests, 226 MDX sources, 213 sidecar equations and targeted core execution. Next: thirteen already-published ML foundation lessons; all unfinished publications remain unchanged.

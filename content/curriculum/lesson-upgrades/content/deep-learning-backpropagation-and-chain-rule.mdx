@@ -1,0 +1,481 @@
+---
+id: deep-learning-backpropagation-and-chain-rule
+title: "Backpropagation: the chain rule on a computation graph"
+status: published
+---
+
+# Backpropagation: the chain rule on a computation graph
+
+## Introduction
+Learning means changing parameters so a stated loss becomes smaller on training examples. Backpropagation computes the derivatives needed to decide a local change. It does not choose the learning rate, perform an optimizer update by itself, or prove generalization.
+
+We begin with one numeric input and an identity-activation regression neuron, derive every gradient, and only then check the implementation. Later we add a nonlinear hidden layer and compare hand analysis with PyTorch autograd. Read in order: forward values, loss, local derivatives, chain rule, update, repetition, checks and layers.
+
+## Learning objectives
+- `backprop-apply`: derive weight and bias gradients by multiplying local derivatives, with every symbol tied to a numeric value.
+- Trace a forward pass, explain the loss and apply simultaneous parameter updates.
+- Distinguish analytical derivatives, numerical finite differences and reverse-mode automatic differentiation.
+- Extend the calculation to a nonlinear hidden layer, and diagnose a wrong sign, missing factor or stale gradient.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`, `mathematics-partial-derivatives-and-chain-rule`, `mathematics-exponents-and-logarithms`.
+
+Python functions, NumPy, derivatives and logarithms. Labels are binary 0/1. A neuron forms a weighted input plus bias, then applies an activation. No PyTorch installation is required for the core checks.
+
+## Why the concept exists
+A loss is a single number, but a network can contain millions of parameters. Trying random changes to each parameter is inefficient. The chain rule connects each parameter to the loss through intermediate computations; backpropagation reuses those intermediate values and accumulates derivatives backward. The single-neuron case is small enough to check manually before adding depth.
+
+## Real-world motivation
+Imagine predicting an approximate energy requirement from one measurement. The input is observed data; the weight controls its influence and the bias shifts the prediction. A labeled target lets us measure error. This tiny synthetic example is arithmetic practice, not a trained energy model. A real task needs representative data, appropriate loss and held-out evaluation.
+
+## Intuitive explanation
+Turn one knob a tiny amount and ask how the final loss would change. The weight first changes the preactivation, which changes the activation, which changes the loss. Local derivatives describe each link; multiply them along the path. A negative gradient says increasing that parameter locally decreases loss, so subtracting a negative gradient moves it upward.
+
+```text
+x=2, w=1 -> multiply -> + b=0 -> z=2 -> identity -> p=2 -> minus y=4 -> e=-2 -> square/2 -> L=2
+weight path: dz/dw=2      dp/dz=1       dL/dp=-2     product = -4
+bias path:   dz/db=1      dp/dz=1       dL/dp=-2     product = -2
+```
+
+## Detailed theory
+### First understand the forward ingredients
+Input x is a measurement. Weight w and bias b are trainable parameters. The affine score z=wx+b is the preactivation. An activation a turns z into a prediction p. We choose identity a(z)=z first, so the numbers remain transparent; a sigmoid would instead constrain a binary probability. Do not silently change the activation or loss while keeping the same derivative.
+
+### Error and loss have different roles
+Residual e=p-y keeps direction: a prediction below its target has negative residual. Loss L=e squared divided by two is nonnegative and penalizes either direction. Its gradient keeps the direction needed for an update. We use ONE example and a HALF-squared loss throughout this first calculation. Ordinary unhalved MSE has an additional factor two; a mean over a batch introduces a denominator n.
+
+### Derivatives are local rates of change
+For f(u)=u squared, the slope is 2u. This follows by expanding ((u+h) squared minus u squared)/h=2u+h and letting h tend to zero. The factor one half cancels the two in our loss. Partial differentiation varies one parameter while treating the input, target and other parameters as fixed.
+
+### A backward pass is different from an update
+Forward propagation caches z,p,e,L at the current parameters. Backward propagation calculates their sensitivities. An optimizer uses the resulting gradients and a chosen learning rate. Both gradients must refer to the same forward pass: do not change w and then recompute the bias gradient from a different prediction.
+
+### Three ways to obtain or assess derivatives
+Analytical differentiation derives formulas from algebra and calculus. Numerical finite differences approximate slopes by evaluating nearby loss values; epsilon and roundoff matter. Automatic differentiation applies exact local derivative rules to the executed operation graph, up to floating arithmetic and chosen nonsmooth conventions. Autograd is not finite differences and does not discover whether your loss or labels were appropriate.
+
+## Mathematical formulation
+For the first neuron:
+
+$$z=wx+b.$$
+$$p=a(z)=z.$$
+$$e=p-y.$$
+$$L=\frac12(p-y)^2=\frac12e^2.$$
+
+The squared error makes both overprediction and underprediction costly. The half changes gradient scale, not the location of a minimum. It is a convention we keep explicit throughout the code and examples.
+
+## Explanation of every symbol
+| Symbol | Meaning | Starting value |
+|---|---|---:|
+| x | Fixed input feature | 2 |
+| y | Fixed target label/value | 4 |
+| w | Trainable weight | 1 |
+| b | Trainable bias | 0 |
+| z | Preactivation wx+b | 2 |
+| a | Activation function, identity here | a(z)=z |
+| p | Prediction a(z) | 2 |
+| e | Signed residual p-y | -2 |
+| L | Half-squared loss | 2 |
+| eta, written $\eta$ | Positive learning rate | 0.1 |
+
+The notation $\partial L/\partial w$ means local loss sensitivity to w with the other independent quantities fixed. Subscripts new/old refer to update timing, not different examples. Later layer subscripts one and two identify layers.
+
+## Step-by-step derivation
+**Step 1.** Combine the fixed input with trainable weight and bias.
+
+$$z=wx+b$$
+
+**Step 2.** For this first regression neuron, choose identity activation.
+
+$$p=a(z)=z$$
+
+**Step 3.** Define signed residual consistently as prediction minus target.
+
+$$e=p-y$$
+
+**Step 4.** Square the residual to penalize either sign; the half simplifies differentiation.
+
+$$L=\frac12 e^2$$
+
+**Step 5.** Differentiate the square, then the inner residual. The target is fixed.
+
+$$\frac{\partial L}{\partial p}=\frac12\cdot2(p-y)\cdot1=p-y=e$$
+
+**Step 6.** The identity activation passes sensitivity unchanged.
+
+$$\frac{\partial p}{\partial z}=1$$
+
+**Step 7.** Hold input and bias fixed while varying weight.
+
+$$\frac{\partial z}{\partial w}=x$$
+
+**Step 8.** Multiply local sensitivities along the weight-to-loss path.
+
+$$\frac{\partial L}{\partial w}=\frac{\partial L}{\partial p}\frac{\partial p}{\partial z}\frac{\partial z}{\partial w}=ex$$
+
+**Step 9.** Bias adds directly to the preactivation.
+
+$$\frac{\partial z}{\partial b}=1$$
+
+**Step 10.** The bias path has no input multiplier.
+
+$$\frac{\partial L}{\partial b}=e\cdot1\cdot1=e$$
+
+**Step 11.** Apply simultaneous descent updates only after the backward calculation.
+
+$$w_{new}=w-\eta ex,\qquad b_{new}=b-\eta e$$
+
+### Carry the same reasoning through two layers
+Now define $z_1=w_1x+b_1$, $h=\operatorname{ReLU}(z_1)$ and $p=w_2h+b_2$. Keep $L=(p-y)^2/2$.
+
+$$\delta_2=\frac{\partial L}{\partial p}=p-y.$$
+This is the output sensitivity, before any parameter update.
+
+$$\frac{\partial L}{\partial w_2}=\delta_2h.$$
+The output weight multiplies the hidden activation, so its local derivative is h.
+
+$$\frac{\partial L}{\partial b_2}=\delta_2.$$
+The output bias enters additively.
+
+$$\frac{\partial L}{\partial h}=\delta_2w_2.$$
+Send sensitivity backward through the OLD output weight.
+
+$$\delta_1=\frac{\partial L}{\partial z_1}=\delta_2w_2\operatorname{ReLU}'(z_1).$$
+Apply the hidden activation derivative. It is one for positive z1 and zero for negative z1; the ordinary derivative does not exist at zero.
+
+$$\frac{\partial L}{\partial w_1}=\delta_1x.$$
+Continue through the hidden input multiplication.
+
+$$\frac{\partial L}{\partial b_1}=\delta_1.$$
+The hidden bias again contributes a local factor one. Multiple downstream paths require adding their contributions; dropping one path loses part of the total derivative.
+
+## Solved numerical example
+### One neuron: forward, backward, update
+$$z=1\cdot2+0=2.$$
+$$p=2,\qquad e=2-4=-2.$$
+$$L=\frac12(-2)^2=2.$$
+$$\frac{\partial L}{\partial w}=(-2)\cdot1\cdot2=-4.$$
+$$\frac{\partial L}{\partial b}=(-2)\cdot1\cdot1=-2.$$
+$$w_{new}=1-0.1(-4)=1.4.$$
+$$b_{new}=0-0.1(-2)=0.2.$$
+$$p_{new}=1.4\cdot2+0.2=3.$$
+$$L_{new}=\frac12(3-4)^2=0.5.$$
+
+| Completed updates | Prediction | Loss |
+|---:|---:|---:|
+| 0 | 2 | 2 |
+| 1 | 3 | 0.5 |
+| 2 | 3.5 | 0.125 |
+| 3 | 3.75 | 0.03125 |
+| 8 | 3.9921875 | 0.000030517578125 |
+
+### Change one thing before rerunning
+If x becomes zero, the weight gradient e*x is zero but the bias gradient can remain nonzero. If prediction equals target, both gradients vanish in this smooth loss. With the original values but eta=0.5, the updated prediction becomes seven and loss becomes 4.5: an overly large step increases loss.
+
+### Two layers: hand calculation
+For x=2,y=4,w1=0.5,b1=0.5,w2=2,b2=0, z1=1.5,h=1.5,p=3,L=0.5. Output sensitivity is -1. Output gradients are -1.5 and -1. Hidden sensitivity is -1*2*1=-2, producing hidden gradients -4 and -2. A simultaneous step with eta=0.01 gives w1=0.54,b1=0.52,w2=2.015,b2=0.01; h becomes 1.6, prediction 3.234 and loss 0.293378. These numbers use old-layer weights for the backward pass.
+
+## Python implementation from scratch
+Predict each intermediate before running. All important operations have descriptive names. Assertions finish silently when the calculation agrees.
+
+```python
+input_value = 2.0
+target_value = 4.0
+weight = 1.0
+bias = 0.0
+learning_rate = 0.1
+preactivation = weight * input_value + bias
+prediction = preactivation
+residual = prediction - target_value
+loss = 0.5 * residual ** 2
+loss_wrt_prediction = residual
+prediction_wrt_preactivation = 1.0
+preactivation_wrt_weight = input_value
+preactivation_wrt_bias = 1.0
+weight_gradient = loss_wrt_prediction * prediction_wrt_preactivation * preactivation_wrt_weight
+bias_gradient = loss_wrt_prediction * prediction_wrt_preactivation * preactivation_wrt_bias
+updated_weight = weight - learning_rate * weight_gradient
+updated_bias = bias - learning_rate * bias_gradient
+updated_prediction = updated_weight * input_value + updated_bias
+updated_loss = 0.5 * (updated_prediction - target_value) ** 2
+assert (preactivation, prediction, residual, loss) == (2.0, 2.0, -2.0, 2.0)
+assert (weight_gradient, bias_gradient) == (-4.0, -2.0)
+assert abs(updated_prediction - 3.0) < 1e-12 and abs(updated_loss - 0.5) < 1e-12
+```
+
+Line-by-line walkthrough:
+
+- Line 1: The single observed feature x is two. It is data, not a parameter we train.
+- Line 2: The known target y is four; prediction quality is measured against this value.
+- Line 3: Initialize the trainable weight w to one. Changing it changes input sensitivity.
+- Line 4: Initialize the trainable bias b to zero. A bias shifts the score independently of the input.
+- Line 5: Choose eta=0.1 as the step size. It is a hyperparameter, not a learned gradient.
+- Line 6: Compute z=wx+b=2 using the old parameters. This is the affine part of the forward pass.
+- Line 7: Use the identity activation a(z)=z for this regression example. The activation derivative is one.
+- Line 8: Define e as prediction minus target, giving -2. Keeping this sign convention prevents reversed updates.
+- Line 9: Compute half-squared error: one half times four gives loss two.
+- Line 10: Differentiating one half times the squared residual gives dL/dp=e=-2.
+- Line 11: Identity activation contributes dp/dz=1. This factor changes with another activation.
+- Line 12: Holding input and bias fixed, dz/dw=x=2.
+- Line 13: Adding bias changes the affine score one-for-one: dz/db=1.
+- Line 14: Multiply local derivatives along the weight-to-loss path: -2 times one times two equals -4.
+- Line 15: The bias path contributes -2 times one times one, giving -2.
+- Line 16: Subtract the learning-rate-scaled gradient computed at the old parameters: 1-0.1*(-4)=1.4.
+- Line 17: Update bias with the same old forward/backward pass: 0-0.1*(-2)=0.2.
+- Line 18: Run a new forward pass after updating both parameters; prediction becomes three.
+- Line 19: Measure the new error rather than assuming a gradient step always helps; loss is now 0.5.
+- Line 20: Check every initial intermediate against the hand-derived values.
+- Line 21: Check the analytical gradients, not a finite-difference approximation.
+- Line 22: Use a small tolerance for floating arithmetic and verify the new prediction and loss.
+
+### Repeated training, without hidden notebook state
+
+```python
+input_value, target_value = 2.0, 4.0
+weight, bias = 1.0, 0.0
+learning_rate = 0.1
+loss_history = []
+for training_step in range(8):
+    prediction = weight * input_value + bias
+    residual = prediction - target_value
+    loss_history.append(0.5 * residual ** 2)
+    weight_gradient = residual * input_value
+    bias_gradient = residual
+    weight = weight - learning_rate * weight_gradient
+    bias = bias - learning_rate * bias_gradient
+final_prediction = weight * input_value + bias
+assert loss_history[:3] == [2.0, 0.5, 0.125]
+assert abs(final_prediction - 3.9921875) < 1e-12
+```
+
+Line-by-line walkthrough:
+
+- Line 1: Use exactly the same x and y as the first complete block; there is no hidden notebook state.
+- Line 2: Start from the original parameters, not the already-updated ones.
+- Line 3: Keep the step size fixed so the numerical trajectory is reproducible.
+- Line 4: Allocate a list of observed pre-update losses, preserving their order.
+- Line 5: Perform eight complete forward/backward/update cycles. range excludes its stop value.
+- Line 6: Recompute prediction with this iteration's current parameters.
+- Line 7: Use the same prediction-minus-target sign convention every iteration.
+- Line 8: Save the actual loss before changing parameters; the first entry is two.
+- Line 9: Apply the previously derived chain-rule formula e*x at the current point.
+- Line 10: Apply the previously derived bias gradient e.
+- Line 11: Update weight only after both gradients have been calculated from the same residual.
+- Line 12: Use that stored bias gradient; do not recompute it after the weight update.
+- Line 13: After eight updates, compute a fresh final prediction: 3.9921875.
+- Line 14: Check the first three pre-update losses against the hand trajectory.
+- Line 15: Verify the final value without claiming this one-point fit generalizes.
+
+## NumPy implementation
+### Numerical check AFTER explaining analytical backpropagation
+
+The central-difference calculation holds the other parameter fixed. It verifies the formula; it does not explain why the chain rule gave that formula.
+
+```python
+import numpy as np
+parameters = np.array([1.0, 0.0], dtype=float)
+def loss_at(candidate_parameters):
+    weight, bias = candidate_parameters
+    prediction = weight * 2.0 + bias
+    return 0.5 * (prediction - 4.0) ** 2
+epsilon = 1e-5
+numerical_gradient = np.zeros(2)
+for parameter_index in range(2):
+    perturbation = np.zeros(2)
+    perturbation[parameter_index] = epsilon
+    upper_loss = loss_at(parameters + perturbation)
+    lower_loss = loss_at(parameters - perturbation)
+    numerical_gradient[parameter_index] = (upper_loss - lower_loss) / (2.0 * epsilon)
+analytical_gradient = np.array([-4.0, -2.0])
+np.testing.assert_allclose(numerical_gradient, analytical_gradient, rtol=1e-8, atol=1e-8)
+```
+
+Line-by-line walkthrough:
+
+- Line 1: Import numerical arrays for a two-coordinate independent derivative check.
+- Line 2: Store [w,b] in the same order throughout the check.
+- Line 3: Define a scalar loss evaluated at a supplied parameter vector.
+- Line 4: Unpack in [weight,bias] order; swapping them would check another function.
+- Line 5: Run the original one-neuron forward rule at the candidate point.
+- Line 6: Return exactly the same half-squared loss that was analytically differentiated.
+- Line 7: Choose a small finite perturbation. Smaller is not always better because of roundoff.
+- Line 8: Allocate one approximate derivative for each parameter.
+- Line 9: Perturb one coordinate at a time, holding the other fixed.
+- Line 10: Create an initially zero displacement for this coordinate.
+- Line 11: Set only the chosen coordinate to epsilon.
+- Line 12: Evaluate L at the slightly larger coordinate, without updating the model.
+- Line 13: Evaluate L at the slightly smaller coordinate.
+- Line 14: Use a central finite difference; this approximates a derivative using two loss evaluations.
+- Line 15: Use the already derived exact formulas at [1,0] as the independent reference.
+- Line 16: Check agreement within finite-precision tolerance, not exact symbolic equality.
+
+### A real two-layer analytical backward pass
+
+This block differentiates the graph directly; it does not call a finite-difference routine.
+
+```python
+import numpy as np
+input_value, target_value = 2.0, 4.0
+hidden_weight, hidden_bias = 0.5, 0.5
+output_weight, output_bias = 2.0, 0.0
+hidden_preactivation = hidden_weight * input_value + hidden_bias
+hidden_activation = max(0.0, hidden_preactivation)
+prediction = output_weight * hidden_activation + output_bias
+prediction_gradient = prediction - target_value
+output_weight_gradient = prediction_gradient * hidden_activation
+output_bias_gradient = prediction_gradient
+hidden_activation_gradient = prediction_gradient * output_weight
+relu_gradient = 1.0 if hidden_preactivation > 0.0 else 0.0
+hidden_preactivation_gradient = hidden_activation_gradient * relu_gradient
+hidden_weight_gradient = hidden_preactivation_gradient * input_value
+hidden_bias_gradient = hidden_preactivation_gradient
+np.testing.assert_allclose([output_weight_gradient, output_bias_gradient, hidden_weight_gradient, hidden_bias_gradient], [-1.5, -1.0, -4.0, -2.0])
+```
+
+Line-by-line walkthrough:
+
+- Line 1: Use NumPy for assertions while keeping the two-layer calculation scalar and visible.
+- Line 2: Reuse x=2,y=4 so additional layers do not change the learning target.
+- Line 3: Set the hidden affine transformation; its preactivation is 1.5.
+- Line 4: Set a linear output layer receiving the hidden activation.
+- Line 5: Compute z1=0.5*2+0.5=1.5.
+- Line 6: Apply ReLU; because z1 is positive, h=1.5 and its local derivative is one.
+- Line 7: Compute p=2*1.5+0=3.
+- Line 8: Start reverse accumulation at dL/dp=3-4=-1.
+- Line 9: The output weight derivative is -1*1.5=-1.5.
+- Line 10: The output bias derivative is -1 because dp/db2=1.
+- Line 11: Carry the sensitivity backward through the OLD output weight: -1*2=-2.
+- Line 12: Choose the stated ReLU derivative away from zero; this example is not at its kink.
+- Line 13: Multiply by the activation derivative, giving dL/dz1=-2.
+- Line 14: Continue to the hidden weight: -2*2=-4.
+- Line 15: Continue to hidden bias through its derivative one, giving -2.
+- Line 16: Verify all four gradients against the hand derivation before any updates occur.
+
+## Professional library implementation
+### Independent numerical checking with SciPy
+
+```python
+import numpy as np
+from scipy.optimize import check_grad
+def loss(parameters):
+    weight, bias = parameters
+    return 0.5 * (2.0 * weight + bias - 4.0) ** 2
+def analytical_gradient(parameters):
+    weight, bias = parameters
+    residual = 2.0 * weight + bias - 4.0
+    return np.array([residual * 2.0, residual])
+gradient_error = check_grad(loss, analytical_gradient, np.array([1.0, 0.0]))
+assert gradient_error < 1e-5
+```
+
+Line-by-line walkthrough:
+
+- Line 1: Create the parameter vector used by the professional numerical-check interface.
+- Line 2: Import SciPy's independent forward-difference checker; it is not backpropagation.
+- Line 3: Define the scalar function being checked.
+- Line 4: Interpret the two coordinates consistently.
+- Line 5: Return the same known half-squared loss.
+- Line 6: Supply the chain-rule result, evaluated at an arbitrary current point.
+- Line 7: Unpack the point where the derivative is requested.
+- Line 8: Compute the current signed residual, not a hardcoded starting error.
+- Line 9: Return [dL/dw,dL/db] in parameter order.
+- Line 10: Ask the checker for the norm of the difference between analytic and approximate gradients.
+- Line 11: Allow forward-difference truncation/roundoff; passing checks support this implementation only.
+
+### Reverse-mode automatic differentiation with PyTorch
+
+Optional CPU package example: syntax is checked, but execution is not claimed without an explicitly recorded PyTorch run. No model download or GPU is needed. `backward()` computes and accumulates gradients; it does not update parameters.
+
+```python optional
+import torch
+weight = torch.tensor(1.0, dtype=torch.float64, requires_grad=True)
+bias = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
+prediction = weight * 2.0 + bias
+loss = 0.5 * (prediction - 4.0) ** 2
+loss.backward()
+assert weight.grad.item() == -4.0 and bias.grad.item() == -2.0
+with torch.no_grad():
+    weight -= 0.1 * weight.grad
+    bias -= 0.1 * bias.grad
+weight.grad = None
+bias.grad = None
+assert abs((weight * 2.0 + bias).item() - 3.0) < 1e-12
+```
+
+Line-by-line walkthrough:
+
+- Line 1: Requires an optional CPU PyTorch installation; no pretrained model or GPU is needed.
+- Line 2: Create a leaf parameter and ask autograd to track operations involving it.
+- Line 3: Create a separate trainable bias with the same precision.
+- Line 4: Build the same forward computation graph as the hand example.
+- Line 5: Build the scalar half-squared loss in that graph.
+- Line 6: Run reverse-mode automatic differentiation, accumulating derivatives in leaf .grad fields.
+- Line 7: Compare automatic derivatives with the derived analytical values.
+- Line 8: Disable graph recording for the parameter update; this is separate from model evaluation mode.
+- Line 9: Apply a gradient-descent weight update using the computed gradient.
+- Line 10: Apply the bias update from the same backward pass.
+- Line 11: Clear accumulated weight gradients before a later training step.
+- Line 12: Clear bias gradients too; backward normally adds to existing .grad.
+- Line 13: Verify the resulting prediction independently of a training-accuracy claim.
+
+For a minibatch, use the intended sum/mean reduction consistently. `model.eval()` changes modules such as dropout; it does not replace `torch.no_grad()` or clear gradients.
+
+## Output interpretation
+The first program exposes z=2,p=2,e=-2,L=2, gradients -4/-2, then p_new=3,L_new=0.5. Repeated training evaluates the loss before each step and separately evaluates its final prediction. Finite differences agree near [-4,-2]; they are approximate checks of this implemented function. The two-layer block gives four distinct parameter gradients. Optional autograd applies the chain rule automatically to the same tensor graph. None of these one-point checks estimates real-world model quality.
+
+## Visualization
+```text
+FORWARD:  x -> z1 -> ReLU h -> output p -> residual e -> loss L
+BACKWARD: dL/dw1 <- delta1 <- old w2 * delta2 <- delta2=e
+UPDATE:   compute all gradients first, then change all parameters
+```
+
+Draw each local derivative above its arrow. Start reverse traversal at dL/dL=1. Multiply along a path; add at shared nodes. The sidecar includes revealable derivation and walkthrough data plus a `single-neuron` experiment request. That data is not proof a frontend component currently implements or browser-tests it.
+
+## Practical implications
+Debug with a tiny deterministic batch and verify shapes, residual signs and reductions. Train/validation/test data serve different purposes. A single example cannot identify a unique pair w,b: every pair satisfying 2w+b=4 fits it. Small training loss therefore does not establish unique parameters or useful generalization. Keep parameter updates separate from gradient computation and clear accumulated gradients intentionally.
+
+## Assumptions
+The first model uses one fixed example, identity activation and half-squared loss. The multilayer example uses a positive hidden preactivation, avoiding the ReLU kink. Numerical checks use float64-scale inputs and finite epsilon. Core checks require only Python, NumPy and SciPy; PyTorch remains an optional separately labeled dependency.
+
+## Advantages
+Computation graphs reuse forward values and local derivative rules. Reverse mode efficiently computes gradients of a scalar loss with respect to many parameters. The small examples let you inspect the exact sensitivities before trusting a framework.
+
+## Limitations
+Backpropagation provides local gradients, not a global optimum or a guarantee that every finite step lowers loss. Saturation, non-smooth points, exploding/vanishing derivatives and incorrect objectives still matter. Finite differences can be noisy or expensive; autograd differentiates implemented mistakes faithfully.
+
+## Common mistakes
+Wrong residual sign reverses descent. Forgetting x loses the weight-path derivative. Using newly updated output weights in a hidden gradient mixes evaluation points. Summing when the loss averages changes scale. Checking at a ReLU kink compares derivative conventions rather than an ordinary derivative. Repeated backward calls without clearing leaf gradients accumulate values. A gradient checker cannot detect that labels or target timing are inappropriate.
+
+## Comparison with alternatives
+Analytical differentiation explains the algebra and supplies known reference values. Numerical finite differences approximate slopes through perturbed evaluations and help detect implementation mistakes. Automatic differentiation propagates local derivative rules on the actual graph, avoiding finite perturbations. Optimization is a further step: SGD/Adam choose how to use gradients. These roles are complementary.
+
+## Coding exercises
+Predict-the-output: after the first update, is the new prediction two, three or four? Answer: three, because both w=1.4 and b=0.2 must be used in the fresh forward pass.
+
+Hint 1: write the new affine expression before evaluating it. Hint 2: keep x fixed at two. Worked solution: 1.4*2+0.2=3 and half-squared loss is 0.5.
+
+Debugging: a learner writes weight_gradient=residual, then updates weight and recomputes residual before the bias update. Explain both errors. Hint: trace dz/dw, then ask which forward pass each gradient belongs to. Worked repair: compute weight_gradient=residual*input_value and bias_gradient=residual first; store both; update both parameters afterward. At the initial values the repaired gradients must be -4 and -2.
+
+Extend the checked program to x=0,y=4,w=1,b=0. Solution: p=0,e=-4,L=8,dL/dw=0,dL/db=-4. At eta=0.1 only b changes, to 0.4. Include these exact assertions in your own complete script.
+
+## Mathematical exercises
+Derive the average weight gradient for n examples under $J=(1/(2n))\sum_i(w x_i+b-y_i)^2$. Hint 1: differentiate one term. Hint 2: differentiation is linear. Answer: $\partial J/\partial w=(1/n)\sum_i(w x_i+b-y_i)x_i$ and $\partial J/\partial b=(1/n)\sum_i(w x_i+b-y_i)$. Removing the half doubles both expressions.
+
+Why can eta=0.5 overshoot in the one-example case? Holding x fixed, an update changes the residual by $e_{new}=(1-\eta(x^2+1))e$. For x=2 this factor is $1-5\eta$. Eta=0.1 gives 0.5 and contracts error; eta=0.5 gives -1.5 and magnifies it. This relation is specific to the identity neuron and this loss, not arbitrary networks.
+
+## Quiz with answer explanations
+Which pair is the analytical gradient at x=2,y=4,w=1,b=0 for the stated loss? A: weight -2, bias -4; B: weight -4, bias -2. Answer B. The weight path multiplies residual -2 by input two; the bias path multiplies by one. Neither finite differences nor an optimizer are needed to derive these values.
+
+## Real-world mini-project
+Build a tiny regression training notebook from an explicitly generated dataset. Deliver a forward-value table, hand-derived gradients, a complete loop, finite-difference checks away from kinks, loss curves and held-out errors. Then add one hidden layer and compare its analytical/automatic gradients under the same reduction. Record optional framework execution honestly. Do not present this synthetic experiment as a deployed predictor.
+
+## Interview questions
+What does backpropagation compute? Gradients through a computation graph. Why add contributions at reused nodes? The total derivative sums all downstream paths. Is automatic differentiation finite differences? No: it composes local derivative rules. Why is the bias gradient not multiplied by x? The derivative of wx+b with respect to b is one. Does a small training loss establish generalization? No: evaluation on appropriate unseen cases is separate.
+
+## Revision summary
+Forward propagation computes values. The loss states what to minimize. Local derivatives and the chain rule give gradients. Reverse accumulation reuses intermediates; the optimizer then changes parameters. Recompute a forward pass after every update. Explain analytical backpropagation first, verify it numerically second, and use autograd with an understood graph and explicit gradient clearing.
+
+## Further reading
+- [PyTorch automatic differentiation tutorial](https://docs.pytorch.org/tutorials/beginner/basics/autogradqs_tutorial.html).
+- [PyTorch autograd mechanics](https://docs.pytorch.org/docs/stable/notes/autograd.html).
+- [Deep Learning, feedforward networks](https://www.deeplearningbook.org/contents/mlp.html), chain-rule and computational-graph sections. The prose and worked examples here are original teaching material.

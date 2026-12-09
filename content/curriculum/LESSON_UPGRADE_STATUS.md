@@ -1,0 +1,54 @@
+# Lesson upgrade progress — 2026-12-09
+
+Branch: `learn/lesson-upgrades`. Worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
+Baseline: clean `main` at `a1ed20e`, containing advanced commit `44dea99`.
+Manifest verified: 18 tracks, 54 modules, 285 IDs; 226 published and 59 planned.
+No publication metadata or unfinished math/ML lesson is changed.
+
+## Milestone 1: reference and reusable authoring checks
+
+The actual reference ID is `deep-learning-backpropagation-and-chain-rule`.
+Its revised lesson derives a half-squared-error identity neuron before checking
+gradients, then derives a nonlinear hidden-layer backward pass. Analytical,
+finite-difference and automatic differentiation have separate explanations.
+All displayed values, update conventions and code lines have teaching context.
+The PyTorch block is optional and explicitly not claimed executed.
+
+Interaction sidecars follow the exact v1 contract and remain static data. Checks
+reject extra fields, unsupported presets, duplicate IDs, invalid answer indices,
+incorrect all-fence indices and out-of-range one-based line spans. KaTeX validates
+sidecar derivation steps as well as lesson math. No UI components are invented.
+
+`quality-tracker.json` covers every ID. Unreviewed dimensions remain pending,
+including every browser-interaction result. Execution receipts are source-hashed;
+authored sidecars are not proof of frontend implementation or browser testing.
+
+Reviewed content is retained under `lesson-upgrades/content` as published-source
+overlays, not new draft lessons. Regeneration restores those sources and exact
+registered code checks. IDs, questions' objective links and publication states
+remain stable. The normal curriculum validator also checks sidecar integrity.
+
+## Ongoing systematic scope
+
+1. Complete the reference lesson and initial ten-lesson foundation pilot.
+2. Continue published Python/data lessons in batches of 10–15, then math/ML and
+   advanced subjects; inspect actual sources before changing them.
+3. Record unsupported subject interactions in a structured backlog. Only
+   `single-neuron`, `linear-regression` and `gradient-descent` are confirmed presets.
+4. Preserve unfinished math/ML work; review its remaining lessons after merge.
+5. Validate examples, MDX, mathematics and regeneration; update tracker and commit
+   every batch. No frontend/backend changes, main merge or push.
+
+Coordination observation: the math/ML worktree had active changes in six supervised
+metric lessons and their publication banks. Those paths are excluded from the pilot.
+`supervised-gradient-descent` is currently planned; use the already-published
+`deep-learning-sgd-momentum-and-rmsprop` for optimizer teaching without publishing
+or modifying that unfinished classical lesson.
+
+## Reference validation checkpoint
+
+- All five new reference core blocks executed with exact stdout checks.
+- 226 published MDX sources and eleven sidecar equations compiled under strict KaTeX.
+- 77 tests passed, including source-overlay rebuild preservation and sidecar rejection tests.
+- Whole-curriculum execution reached existing Python/data examples but stopped at a missing Seaborn dependency in the host interpreter. Declared validation dependencies are being installed in the existing isolated curriculum venv; no failed global run is called a pass.
+- Tracker: one reviewed/improved/sidecar/executed lesson; all browser verification pending.

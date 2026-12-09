@@ -1,5 +1,15 @@
 # Curriculum development status
 
+## Interactive upgrade milestone 1 — 2026-12-09
+
+- Branch: learn/lesson-upgrades, clean main baseline a1ed20e containing 44dea99. Manifest remains 226 published/59 planned, 285 IDs across 18 tracks/54 modules.
+- Completed: reference backpropagation rewrite, exact interaction-v1 validator and sidecar KaTeX checks, all-ID quality tracker, source-hashed execution receipts, canonical reviewed-source overlays and rebuild preservation.
+- Tests: reference core examples pass; 77 tests pass, including sidecar rejection and all-fence range/coverage checks. Full curriculum execution outcome is recorded in LESSON_UPGRADE_STATUS.md.
+- Developing: ten-lesson foundation pilot, then systematic batches of 10–15 across published content. Ultimate scope is all 285 lessons after remaining publications merge.
+- Pending: educational review for untouched lessons, unsupported subject experiments, and all actual browser interaction verification.
+- Known limitations: optional PyTorch is syntax checked, not claimed executed. Sidecar authorship is not UI implementation. No unfinished metric lessons or competing publication metadata are modified.
+- Integration: only confirmed presets; exact root/block keys; zero-based all-fence indices; one-based inclusive lines. New requirements are in interactions-backlog.json. No frontend/backend changes, merge into main or push.
+
 Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `content/advanced-ai`; worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
 
 ## Advanced publication completed — 2026-12-09

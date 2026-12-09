@@ -341,6 +341,9 @@ Answer guidance: use the exact behavior in this lesson, give a concrete countere
         (ROOT/'quizzes'/name).write_text(json.dumps(value,indent=2)+'\n',encoding='utf-8', newline='\n')
     (ROOT/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8', newline='\n')
     build()  # Synchronize track mirrors and graph while preserving authored entries.
+    from lesson_upgrade_tools import restore_sources,refresh_examples
+    restore_sources()
+    refresh_examples()
 
 
 if __name__ == '__main__':

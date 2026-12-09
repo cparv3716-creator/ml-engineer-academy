@@ -96,7 +96,7 @@ bias–variance and regularization; lifecycle and problem framing. All **13 ML
 foundations entries are now published**. The session delivers **34 newly published
 lessons in five committed batches**, completing mathematics and ML foundations.
 
-Final actual checks on 9 December 2026:
+Batch 5 checks on 9 December 2026:
 
 - **134 Python example blocks executed successfully**, including all 68 newly
   authored blocks. See [batch 5 execution](batch-05-execution.txt).
@@ -124,7 +124,7 @@ and the validation commands above. To regenerate every newly authored lesson and
 all structured banks, run the five author scripts in batch order. Running the
 standard curriculum rebuild preserves these authored files and banks.
 
-## Remaining assigned work
+## Remaining assigned work after batch 5
 
 This session exceeds the 30-publication target but **does not complete every
 assigned track**. The following **71 entries remain planned**, with no published
@@ -143,3 +143,17 @@ Mathematics and ML foundations have zero planned entries remaining. Frontend,
 backend, infrastructure, unrelated tracks and the common schema were not modified.
 No browser-layout certification, production model benchmark or complete
 remaining-track publication is claimed. No merge or push was performed.
+
+## Batch 6 — missingness and encoding
+
+Six further lessons published: MCAR/MAR/MNAR; mean/median/mode; KNN and iterative
+imputation; z-score/IQR outliers; categorical encoding; cross-fitted target
+encoding. The target-encoding example tests that changing a row’s own label cannot
+change its out-of-fold feature. Missingness assumptions and imputation uncertainty
+are distinguished explicitly.
+
+Checks: **146 example blocks executed**, **64 lessons plus 10 drafts** compiled
+with strict KaTeX, **52 tests passed**. See [execution](batch-06-execution.txt).
+Cumulative new publications: **40**; assigned planned remaining: **65**. Catalog:
+64 published / 221 planned; 150 worked exercises and 80 explained quiz questions.
+Reproduce with `author_preprocessing_missing.py`, then the validation commands.

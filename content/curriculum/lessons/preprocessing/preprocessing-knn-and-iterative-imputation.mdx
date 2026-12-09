@@ -1,0 +1,158 @@
+---
+id: preprocessing-knn-and-iterative-imputation
+title: "KNN and iterative imputation"
+status: published
+---
+
+# KNN and iterative imputation
+
+## Introduction
+
+Multivariate imputation uses observed relationships between features. KNN borrows values from similar rows; iterative imputation repeatedly predicts each incomplete feature from the others.
+
+## Learning objectives
+
+- `preprocessing-knn-and-iterative-imputation-apply`: derive missing-aware distance and compute a neighbor-based fill
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `preprocessing-mean-median-and-mode-imputation`, `unsupervised-distance-metrics`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+
+A single column summary ignores useful observed covariates. Conditional methods can exploit them, provided the similarity or prediction model is appropriate.
+
+## Real-world motivation
+
+Two flower measurements may help predict a third missing measurement. Scaling, overlap and training-only fitting determine whether apparent neighbors are meaningful.
+
+## Intuitive explanation
+
+KNN asks which measured examples look similar where comparisons are possible. Iterative imputation asks what each feature’s conditional predictor says given the current estimates of the others.
+
+## Detailed theory
+
+Missing-aware Euclidean distance rescales the squared difference over shared observed coordinates by total feature count divided by shared count. KNN then averages donor values for the feature being filled, with optional distance weights. Iterative methods initialize fills, fit conditional models for each feature using observed target entries, update missing entries and repeat. A deterministic completed table is not multiple imputation or an automatic uncertainty interval.
+
+## Mathematical formulation
+
+$d(x,z)=\sqrt{(D/m)\sum_{j\in O}(x_j-z_j)^2}$ for shared observed set O of size m. A uniform-neighbor fill is $\hat x_k=K^{-1}\sum_{i\in N_K}x_{ik}$ among eligible donors.
+
+## Explanation of every symbol
+
+$D$ is feature count, m number of shared observed coordinates, O their index set, x and z rows, k the missing feature, K chosen neighbor count and $N_K$ its donor set. No-overlap comparisons require an explicit undefined-distance fallback.
+
+## Step-by-step derivation
+
+If each observed coordinate is treated as an exchangeable representative of the full coordinate set, the shared squared-distance sum estimates an m-out-of-D portion of the full distance. Multiplying by D/m restores that scale. This is a modeling convention, not recovered unknown distances. Given a fixed donor set, minimizing squared error to donor values gives their arithmetic mean, deriving the uniform fill. Iterative regression instead estimates a conditional map, so its result depends on model family and stopping policy.
+
+## Solved numerical example
+
+Query $(2,missing)$ and donors $(1,10),(3,30)$ share one of two coordinates. Both distances are the square root of 2. With two uniform neighbors, the second-coordinate fill is $(10+30)/2=20$. Choosing one neighbor introduces a tie policy and can give a different answer.
+
+## Python implementation from scratch
+
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+donors = np.array([[1., 10.], [3., 30.]])
+query = np.array([2., np.nan])
+distance = []
+for row in donors:
+    shared = np.isfinite(row) & np.isfinite(query)
+    distance.append(np.sqrt(len(query)/shared.sum()*np.sum((row[shared]-query[shared])**2)))
+np.testing.assert_allclose(distance, np.sqrt([2., 2.]))
+assert donors[:, 1].mean() == 20.
+```
+
+## NumPy implementation
+
+The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
+
+## Professional library implementation
+
+The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.impute import KNNImputer
+from sklearn.experimental import enable_iterative_imputer
+from sklearn.impute import IterativeImputer
+X = load_iris().data[:100].copy()
+X[::9, 1] = np.nan
+for imputer in [KNNImputer(n_neighbors=3), IterativeImputer(random_state=7, max_iter=20)]:
+    completed = imputer.fit_transform(X)
+    assert completed.shape == X.shape and np.isfinite(completed).all()
+    np.testing.assert_allclose(completed[~np.isnan(X)], X[~np.isnan(X)])
+```
+
+## Output interpretation
+
+Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
+
+## Visualization
+
+Draw two features with a query projected onto its one visible axis. Highlight eligible donors and the values they lend in the missing dimension. For iterative filling, draw a loop through conditional feature models.
+
+## Practical implications
+
+Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
+
+## Assumptions
+
+Similarity requires compatible scales and useful observed overlap. Conditional regression requires a suitable relationship model. A missingness mechanism and inferential uncertainty still need separate consideration.
+
+## Advantages
+
+Multivariate relationships can improve on constant fills. A brute-force KNN query against n rows costs $O(nd)$; imputing many rows can approach quadratic work in sample count.
+
+## Limitations
+
+Distances degrade in high dimensions and can be incomparable with little overlap. Iterative models can be expensive or unstable. Sparse observed data cannot identify arbitrary missing structure.
+
+## Common mistakes
+
+Do not calculate distances on unscaled heterogeneous units without justification. Do not include downstream labels as imputation inputs unless they are truly available at prediction time. Do not equate iteration with uncertainty propagation.
+
+## Comparison with alternatives
+
+Simple imputation is cheaper and easier to audit; KNN is local and instance-based; iterative imputation learns conditional feature maps. Compare them inside complete predictive pipelines.
+
+## Coding exercises
+
+Change donor values in the second coordinate to 10 and 50. Answer: distances stay unchanged because that coordinate is missing in the query, while the two-neighbor fill becomes 30.
+
+## Mathematical exercises
+
+With D equal to 4 and two shared squared differences equal to 1 and 4, compute distance. Answer: square root of $(4/2)(1+4)$, or square root of 10.
+
+## Quiz with answer explanations
+
+Does a deterministic iterative fill produce multiple-imputation uncertainty?
+
+A: Yes
+
+B: No
+
+Answer: B. Multiple imputation requires repeated appropriately stochastic completed datasets and a valid pooling procedure.
+
+## Real-world mini-project
+
+Mask a known Iris feature under a fixed mechanism, compare KNN and iterative reconstructions using withheld original values, and separately evaluate downstream predictions. Record scaling and no-overlap behavior.
+
+## Interview questions
+
+Why can shared-coordinate distance mislead? Answer: different pairs may be compared on different weakly representative features. What does K control? Answer: locality versus averaging; larger K smooths more and can borrow from less similar cases.
+
+## Revision summary
+
+Multivariate fills exploit relationships under explicit similarity or model assumptions. Preserve observed entries and validate both reconstruction and downstream effects.
+
+## Further reading
+
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
+- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

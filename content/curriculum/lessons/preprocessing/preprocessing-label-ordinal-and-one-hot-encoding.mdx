@@ -1,0 +1,156 @@
+---
+id: preprocessing-label-ordinal-and-one-hot-encoding
+title: "Label, ordinal and one-hot encoding"
+status: published
+---
+
+# Label, ordinal and one-hot encoding
+
+## Introduction
+
+Encoding translates categories into model inputs or target codes. A valid encoding preserves intended semantics and supplies explicit policies for unseen and missing categories.
+
+## Learning objectives
+
+- `preprocessing-label-ordinal-and-one-hot-encoding-apply`: derive one-hot linear effects and distinguish target labels from ordinal feature coding
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+
+Many estimators consume numbers, but category names do not automatically carry order or distance. An arbitrary integer code can introduce a false geometry.
+
+## Real-world motivation
+
+A categorical sensor type is nominal, while ordered severity levels may have an order without equal gaps. Species labels are supervised targets, not input features to copy into a species predictor.
+
+## Intuitive explanation
+
+One-hot encoding gives each category its own switch. Ordinal coding places categories on a line. Choosing between them asserts something about what the model should infer from category relationships.
+
+## Detailed theory
+
+LabelEncoder is intended for target labels. OrdinalEncoder supplies feature codes and explicit category ordering. OneHotEncoder expands categories into indicator columns. With a free intercept, all category indicators create linear dependence; dropping a reference category gives identifiable unpenalized coefficients, but regularized predictions can depend on the coding. Unknown-category and missing-category policies must be tested.
+
+## Mathematical formulation
+
+For category c in K categories, $\phi_j(c)=\mathbf1[c=j]$. A linear predictor is $b+\sum_{j=1}^K\beta_j\phi_j(c)=b+\beta_c$. Because $\sum_j\phi_j=1$, the full indicator set plus intercept is redundant.
+
+## Explanation of every symbol
+
+$c$ is a category, K category count, j its index, $\phi_j$ a one-hot component, b intercept and $\beta_j$ a fitted category effect. Indicator values are zero or one, not category probabilities.
+
+## Step-by-step derivation
+
+Exactly one indicator is active for a known single category, so every inactive coefficient contributes zero and prediction reduces to the active category effect plus intercept. Adding a constant t to every category coefficient and subtracting t from the intercept leaves predictions unchanged. This proves the redundancy. In contrast, a single ordinal code restricts adjacent category effects to the same step in a linear model, an unjustified constraint for nominal categories.
+
+## Solved numerical example
+
+Encode categories blue, red and green using sorted order blue, green, red. Blue becomes $(1,0,0)$ and red $(0,0,1)$. Integer codes 0 and 2 would imply red is farther from blue than green under Euclidean distance; the color names alone do not justify that relationship.
+
+## Python implementation from scratch
+
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+values = np.array(['blue', 'red', 'green', 'blue'])
+categories = np.unique(values)
+one_hot = (values[:, None] == categories[None, :]).astype(float)
+np.testing.assert_array_equal(one_hot.sum(axis=1), np.ones(4))
+np.testing.assert_array_equal(one_hot[0], [1., 0., 0.])
+np.testing.assert_array_equal(one_hot[1], [0., 0., 1.])
+beta = np.array([2., 4., 8.])
+np.testing.assert_allclose(one_hot@beta, [2., 8., 4., 2.])
+```
+
+## NumPy implementation
+
+The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
+
+## Professional library implementation
+
+The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import OneHotEncoder
+length = load_iris().data[:, 0]
+category = np.where(length > 5.5, 'long', 'short')[:, None]
+encoder = OneHotEncoder(handle_unknown='ignore', sparse_output=False).fit(category[:100])
+known = encoder.transform(category[100:])
+np.testing.assert_allclose(known.sum(axis=1), 1.)
+np.testing.assert_allclose(encoder.transform([['unseen']]), np.zeros((1, 2)))
+```
+
+## Output interpretation
+
+Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
+
+## Visualization
+
+Draw a category-to-column lookup table and highlight one active switch per row. Show an unseen category mapped to an all-zero row under the chosen policy, which needs a deliberate interpretation.
+
+## Practical implications
+
+Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
+
+## Assumptions
+
+The example has one known category per observation. A true ordinal scale needs domain-supported order; equal code spacing imposes an additional quantitative assumption for many estimators.
+
+## Advantages
+
+One-hot representation permits separate nominal effects and sparse storage. Dense storage is $O(nK)$; sparse indicator storage is approximately linear in observed nonzero entries.
+
+## Limitations
+
+High cardinality creates many columns. Unknown-category zeros can be ambiguous with a dropped baseline. Encoding alone does not solve rare-category uncertainty or deployment drift.
+
+## Common mistakes
+
+Do not use species target names as model features for species prediction. Do not fit category vocabularies on test rows. Avoid arbitrary numeric codes for distance-based models without considering geometry.
+
+## Comparison with alternatives
+
+Ordinal encoding is compact when order is meaningful; one-hot avoids artificial order; target encoding is compact but supervised and requires leakage-safe fitting.
+
+## Coding exercises
+
+Permute the vocabulary and reconstruct outputs after permuting coefficients consistently. Answer: predictions stay unchanged; category identity, not column position alone, defines the coefficient meaning.
+
+## Mathematical exercises
+
+Why does full one-hot plus intercept lack unique coefficients? Answer: adding t to all category coefficients and subtracting t from intercept leaves every prediction unchanged.
+
+## Quiz with answer explanations
+
+Should nominal input features generally be treated as equally spaced integers?
+
+A: Yes
+
+B: No, not without a suitable modeling justification
+
+Answer: B. Integer codes can impose order and distance absent from the category meaning.
+
+## Real-world mini-project
+
+Build a training-only vocabulary for an explicitly binned Iris feature. Test known, unseen and missing categories, record output column names and audit whether a reference-column policy creates ambiguity.
+
+## Interview questions
+
+Why is LabelEncoder not the default feature transformer? Answer: it encodes target classes and does not provide the full feature-schema policy. Does a tree ignore all coding consequences? Answer: numeric threshold splits still use the supplied ordering.
+
+## Revision summary
+
+Choose encoding by category semantics and model geometry. Freeze vocabularies and test unseen/missing behavior and coefficient interpretation.
+
+## Further reading
+
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
+- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

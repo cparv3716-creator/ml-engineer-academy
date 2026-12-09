@@ -197,15 +197,15 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Missingness and outliers
 
-- `preprocessing-mcar-mar-and-mnar` — MCAR, MAR and MNAR (planned)
-- `preprocessing-mean-median-and-mode-imputation` — Mean, median and mode imputation (planned)
-- `preprocessing-knn-and-iterative-imputation` — KNN and iterative imputation (planned)
-- `preprocessing-z-score-and-iqr-outlier-handling` — Z-score and IQR outlier handling (planned)
+- `preprocessing-mcar-mar-and-mnar` — MCAR, MAR and MNAR (published)
+- `preprocessing-mean-median-and-mode-imputation` — Mean, median and mode imputation (published)
+- `preprocessing-knn-and-iterative-imputation` — KNN and iterative imputation (published)
+- `preprocessing-z-score-and-iqr-outlier-handling` — Z-score and IQR outlier handling (published)
 
 ### Transformations
 
-- `preprocessing-label-ordinal-and-one-hot-encoding` — Label, ordinal and one-hot encoding (planned)
-- `preprocessing-target-encoding` — Target encoding (planned)
+- `preprocessing-label-ordinal-and-one-hot-encoding` — Label, ordinal and one-hot encoding (published)
+- `preprocessing-target-encoding` — Target encoding (published)
 - `preprocessing-standardization-normalization-and-robust-scaling` — Standardization, normalization and robust scaling (planned)
 - `preprocessing-log-box-cox-and-yeo-johnson-transformations` — Log, Box-Cox and Yeo-Johnson transformations (planned)
 - `preprocessing-binning` — Binning (planned)

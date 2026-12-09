@@ -1,0 +1,157 @@
+---
+id: preprocessing-mean-median-and-mode-imputation
+title: "Mean, median and mode imputation"
+status: published
+---
+
+# Mean, median and mode imputation
+
+## Introduction
+
+Simple imputation replaces an absent value with a fitted summary. Mean, median and mode correspond to different loss criteria and preserve different aspects of the observed distribution.
+
+## Learning objectives
+
+- `preprocessing-mean-median-and-mode-imputation-apply`: derive optimal constant imputations and test training-only transformations
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `eda-missing-data`, `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+
+Many estimators require finite inputs. A transparent baseline imputer is useful, but deterministic filling changes variance and dependence and must not be mistaken for observing the missing values.
+
+## Real-world motivation
+
+A missing length can be filled with a training median while a missing category can use a training mode. The choice should respect feature semantics and the downstream model, not just remove an exception.
+
+## Intuitive explanation
+
+Replace an unknown with a representative value chosen from observed training rows. The representative is a guess under a loss function, not a recovery of the unseen measurement.
+
+## Detailed theory
+
+The mean minimizes observed squared deviations; any median minimizes absolute deviations; a mode minimizes zero-one error for a constant category prediction. Missing indicators can preserve information about absence. All-missing columns have no observed mean or median and need an explicit keep/drop/fallback policy. Fitting on all data leaks evaluation information even when targets are unused.
+
+## Mathematical formulation
+
+$c_{MSE}=\arg\min_c\sum_i(x_i-c)^2=\bar x$. Absolute-loss minimizers are medians. A mode maximizes category count. For observed fraction r, mean-filled empirical variance can shrink to r times the observed empirical variance when centered at the fitted observed mean.
+
+## Explanation of every symbol
+
+$x_i$ are observed values only, c a candidate fill, $\bar x$ observed mean, MSE squared-loss criterion and r observed count divided by total count. The variance statement uses division by total count and treats every filled value as equal to the observed mean.
+
+## Step-by-step derivation
+
+Differentiate squared deviations to obtain twice the observed count times c minus twice the observed sum. Zero gives the mean. For absolute deviations, the slope between observations is the number below c minus the number above; it changes sign at a median. For a categorical constant, correct predictions equal its count, so a maximum-count mode minimizes errors. Mean-filled residuals are all zero, so they add no squared deviations while increasing the variance denominator.
+
+## Solved numerical example
+
+Observed values $(1,2,9)$ have mean 4 and median 2. Mean squared-deviation sum is $9+4+25=38$; at median 2 it is $1+0+49=50$. Absolute-deviation sums are 10 at mean 4 and 8 at median 2. Adding one mean-filled row changes empirical variance from $38/3$ to $38/4$.
+
+## Python implementation from scratch
+
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+train = np.array([1., 2., 9., np.nan])
+observed = train[~np.isnan(train)]
+mean, median = observed.mean(), np.median(observed)
+assert mean == 4. and median == 2.
+filled = np.where(np.isnan(train), mean, train)
+np.testing.assert_allclose(filled, [1., 2., 9., 4.])
+assert np.sum((observed-mean)**2) == 38.
+np.testing.assert_allclose(np.var(filled), 38/4)
+```
+
+## NumPy implementation
+
+The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
+
+## Professional library implementation
+
+The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.impute import SimpleImputer
+X = load_iris().data
+train = X[:100].copy()
+train[::7, 0] = np.nan
+imputer = SimpleImputer(strategy='median', add_indicator=True).fit(train)
+np.testing.assert_allclose(imputer.statistics_, np.nanmedian(train, axis=0))
+out = imputer.transform(X[100:])
+assert out.shape == (50, 5) and np.isfinite(out).all()
+```
+
+## Output interpretation
+
+Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
+
+## Visualization
+
+Plot observed points and show fill values stacked at the mean or median. Mark the artificial spike and contrast it with the original spread; an imputed histogram is not an untouched measurement distribution.
+
+## Practical implications
+
+Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
+
+## Assumptions
+
+The baseline requires observed training support for its statistic. Inference after single imputation does not automatically preserve uncertainty or unbiasedness under MAR or MNAR.
+
+## Advantages
+
+Simple imputers are fast, explainable and strong baselines. Mean/mode aggregation is linear in observations; median selection can be linear on average while sorting is $O(n\log n)$.
+
+## Limitations
+
+Univariate fills ignore feature relationships and alter correlations. Mean is sensitive to extremes; mode can erase rare categories. A single fill understates missing-value uncertainty.
+
+## Common mistakes
+
+Do not fit a separate median on the test batch. Do not use class-specific fill statistics when the class is unavailable at inference. Specify tie-breaking for modes and treatment of empty columns.
+
+## Comparison with alternatives
+
+KNN uses nearby observed patterns; iterative imputation models conditional relationships. Added complexity is justified by honest predictive validation or inference requirements, not by looking more realistic.
+
+## Coding exercises
+
+Fill the missing row with median 2 and compare absolute deviations on observed rows. Answer: the observed absolute sum is 8; the missing row is a guess and cannot be counted as evidence of zero error.
+
+## Mathematical exercises
+
+What happens to mean-fill variance when half the final rows are fills? Answer: under the stated denominator convention, it is half the observed-data empirical variance.
+
+## Quiz with answer explanations
+
+Are imputed cells additional observed evidence?
+
+A: Yes
+
+B: No
+
+Answer: B. The fill reuses fitted information and does not supply a newly measured value.
+
+## Real-world mini-project
+
+Compare training-only mean and median pipelines on an explicitly masked Iris task. Report mask generation, retained dimensions and missing indicators; keep original test measurements only for an honest reconstruction audit.
+
+## Interview questions
+
+Why is median robust? Answer: its location depends on ordering rather than extreme magnitudes. Why add an indicator? Answer: absence can carry predictive information but may also encode unstable collection practices.
+
+## Revision summary
+
+Simple fills optimize different constant-prediction losses. Fit on training data, specify edge cases and do not confuse a completed array with complete information.
+
+## Further reading
+
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
+- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

@@ -6,6 +6,8 @@ from guided_code import readable,walkthrough
 
 def augment(lid,profile,stage='foundation-pilot'):
     lesson=nodes()[lid]; source=(ROOT/lesson['path']).read_text(encoding='utf-8')
+    for before,after in profile.get('sourceFixes',[]):
+        source=source.replace(before,after)
     sections=dict(re.findall(r'^## ([^\n]+)\n(.*?)(?=^## |\Z)',source,re.M|re.S))
     # These markers delimit additive teaching material, not executable MDX nodes.
     for heading,body in sections.items():

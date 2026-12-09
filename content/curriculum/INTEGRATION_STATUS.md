@@ -1,3 +1,17 @@
+# Current quality and integration checkpoint — 2026-12-09
+
+Branch: `codex/curriculum-quality-integration`, preserving `46e952a`. No sources regenerated. Catalog remains 18 tracks / 54 modules / 285 IDs: 226 published, 59 planned. All original lesson files, source overlays, sidecars and catalog metadata are byte-identical on this branch.
+
+Specialist package staging/review/execution/recovery tooling and natural-structure validation are implemented. No ZIPs have arrived; exact five-author ownership assignments and independent teaching reviews remain pending. The additive [integration quality tracker](quality-integration-tracker.json) records all 285 lessons without treating Codex authorship as independent approval.
+
+Actual Chromium tests covered the seven requested lessons on desktop and mobile; six passed scripted checks in both viewports, Linear Regression failed in both. Production prerender and visual walkthrough issues block full browser acceptance. The 38 screenshots, production failure diagnosis, reproducible commands and educational findings are in the [acceptance report](../../docs/curriculum/QUALITY_INTEGRATION_ACCEPTANCE.md).
+
+Validation: 556 trusted core examples passed exact stdout, 226 MDX sources and 557 sidecar equations compiled with direct strict KaTeX, and 147 pytest checks passed without skips; evidence is saved in references/integration-pytest.log. Browser Python was real; optional heavyweight frameworks were not certified. No frontend/backend changes on this branch, push, merge or deployment.
+
+Historical integration reports follow.
+
+---
+
 # Curriculum integration status
 
 ## Interactive lesson upgrades — current checkpoint, 2026-12-09

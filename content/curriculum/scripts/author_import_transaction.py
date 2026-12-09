@@ -36,6 +36,10 @@ def write_atomic(path, data):
             temp.unlink()
 
 
+def save_journal(path, state):
+    write_atomic(path, (json.dumps(state, indent=2, ensure_ascii=False) + '\n').encode('utf-8'))
+
+
 def rollback(journal, root=ROOT):
     state = load(journal)
     require(state['status'] in ('prepared', 'applied', 'interrupted'), 'transaction already rolled back')
@@ -46,6 +50,8 @@ def rollback(journal, root=ROOT):
         require(path.is_relative_to(root.resolve()), 'rollback path escape')
         current = digest(path.read_bytes()) if path.exists() else None
         require(current in (change['beforeSha256'], change['afterSha256']), 'rollback blocked by intervening edits')
+        if change['before'] is not None:
+            require(digest(base64.b64decode(change['before'], validate=True)) == change['beforeSha256'], 'corrupted recovery bytes')
     for change in reversed(changes):
         path = root / change['path']
         if change['before'] is None:
@@ -54,7 +60,7 @@ def rollback(journal, root=ROOT):
         else:
             write_atomic(path, base64.b64decode(change['before'], validate=True))
     state['status'] = 'rolled-back'
-    save(journal, state)
+    save_journal(journal, state)
 
 
 def prepare(stage, review_path, root=ROOT):
@@ -91,6 +97,8 @@ def prepare(stage, review_path, root=ROOT):
         question_records[lid] = load(stage / 'incoming' / entry['assessments'])
     require(replacements, 'no accepted replacements')
     index = load(root / 'lesson-upgrades/index.json')
+    ledger_path = 'quality-review-evidence.json'
+    ledger = load(root / ledger_path) if (root / ledger_path).exists() else {'schemaVersion': '1.0.0', 'reviews': []}
     for lid, incoming in example_records.items():
         record = next((r for r in index['lessons'] if r['id'] == lid), None)
         require(record is not None, 'newly published lesson needs coordinated canonical-source registration')
@@ -100,10 +108,9 @@ def prepare(stage, review_path, root=ROOT):
         require({r['id'] for r in existing} <= {r['id'] for r in incoming}, 'preserve existing example IDs or coordinate explicit removal')
         other_ids = {r['id'] for r in bank if r.get('lesson') != lid}
         require(not other_ids.intersection(r['id'] for r in incoming), 'example ID conflicts with other lesson')
-        # Current trusted runner supports successful examples. Intentional errors
-        # stage/execute correctly but require runner-contract migration before apply.
-        require(all(r['expectedError'] is None for r in incoming), 'intentional-error publication awaits trusted runner migration')
-        converted = [{k: v for k, v in r.items() if k != 'expectedError'} for r in incoming]
+        # Optional expectedError preserves the legacy success-only contract.
+        # Incoming code has already passed the separate reviewed Docker gate.
+        converted = [{k: v for k, v in r.items() if k != 'expectedError' or v is not None} for r in incoming]
         bank = [r for r in bank if r.get('lesson') != lid] + converted
         replacements[bank_path] = (json.dumps(bank, indent=2, ensure_ascii=False) + '\n').encode()
         # Assessment IDs can be referenced by assembled exams; do not remove them.
@@ -121,7 +128,17 @@ def prepare(stage, review_path, root=ROOT):
                 replacements[path.relative_to(root).as_posix()] = (json.dumps(values, indent=2, ensure_ascii=False) + '\n').encode()
         require(found == incoming_questions.keys(), 'new assessment IDs need explicit bank placement; curate before apply')
         record.update(sourceSha256=digest(replacements[record['path']]), exampleIds=[r['id'] for r in incoming], stdouts=[r['stdout'] for r in incoming], stage='specialist-reviewed-import')
+        decision = decisions[lid]
+        ledger['reviews'] = [r for r in ledger['reviews'] if r['lessonId'] != lid] + [{
+            'lessonId': lid, 'sourceSha256': record['sourceSha256'], 'author': report['authorId'],
+            'reviewer': review['reviewer'], 'packageId': report['packageId'], 'archiveSha256': report['archiveSha256'],
+            'specialistAuthorUpgraded': True, 'independentlyReviewed': True, 'teachingApproved': True,
+            'rubricEvidence': decision['rubric'], 'mathematicsVerified': decision.get('mathematicsVerified') is True,
+            'mathematicalEvidence': decision.get('mathematicalEvidence'),
+            'executionReceipt': load(stage / 'execution-validation.json'),
+        }]
     replacements['lesson-upgrades/index.json'] = (json.dumps(index, indent=2, ensure_ascii=False) + '\n').encode()
+    replacements[ledger_path] = (json.dumps(ledger, indent=2, ensure_ascii=False) + '\n').encode()
     changes = []
     for name, after in replacements.items():
         path = (root / safe_name(name)).resolve()
@@ -135,7 +152,7 @@ def apply(stage, review, journal, root=ROOT):
     require(not journal.exists(), 'journal must be new')
     require(not journal.resolve().is_relative_to(root.resolve()), 'keep transaction backup outside curriculum')
     state = prepare(stage, review, root)
-    save(journal, state)  # durable backup before the first mutation
+    save_journal(journal, state)  # flushed atomic backup before the first mutation
     try:
         for change in state['changes']:
             path = root / change['path']
@@ -147,7 +164,7 @@ def apply(stage, review, journal, root=ROOT):
         rollback(journal, root)
         raise
     state['status'] = 'applied'
-    save(journal, state)
+    save_journal(journal, state)
     return state
 
 

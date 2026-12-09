@@ -81,6 +81,12 @@ The JSON is a trusted reviewer attestation, not cryptographic proof of identity
 or an automatic independent-review claim. Review code, imports, filesystem and
 network behavior, resource use and dependency provenance before approving runs.
 
+To record an independent mathematical sign-off, an accepted lesson decision also
+needs `mathematicsVerified: true` and specific `mathematicalEvidence`. Rubric prose
+or KaTeX syntax success alone does not set that tracker field. Acceptance records
+the actual package author, reviewer, source hash, rubric and execution receipt in
+`quality-review-evidence.json`; rebuild the additive integration tracker afterward.
+
 ## Isolated execution
 
 ```powershell
@@ -112,8 +118,11 @@ It synchronizes the accepted MDX, regeneration overlay, sidecar, existing exampl
 bank and upgrade index. Existing example/question IDs are preserved; question
 changes update their original banks. New assessment IDs or unregistered canonical
 sources require explicit coordinated bank/source registration before acceptance.
-Intentional errors can be staged and isolated-tested; accepting them into the
-legacy trusted runner is deliberately blocked pending that contract migration.
+Intentional runtime errors can be staged, isolated-tested and retained in the
+optional expectedError registry field. Successful legacy records remain unchanged.
+The trusted repository runner requires exact exception type/message and preserves
+stdout before the deliberate error; an unexpected or missing exception fails.
+Author-package code still runs first through the reviewed isolated Docker gate.
 Missing optional runtimes are blockers, never successful execution claims.
 
 Before changing any file, apply saves all prior bytes in an external journal.

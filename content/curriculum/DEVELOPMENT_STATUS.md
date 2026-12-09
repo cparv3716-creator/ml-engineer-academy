@@ -1,45 +1,48 @@
 # Curriculum quality and specialist integration — 2026-12-09
 
-Branch: `codex/curriculum-quality-integration`, preserved baseline `46e952a`.
+Branch: `codex/curriculum-quality-integration`. Preserved baseline: `46e952a`.
 
 ## Completed features
 
-- Safe specialist ZIP staging, exact configured ownership, checksummed comparisons, duplicate/conflict detection and no live writes during dry runs.
-- Static candidate MDX/KaTeX compiler, reviewed-code gate, pinned local Docker execution with expected-output/intentional-runtime-error checking.
-- Explicit teaching-review rubric and per-lesson decisions; reviewed replacement plans, canonical source/example/question reconciliation, external recovery journals and drift-safe rollback.
-- No specialist packages received and no existing lessons regenerated or imported.
+- Reusable specialist ZIP workflow: configured ownership, safe staging, sealed diffs, conflicts, static MDX/KaTeX, review gates, isolated Docker execution, exact stdout/intentional runtime errors, canonical/registry synchronization and recovery journals.
+- Tested natural lesson validation with no mandatory 29-heading order or word-count gate. Identity, security, prerequisites, mathematics, execution and assessment validation remain in place. Legacy lessons remain compatible.
+- Additive, source-bound quality/provenance tracker for all 285 IDs; original author review, specialist authorship, independent review, mathematical sign-off, code/sidecar verification, browser testing and teaching approval are distinct.
+- Real Chromium acceptance of seven requested lessons at 1440x1000 and 390x844: six pass scripted workflows on both; Linear Regression fails on both. Saved 38 actual screenshots plus structured evidence, including edited Python, feedback/retry and numerical neuron training.
+- All 226 published MDX sources, overlays, manifest, prerequisites, track mirrors and original sidecars remain byte-identical to 46e952a on this branch. No lesson regeneration, specialist import, publication promotion, push, merge or deployment.
 
 ## Features currently being developed
 
-- Production/browser acceptance of frontend snapshot `34a84a0` on isolated branch `codex/curriculum-engine-test`.
-- Source-bound quality/provenance tracking and browser evidence review.
-- Completed natural lesson validator migration; legacy headings remain compatible and no sources were rewritten.
+No additional lesson authoring is active. Integration preparation is implemented; specialist package acceptance and production/browser sign-off are pending external inputs and renderer fixes.
 
 ## Pending features
 
-- Coordinator-supplied five author ownership assignments and ZIPs; real independent educational reviews.
-- Remaining 59 publications are owned by the backend agent.
-- Complete browser acceptance and specialist package acceptance after arrival.
+- Five actual consolidated ZIPs and coordinator-configured exact author ownership. No ownership split or author review is invented.
+- Frontend owner: normalize display math before source/fence parsing; preserve following source lines after walkthrough highlighting. Coordinate inline-code formatting of bare matrix expressions.
+- Re-run the optimized build and browser acceptance after those fixes; current browser results use the actual development server, not a production build.
+- Backend owner: integration of the 59 planned lessons. No competing files or shared publication metadata were edited.
+- Independent specialist mathematical and teaching reviews; optional GPU/framework/external-service execution.
 
 ## Known bugs and limitations
 
-- Production compilation/typechecking succeeds but prerender currently fails: GFM treats bare matrix expressions `B.T@A.T` / `A.T@B.T` as mailto links, rejected by frontend URL policy. Investigating without weakening renderer security.
-- Import CLI deliberately blocks legacy publication of intentional errors, new assessment IDs and unregistered source overlays until coordinated contract updates. Staging and isolated runtime-error verification work.
-- Reviewer records are trusted local attestations, not identity authentication or automatic teaching approval.
+- Production build compiles/typechecks but fails prerender. First blocker: bare matrix expressions become rejected mailto links. A temporary formatting correction in the isolated test tree exposed Linear Regression math parsing swallowing all three Python fences and invalidating sidecar references. The latter is not a walkthrough-step limit issue.
+- Visual inspection and DOM measurements confirm highlighted line 2 and following line 3 share the same row, pushing line 3 rightward on desktop and mobile. Full browser acceptance is zero despite six routes passing scripted functional checks.
+- Many assertion-only numeric examples show no intermediate output. Some generated walkthrough explanations remain too generic; retain correct checks while specialists improve visible workings.
+- Reviewer JSON is a trusted local attestation, not authenticated identity or automatic independent approval. New assessment IDs need coordinated bank placement; syntax-error teaching examples require curation. Intentional runtime errors are supported.
 
 ## Tests executed
 
-- Importer suite: 32 passed, including traversal, ownership, sealing, prefix collisions, compression bombs, drift-safe rollback, actual static-MDX and invalid-math rejection.
-- Opt-in real Docker test: 1 passed, two tiny trusted fixtures checked exact stdout and deliberate ValueError in nonroot containers, no network or mounts.
-- Full Python suite at migration: 136 passed, one opt-in Docker test skipped and separately passed. Natural structure regression coverage subsequently expanded.
-- All 226 MDX sources and 557 sidecar equations compiled with direct strict KaTeX validation; 556 trusted core examples re-executed with exact stdout.
-- Frontend builds compile/typecheck but fail prerender: first on matrix-expression autolinks, then on linear-regression missing fence references caused by multiline math parsing. No production success claimed.
+- 556 trusted registered core examples re-executed with exact stdout. Optional frameworks are not certified.
+- All 226 MDX lessons and 557 sidecar equations compiled with direct strict KaTeX; executable MDX rejection preserved.
+- Full final pytest run: 147 passed, no failures or skips, recorded in references/integration-pytest.log; fixture-only actual Docker success/error runs use a pinned local image, nonroot/no-network/no-mount containers.
+- Import rejection, static compiler, source sealing, drift-safe rollback and actual fixture file-transaction recovery tested. Transaction tests explicitly mock validator process adapters; real static/Docker tests are separate.
+- Browser evidence: seven lessons, fourteen lesson/viewport visits, ten derivation captures and two edited-code/training sessions. No execution/network mocks. Both neuron updates matched weight 0.1000 and BCE 0.5759.
 
 ## Integration requirements and decisions
 
-- Only curriculum-owned tooling/docs change on this branch. Runtime files are exact frontend snapshot copies in an isolated worktree, never frontend fixes.
-- Specialist imports require explicit review before execution and independent teaching approval before replacement. Dry-run is the default staging operation.
-- Manifest, published sources, sidecars and original branches remain preserved. No push, merge or deploy.
+- Tooling branch edits only curriculum-owned content/tools/docs. Runtime/test files on isolated branch `codex/curriculum-engine-test` are exact frontend snapshot 34a84a0 at 4096033; no independently authored frontend fixes.
+- See docs/curriculum/QUALITY_INTEGRATION_ACCEPTANCE.md for actual blockers, screenshots, evidence scopes and acceptance gates.
+- Legacy quality-tracker.json remains a historical checkpoint. quality-integration-tracker.json is the current integration ledger; seven tested, six scripted passes, zero visual/production acceptances or independent teaching approvals.
+- Source and sidecar hashes bind evidence; completed verification is not copied blindly onto replacements. Accepted specialist transactions preserve the stronger curated content and record reviewer/package provenance.
 
 ---
 

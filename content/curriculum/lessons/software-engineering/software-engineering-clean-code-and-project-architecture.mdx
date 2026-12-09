@@ -1,0 +1,134 @@
+---
+id: software-engineering-clean-code-and-project-architecture
+title: "Clean code and project architecture: explicit boundaries for ML"
+status: published
+---
+
+# Clean code and project architecture: explicit boundaries for ML
+
+## Introduction
+Clean ML code makes data contracts and side effects visible. Project architecture separates reusable transformations, training orchestration and prediction interfaces so a change can be understood and tested without running the entire system.
+
+## Learning objectives
+- `software-engineering-clean-code-and-project-architecture-apply`: design pure transformation boundaries, separate training from inference and write a small validated feature function.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `python-functions`, `python-dictionaries`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A notebook can hide mutable state, execution order and file dependencies. As a workflow grows, those hidden assumptions make debugging, reuse and deployment difficult.
+
+## Real-world motivation
+A churn pipeline may run feature engineering in both batch training and request-time inference. Duplicating the logic creates skew; sharing an explicit transformation and saved fitted state reduces that risk.
+
+## Intuitive explanation
+Keep the calculator separate from the machinery that reads files and sends results. The calculation is easy to test; the machinery has a small, explicit boundary that can be tested separately.
+
+## Detailed theory
+A pure function returns values from explicit inputs without hidden reads, writes or global mutation. Not every component should be pure, but side effects should have clear owners. Separate fit-time learning from transform-time application: normalization statistics and category vocabularies are trained state, not constants to recompute on each request. Use small modules organized around responsibilities rather than an undifferentiated utils file. Dependency direction should keep domain transformations independent of transport or cloud clients. Configuration chooses behavior but should be validated once and passed explicitly. Error messages should identify a violated contract rather than silently replacing failures with plausible values.
+
+## Mathematical formulation
+For a fitted scaler, $z=(x-\mu_{train})/s_{train}$ uses saved training statistics. A clean implementation treats x, mu_train and s_train as explicit inputs or persisted fitted state, with $s_{train}>0$ under this simple contract.
+
+## Explanation of every symbol
+x is an input feature, mu_train a fitted training mean, s_train a fitted positive scale and z the transformed feature. The formula illustrates state ownership; architecture itself does not require invented mathematics.
+
+## Step-by-step derivation
+Identify the core transformation and its required state. Write input/output and invalid-input rules. Implement it without filesystem or network access. Place loading and saving in an orchestration layer that validates provenance. Reuse the same transform in training and inference, then test both paths with a shared fixture.
+
+## Solved numerical example
+With training mean ten and scale two, input fourteen transforms to two. Recomputing the mean from a one-row inference request would instead erase the intended training reference and can make scale undefined.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+def scale_feature(x,mean,scale):
+    if not all(math.isfinite(v) for v in (x,mean,scale)) or scale<=0: raise ValueError('finite values and positive scale required')
+    return (x-mean)/scale
+assert scale_feature(14.,10.,2.)==2.
+try: scale_feature(1.,0.,0.)
+except ValueError: pass
+else: raise AssertionError('must reject zero scale')
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+X=np.array([[14.,8.]])
+mean=np.array([10.,10.]); scale=np.array([2.,4.])
+Z=(X-mean)/scale
+np.testing.assert_allclose(Z,[[2.,-.5]])
+np.testing.assert_array_equal(X,[[14.,8.]])
+```
+
+## Professional library implementation
+A dataclass can store an explicit immutable configuration record; fitted model state may require a separate artifact. Frozen fields do not deeply freeze arbitrary nested objects.
+
+```python
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class ScaleConfig:
+    mean: float
+    scale: float
+    def __post_init__(self):
+        if self.scale<=0: raise ValueError("scale")
+cfg=ScaleConfig(10.,2.)
+assert (14-cfg.mean)/cfg.scale==2.
+```
+
+## Output interpretation
+The transformation returns expected values without mutating input. Invalid scale is rejected. The examples show reusable computation boundaries, not a complete service architecture.
+
+## Visualization
+```text
+configuration + artifact loading -> orchestration -> pure features -> model prediction -> explicit output / logging
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Use descriptive names with units, stable feature order and narrow interfaces. Keep secrets outside source configuration and record artifact versions. Prefer a simple module boundary before introducing elaborate abstractions.
+
+## Assumptions
+The transformation contract is appropriate and fitted state is already available. Domain invariants are chosen deliberately rather than guessed from incidental current inputs.
+
+## Advantages
+Small explicit boundaries improve testability, reuse and error localization. Shared transformations reduce training/inference drift.
+
+## Limitations
+Excessive abstraction can obscure simple work. Pure functions alone do not ensure data quality, secure deployment or reproducibility.
+
+## Common mistakes
+Global mutable configuration, hidden file reads inside features, recomputing fitted statistics in inference and catching all exceptions to return zero conceal failures.
+
+## Comparison with alternatives
+Exploratory notebooks support investigation; reusable packages support repeatable execution. Keep notebooks thin consumers of tested logic when workflows mature.
+
+## Coding exercises
+Add units and feature names to a schema check. Answer: validate expected names/order and document units before scaling, rather than assuming every two-column array has the same semantics.
+
+## Mathematical exercises
+Why is one-row inference normalization using its own mean inappropriate here? Answer: the training representation used saved population estimates; recomputing changes the function and may create zero scale.
+
+## Quiz with answer explanations
+Should a shared feature transform silently read the latest arbitrary CSV from a global path? A: yes; B: no. Answer B. Data ownership and provenance should be explicit at the orchestration boundary.
+
+## Real-world mini-project
+Refactor a small notebook-style synthetic workflow into data loading, pure features, training and prediction modules. Deliver shared fixtures, a documented dependency diagram and reload equality. Avoid adding a service before the core boundary is stable.
+
+## Interview questions
+What is a side effect? Answer: an observable change outside a returned value, such as file writes or global mutation. Why separate fit and transform? Answer: learned state must not leak validation information or change at inference.
+
+## Revision summary
+Good ML architecture makes inputs, fitted state and side effects explicit. Reuse narrow transformations and test contracts before adding infrastructure.
+
+## Further reading
+- [Python modules](https://docs.python.org/3/tutorial/modules.html).
+- [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).

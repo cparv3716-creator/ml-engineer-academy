@@ -99,3 +99,13 @@ terminal-aware DQN target arithmetic. Neural-agent training remains optional.
 
 Still pending in assigned ownership: ten software-engineering, fifteen MLOps and
 thirteen portfolio lesson entries, plus the incomplete project implementations.
+
+## Batch 8 — five software-engineering foundations
+
+Published data structures, algorithms/Big O, Git/GitHub, clean architecture and
+unit/integration testing. Fifty-eight new lessons; catalog 82 published, 203 planned.
+Fourteen new CPU checks include lower-bound edge cases, a bounded queue,
+nonmutating transforms and an actual temporary-file model persistence round trip.
+Validation: 205 executed blocks, 82 catalog plus ten draft compilations, 53 tests.
+Current work: service contracts, logging/configuration, dependency management and
+debugging. No lesson code modifies the actual application infrastructure.

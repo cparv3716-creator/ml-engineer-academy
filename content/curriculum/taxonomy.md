@@ -423,11 +423,11 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Engineering foundations
 
-- `software-engineering-data-structures` — Data structures (planned)
-- `software-engineering-algorithms-and-big-o` — Algorithms and Big O (planned)
-- `software-engineering-git-and-github` — Git and GitHub (planned)
-- `software-engineering-clean-code-and-project-architecture` — Clean code and project architecture (planned)
-- `software-engineering-unit-tests-and-integration-tests` — Unit tests and integration tests (planned)
+- `software-engineering-data-structures` — Data structures (published)
+- `software-engineering-algorithms-and-big-o` — Algorithms and Big O (published)
+- `software-engineering-git-and-github` — Git and GitHub (published)
+- `software-engineering-clean-code-and-project-architecture` — Clean code and project architecture (published)
+- `software-engineering-unit-tests-and-integration-tests` — Unit tests and integration tests (published)
 
 ### Service engineering
 

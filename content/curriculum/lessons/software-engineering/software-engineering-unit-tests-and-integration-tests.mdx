@@ -1,0 +1,136 @@
+---
+id: software-engineering-unit-tests-and-integration-tests
+title: "Testing ML code: invariants, boundaries and reproducible evidence"
+status: published
+---
+
+# Testing ML code: invariants, boundaries and reproducible evidence
+
+## Introduction
+Tests check specified behavior under controlled inputs. Unit tests isolate small contracts; integration tests check collaborating components. ML tests must also address data transformations, leakage and stateful fit/predict behavior without pretending every valid model run has one exact score.
+
+## Learning objectives
+- `software-engineering-unit-tests-and-integration-tests-apply`: write meaningful boundary and invariant checks, distinguish test layers and verify pipeline persistence predictions.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `python-unit-testing`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A model can produce numeric outputs while computing the wrong feature order, using leaked statistics or loading incompatible state. Tests make these failures visible before manual metric inspection.
+
+## Real-world motivation
+An inference artifact should reproduce predictions after serialization and reject malformed inputs. A training pipeline should fit preprocessing only on training rows and preserve expected shape/order.
+
+## Intuitive explanation
+A unit test checks one instrument; an integration test checks that the instruments connect correctly. A performance evaluation asks a different question: how well the complete predictor generalizes under a defined data protocol.
+
+## Detailed theory
+Arrange inputs, act through the public behavior and assert an independently justified outcome. Include normal, boundary and invalid cases rather than duplicating implementation details. Floating-point comparisons need tolerances justified by numerical scale, not arbitrary equality. Stochastic tests should control seeds where possible and assert robust properties instead of fragile universal metrics. Integration tests can use temporary files and small local datasets; avoid paid services in ordinary checks. Train/test separation, permutation invariance where appropriate and future-perturbation leakage checks are useful ML properties. Passing tests proves only tested contracts, not broad production readiness or statistical validity.
+
+## Mathematical formulation
+A numerical closeness rule can use $|a-b|\leq atol+rtol|b|$, where b is a reference. Absolute tolerance matters near zero; relative tolerance scales with reference magnitude. This is a comparison policy, not a proof of numerical correctness.
+
+## Explanation of every symbol
+a is an actual computed value, b an independently justified reference, atol absolute tolerance and rtol relative tolerance. Different libraries may use asymmetric or symmetric conventions; state the one applied.
+
+## Step-by-step derivation
+Start from the behavior that would matter to a consumer. Choose a tiny case with a hand-calculated result, then add a boundary and rejection case. For collaborating components, run an actual fit/save/load/predict path in a temporary location. Compare outputs and inspect whether the test would fail if a meaningful contract were broken.
+
+## Solved numerical example
+Comparing 0 with a reference near zero requires an absolute allowance because a relative tolerance alone contributes almost nothing. For reference 1000 and rtol=0.001, the relative allowance is one, which may be far too loose for a feature-order regression test.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def mean(values):
+    if not values: raise ValueError('nonempty input')
+    return sum(values)/len(values)
+assert mean([1.,3.])==2.
+assert mean([5.])==5.
+try: mean([])
+except ValueError: pass
+else: raise AssertionError('empty input must fail')
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+X=np.array([[1.,2.],[3.,4.]])
+np.testing.assert_allclose(X.mean(axis=0),[2.,3.],rtol=0,atol=1e-12)
+np.testing.assert_allclose(X[[1,0]].mean(axis=0),X.mean(axis=0))
+assert not np.allclose(X.mean(axis=0),[3.,2.])
+```
+
+## Professional library implementation
+This integration check uses a temporary local artifact. Only load joblib/pickle-style artifacts from trusted sources; the temporary file here is created by the same test.
+
+```python
+import tempfile
+from pathlib import Path
+import joblib
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+m=make_pipeline(StandardScaler(),LinearRegression()).fit([[0.],[1.],[2.]],[1.,3.,5.])
+with tempfile.TemporaryDirectory() as tmp:
+    path=Path(tmp)/"model.joblib"; joblib.dump(m,path)
+    restored=joblib.load(path)
+    np.testing.assert_allclose(m.predict([[1.5]]),restored.predict([[1.5]]))
+```
+
+## Output interpretation
+The tests check empty-input rejection, a hand-calculated mean, row-order invariance for that operation and persistence equality. They do not establish a predictor's generalization score.
+
+## Visualization
+```text
+contract -> independent fixture -> unit checks -> local component integration -> separate held-out evaluation
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Keep fixtures small and deterministic. Name tests after behavior, record actual commands and failures and remove brittle thresholds that have no task justification.
+
+## Assumptions
+Expected values are independently reasoned and temporary artifacts are trusted. The asserted invariance is valid for the operation, not blindly applied to order-sensitive models.
+
+## Advantages
+Targeted tests catch regressions quickly and make interfaces reviewable. Integration checks expose mismatched serialization and preprocessing boundaries.
+
+## Limitations
+Tests cover finite cases and can encode the wrong expectation. Mocking every component can hide real integration problems.
+
+## Common mistakes
+Mirroring implementation line by line, claiming tests ran when only written, demanding exact floating equality and using the test set as a tuning loop misrepresent validation.
+
+## Comparison with alternatives
+Unit tests check narrow logic, integration tests check collaboration and statistical evaluation measures performance under a data protocol. All are useful and none substitutes completely for the others.
+
+## Coding exercises
+Add a test that a transform does not mutate its input. Answer: copy the input, call the transform and compare original with the copy, while separately checking the returned value.
+
+## Mathematical exercises
+Can a passing accuracy threshold prove no leakage? Answer: no. Leakage can make the score better; use split and transformation-boundary tests plus data provenance review.
+
+## Quiz with answer explanations
+Does a successful save/load prediction equality test prove real-world model quality? A: yes; B: no. Answer B. It checks persistence behavior, not generalization.
+
+## Real-world mini-project
+Create a test suite for a small local ML pipeline covering schema, fit boundaries, invalid inputs and artifact reload. Deliver actual test output and a held-out evaluation report kept separate from software contract checks.
+
+## Interview questions
+What makes a test meaningful? Answer: it would fail for a plausible important behavioral regression. Why temporary files? Answer: isolated reproducible integration without overwriting user artifacts.
+
+## Revision summary
+Test consumer contracts with independent expectations. Separate software behavior, component integration and statistical model evaluation.
+
+## Further reading
+- [Pytest documentation](https://docs.pytest.org/en/stable/).
+- [NumPy assert_allclose](https://numpy.org/doc/stable/reference/generated/numpy.testing.assert_allclose.html).

@@ -91,13 +91,13 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Scientific ecosystem
 
-- `data-tools-matplotlib` — Matplotlib (planned)
-- `data-tools-seaborn` — Seaborn (planned)
-- `data-tools-plotly` — Plotly (planned)
-- `data-tools-scipy` — SciPy (planned)
-- `data-tools-statsmodels` — Statsmodels (planned)
-- `data-tools-sympy` — SymPy (planned)
-- `data-tools-scikit-learn` — Scikit-learn (planned)
+- `data-tools-matplotlib` — Matplotlib (published)
+- `data-tools-seaborn` — Seaborn (published)
+- `data-tools-plotly` — Plotly (published)
+- `data-tools-scipy` — SciPy (published)
+- `data-tools-statsmodels` — Statsmodels (published)
+- `data-tools-sympy` — SymPy (published)
+- `data-tools-scikit-learn` — Scikit-learn (published)
 - `data-tools-joblib` — Joblib (planned)
 
 ### Data acquisition

@@ -49,9 +49,9 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 - `python-lambda` — Lambda (published)
 - `python-recursion` — Recursion (published)
-- `python-oop-classes-and-objects` — OOP, classes and objects (planned)
-- `python-inheritance-and-polymorphism` — Inheritance and polymorphism (planned)
-- `python-encapsulation-and-abstraction` — Encapsulation and abstraction (planned)
+- `python-oop-classes-and-objects` — OOP, classes and objects (published)
+- `python-inheritance-and-polymorphism` — Inheritance and polymorphism (published)
+- `python-encapsulation-and-abstraction` — Encapsulation and abstraction (published)
 - `python-modules-and-packages` — Modules and packages (published)
 - `python-exception-handling` — Exception handling (published)
 - `python-file-handling-and-context-managers` — File handling and context managers (published)
@@ -60,12 +60,12 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 - `python-iterables-and-iterators` — Iterables and iterators (published)
 - `python-generators` — Generators (published)
-- `python-decorators` — Decorators (planned)
-- `python-type-hints` — Type hints (planned)
-- `python-logging` — Logging (planned)
-- `python-debugging` — Debugging (planned)
-- `python-unit-testing` — Unit testing (planned)
-- `python-advanced-python-descriptors-and-concurrency` — Advanced Python, descriptors and concurrency (planned)
+- `python-decorators` — Decorators (published)
+- `python-type-hints` — Type hints (published)
+- `python-logging` — Logging (published)
+- `python-debugging` — Debugging (published)
+- `python-unit-testing` — Unit testing (published)
+- `python-advanced-python-descriptors-and-concurrency` — Advanced Python, descriptors and concurrency (published)
 
 ## Track 2: Python Libraries and Data Handling
 

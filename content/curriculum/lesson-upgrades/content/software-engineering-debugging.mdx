@@ -1,0 +1,206 @@
+---
+id: software-engineering-debugging
+title: "Debugging ML systems: reproduce, localize and verify the fix"
+status: published
+---
+
+# Debugging ML systems: reproduce, localize and verify the fix
+
+## Introduction
+Debugging is a disciplined search for the cause of observed behavior. ML failures include exceptions, incorrect shapes, leakage and suspicious metrics. A reproducible failing example and an explicit hypothesis usually provide more progress than changing many hyperparameters at once.
+
+## Learning objectives
+- `software-engineering-debugging-apply`: reduce a failure to a small example, inspect traceback and tensor contracts and add a regression check tied to the actual bug.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `python-debugging`, `software-engineering-unit-tests-and-integration-tests`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Complex pipelines contain many possible failure sources. Without isolation, a change that appears to help can merely hide the symptom or alter the data rather than correct the cause.
+
+## Real-world motivation
+A regression model may show a strangely large loss because [n,1] predictions were subtracted from [n] targets, broadcasting to [n,n]. The program runs successfully, so an exception debugger alone will not reveal the semantic error.
+
+## Intuitive explanation
+Move from the symptom toward the first broken assumption. Check one boundary at a time, predict what should be there and compare the actual value before adding another fix.
+
+### Guided teaching lab
+
+A good debugging step narrows a mismatch to the smallest reproducible computation. Start by asking which values were paired and which shapes were intended.
+
+## Detailed theory
+Start with exact command, inputs, environment and artifact revisions. Reproduce the issue, then minimize while preserving the failure. Tracebacks show call paths and the failing operation, but the root cause can originate earlier. Inspect shapes, dtypes, ranges, feature names and missingness at boundaries. Use assertions for internal developer invariants and explicit exceptions for public validation; Python optimization can disable assert statements. Numerical gradient checks, tiny-batch overfitting and simple baselines diagnose different learning failures. Avoid blanket exception handling that replaces errors with plausible outputs. Change one justified cause, rerun the failing case and add a focused regression test.
+
+### Guided teaching lab
+
+The scratch example separates corresponding-row error from every-pair error. Both programs can run, but only one answers the intended metric question. Tracebacks locate observed failure operations; root causes can originate in earlier shape or schema transformations.
+
+## Mathematical formulation
+Correct paired MSE is $n^{-1}\sum_i(p_i-y_i)^2$. Accidental broadcasting can instead compute $n^{-2}\sum_i\sum_j(p_i-y_j)^2$, a different objective despite valid numeric output.
+
+## Explanation of every symbol
+n is batch size, p_i the prediction for example i and y_i its paired target. The second expression compares every prediction against every target. Axis and row identity are part of mathematical correctness.
+
+## Step-by-step derivation
+Write the intended scalar equation first. Map its indices to tensor axes. If predictions have shape [n,1], targets must be aligned deliberately rather than relying on implicit broadcasting. Inspect the subtraction result shape before reducing. Correct the shape at the contract boundary and test an example where the wrong cross-pair objective differs sharply.
+
+### Guided mathematical steps
+
+**Step 1.** Match each prediction with its corresponding target.
+
+$$L_{\mathrm{paired}}=((1-1)^2+(3-3)^2)/2=0$$
+
+**Step 2.** The accidental every-pair calculation introduces two unrelated mismatches.
+
+$$L_{\mathrm{cross}}=(0^2+(-2)^2+2^2+0^2)/4=2$$
+
+## Solved numerical example
+Predictions [1,3] and matching targets [1,3] should have zero MSE. Broadcasting a column prediction against a row target creates residuals [[0,-2],[2,0]], whose mean square is two.
+
+### Guided teaching lab
+
+Matched predictions/targets [1,3] give residuals [0,0], MSE zero. Cross-comparisons give [[0,-2],[2,0]], squares totaling eight over four cells, MSE two. The discrepancy arises from pairing, not failed optimizer convergence.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+pred = [1.0, 3.0]
+target = [1.0, 3.0]
+paired = sum(((p - y) ** 2 for p, y in zip(pred, target))) / len(pred)
+cross = sum(((p - y) ** 2 for p in pred for y in target)) / (len(pred) * len(target))
+assert paired == 0.0 and cross == 2.0
+```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Evaluate the right-hand side and bind `pred` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 2: Evaluate the right-hand side and bind `target` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 3: Evaluate the right-hand side and bind `paired` to its result. This expression uses `divide` on `sum(((p - y) ** 2 for p, y in zip(pred, target)))` and `len(pred)`; grouping and shapes determine the mathematical operation.
+- Line 4: Evaluate the right-hand side and bind `cross` to its result. This expression uses `divide` on `sum(((p - y) ** 2 for p in pred for y in target))` and `len(pred) * len(target)`; grouping and shapes determine the mathematical operation.
+- Line 5: Check the independently stated condition `paired == 0.0 and cross == 2.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+pred = np.array([[1.0], [3.0]])
+target = np.array([1.0, 3.0])
+wrong = pred - target
+assert wrong.shape == (2, 2) and np.mean(wrong ** 2) == 2.0
+aligned = target.reshape(-1, 1)
+assert pred.shape == aligned.shape and np.mean((pred - aligned) ** 2) == 0.0
+```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `pred` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Evaluate the right-hand side and bind `target` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 4: Evaluate the right-hand side and bind `wrong` to its result. This expression uses `subtract` on `pred` and `target`; grouping and shapes determine the mathematical operation.
+- Line 5: Check the independently stated condition `wrong.shape == (2, 2) and np.mean(wrong ** 2) == 2.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Evaluate the right-hand side and bind `aligned` to its result. Change the axis layout while preserving element count; the new shape is part of the contract.
+- Line 7: Check the independently stated condition `pred.shape == aligned.shape and np.mean((pred - aligned) ** 2) == 0.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
+## Professional library implementation
+The standard traceback library can capture an error for inspection without printing sensitive payloads. A real diagnostic should preserve useful context and re-raise or handle the documented error rather than swallowing it.
+
+```python
+import traceback
+def validate_width(row):
+    if len(row)!=2: raise ValueError("expected two features")
+try:
+    validate_width([1.])
+except ValueError:
+    report=traceback.format_exc()
+    assert "validate_width" in report and "expected two features" in report
+else:
+    raise AssertionError("failure did not reproduce")
+```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import traceback; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Define `validate_width(row)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 3: Test `len(row) != 2` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 4: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
+- Line 5: Call `validate_width` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 6: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
+- Line 7: Evaluate the right-hand side and bind `report` to its result. Call `traceback.format_exc` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 8: Check the independently stated condition `'validate_width' in report and 'expected two features' in report`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 9: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
+- Line 10: Raise `AssertionError('failure did not reproduce')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
+## Output interpretation
+The first two examples reproduce and correct a silent objective bug. The traceback fixture demonstrates controlled error inspection; no actual production incident or model-quality result is claimed.
+
+## Visualization
+```text
+symptom -> exact reproduction -> smallest failing case -> broken invariant -> focused fix -> regression check
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Keep a short hypothesis log and preserve failing inputs under data policies. Inspect split logic when metrics look implausibly good, and distinguish data, numerical, code and infrastructure causes.
+
+## Assumptions
+The intended equation and input pairing are known. The minimal fixture preserves the relevant failure mechanism.
+
+## Advantages
+Small reproductions shorten feedback loops and meaningful regression tests prevent recurrence. Explicit hypotheses make reasoning reviewable.
+
+## Limitations
+Not every failure is deterministic or local. Distributed, data-dependent and hardware-specific bugs can require traces and controlled environment recreation.
+
+## Common mistakes
+Changing many settings at once, catching every exception, trusting legal broadcasting, adding a test that repeats the same bug and claiming a fix without rerunning the failing case obscure evidence.
+
+### Guided teaching lab
+
+Assertions can be disabled under optimized Python; use explicit errors for external input validation. Do not swallow shape defects with blanket exception handlers or return a plausible zero score.
+
+## Comparison with alternatives
+Profiling identifies resource bottlenecks; debugging identifies incorrect behavior; evaluation estimates model performance. A slow correct model and a fast incorrect model need different investigations.
+
+## Coding exercises
+Add a shape check before paired loss. Answer: require prediction and target arrays to have identical intended shapes and compatible row identities; raising a clear exception is better than silently reshaping arbitrary inputs.
+
+### Guided teaching lab
+
+Write a precondition before computing paired loss. Hint 1: compare intended shapes and row identities. Hint 2: do not reshape an arbitrary matrix until it stops raising. Worked solution: explicitly reject incompatible prediction/target shapes, verify aligned IDs, then compute corresponding residuals. Keep this tiny fixture as a regression test.
+
+## Mathematical exercises
+Can a lower loss after reshaping prove the model improved? Answer: not necessarily. The objective itself may have changed from an incorrect cross-pair calculation to the intended paired calculation.
+
+## Quiz with answer explanations
+Does an exception-free tensor computation guarantee the intended mathematical objective? A: yes; B: no. Answer B. Broadcasting and axis mistakes can produce valid but incorrect calculations.
+
+## Real-world mini-project
+Create a debugging workbook with the broadcasting bug, a leaked scaler and a wrong feature-order artifact. Deliver minimal reproductions, cause explanations, focused fixes and actual regression-test output.
+
+## Interview questions
+Why minimize a failing case? Answer: remove irrelevant moving parts while retaining the cause. Why investigate suspiciously excellent metrics? Answer: leakage can improve apparent scores while invalidating generalization evidence.
+
+## Revision summary
+Reproduce the symptom, identify the broken contract and verify one focused fix. Numeric output and passing execution are not enough to establish semantic correctness.
+
+## Further reading
+- [Python traceback](https://docs.python.org/3/library/traceback.html).
+- [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html).

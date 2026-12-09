@@ -70,3 +70,10 @@ def test_tracker_does_not_confuse_authored_data_with_browser_evidence():
     assert all(r['browserInteractionVerified']=='pending' for r in tracker['lessons'])
     pending=[r for r in tracker['lessons'] if not r['improved']]
     assert all(r['educationalReview']=='pending' for r in pending)
+
+
+def test_command_walkthroughs_do_not_count_as_mathematical_derivations():
+    for record in read_json(INDEX)['lessons']:
+        sidecar=read_json(ROOT/'interactions'/f"{record['id']}.json")
+        has_derivation=any(b['kind']=='derivation' for b in sidecar['blocks'])
+        assert (record['mathematicalWalkthrough']=='complete')==has_derivation,record['id']

@@ -27,12 +27,20 @@ A batch scoring job receives columns in a different order from training. The fil
 ## Intuitive explanation
 A recipe needs ingredient order, quantities and preparation instructions. Coefficients alone are incomplete without the feature contract and transformations that gave them meaning.
 
+### Guided teaching lab
+
+An artifact must preserve both numbers and their meanings. Two feature vectors of the same length can produce different answers if their order no longer matches the trained weights.
+
 ## Detailed theory
 Record model version, feature names and order, input types and allowed missingness, target semantics, training-data reference, code revision, dependency versions, preprocessing state, evaluation evidence and license restrictions. Avoid embedding private training records or secrets in metadata. A registry adds lifecycle metadata and approval state; a directory of files is not automatically a registry.
 
 Python pickle-based formats, including common Joblib loading paths, can execute code while loading. Load only trusted artifacts from a controlled source. A checksum detects accidental changes when compared against a separately trusted digest; an attacker who can replace both file and digest defeats that check. Signed provenance and access controls address different trust requirements.
 
 Plain JSON can safely represent a narrow linear model state without executing Python objects, but your application must still validate it. Do not use eval on fields. Cross-version compatibility is not guaranteed by serialization; retain the serving environment and test loading before rollout. Never claim that one prediction parity test proves full equivalence.
+
+### Guided teaching lab
+
+The JSON state is a narrow linear-model representation, not arbitrary Python execution. Validate version, unique names, dimensions, finite coefficients and request keys before computing. A joblib round trip is safe only for pretrusted artifacts; checks after loading cannot make a hostile pickle safe.
 
 ## Mathematical formulation
 For a simple stored linear model, $\hat y_i=\sum_{j=1}^{d}w_jx_{ij}+b$. To check a serialization round trip on fixed test inputs, require $|\hat y_i^{before}-\hat y_i^{after}|\le a+r|\hat y_i^{before}|$ with chosen absolute tolerance $a\ge0$ and relative tolerance $r\ge0$.
@@ -43,8 +51,26 @@ $i$ indexes input rows, $j$ features and $d$ the expected feature count. $x_{ij}
 ## Step-by-step derivation
 Serialization should preserve the parameters and input interpretation. If coefficients, intercept and inputs are exactly unchanged, each product and sum is unchanged mathematically. Floating-point execution or alternative runtimes can introduce small differences, so compare against justified tolerances rather than a universal decimal threshold. Also check the schema; equal-sized but reordered inputs can violate semantics while passing shape checks.
 
+### Guided mathematical steps
+
+**Step 1.** Names align the two features with their weights and intercept b.
+
+$$\widehat y=w_{\mathrm{area}}x_{\mathrm{area}}+w_{\mathrm{rooms}}x_{\mathrm{rooms}}+b$$
+
+**Step 2.** Use the named request values.
+
+$$\widehat y=2(10)+5(3)+1=36$$
+
+**Step 3.** A positional swap changes the prediction despite preserving width.
+
+$$\widehat y_{\mathrm{swapped}}=2(3)+5(10)+1=57$$
+
 ## Solved numerical example
 For features [area,rooms], weights [2,5] and bias 1, input [10,3] produces 20+15+1=36. Reordering it to [3,10] produces 6+50+1=57. Both vectors have length two. This demonstrates why feature order belongs in the artifact and request contract.
+
+### Guided teaching lab
+
+Weights [2,5], bias one and named input area ten/rooms three give twenty plus fifteen plus one=36. An unlabelled swap [3,10] gives six plus fifty plus one=57. The JSON implementation looks up names in declared feature order, rather than relying on mapping insertion order.
 
 ## Python implementation from scratch
 ```python
@@ -60,18 +86,53 @@ prediction = sum(record[name]*w for name,w in
 assert prediction == 36.
 ```
 
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import json; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `state` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 3: Evaluate the right-hand side and bind `state` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 4: Evaluate the right-hand side and bind `loaded` to its result. Call `json.loads` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 5: Evaluate the right-hand side and bind `record` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 6: Test `set(record) != set(loaded['features'])` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 7: Raise `ValueError('feature mismatch')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+- Line 8: Evaluate the right-hand side and bind `prediction` to its result. This expression uses `add` on `sum((record[name] * w for name, w in zip(loaded['features'], loaded['weights'], strict=True)))` and `loaded['intercept']`; grouping and shapes determine the mathematical operation.
+- Line 9: Evaluate the right-hand side and bind `prediction` to its result. This expression uses `add` on `sum((record[name] * w for name, w in zip(loaded['features'], loaded['weights'], strict=True)))` and `loaded['intercept']`; grouping and shapes determine the mathematical operation.
+- Line 10: Check the independently stated condition `prediction == 36.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
 ## NumPy implementation
 ```python
 import numpy as np
-weights = np.array([2.,5.]); x = np.array([[10.,3.]])
+weights = np.array([2.0, 5.0])
+x = np.array([[10.0, 3.0]])
 assert x.shape[1] == weights.shape[0]
 if not np.isfinite(x).all():
     raise ValueError('finite features required')
-before = x @ weights+1.
-after = x @ weights.copy()+1.
-np.testing.assert_allclose(after,before,rtol=1e-12,atol=1e-12)
-assert before.tolist() == [36.]
+before = x @ weights + 1.0
+after = x @ weights.copy() + 1.0
+np.testing.assert_allclose(after, before, rtol=1e-12, atol=1e-12)
+assert before.tolist() == [36.0]
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `weights` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Evaluate the right-hand side and bind `x` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 4: Check the independently stated condition `x.shape[1] == weights.shape[0]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 5: Test `not np.isfinite(x).all()` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 6: Raise `ValueError('finite features required')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+- Line 7: Evaluate the right-hand side and bind `before` to its result. This expression uses `add` on `x @ weights` and `1.0`; grouping and shapes determine the mathematical operation.
+- Line 8: Evaluate the right-hand side and bind `after` to its result. This expression uses `add` on `x @ weights.copy()` and `1.0`; grouping and shapes determine the mathematical operation.
+- Line 9: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+- Line 10: Check the independently stated condition `before.tolist() == [36.0]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Professional library implementation
 ```python
@@ -90,6 +151,27 @@ with tempfile.TemporaryDirectory() as directory:
     restored = joblib.load(path)  # Only our own just-written trusted artifact.
     np.testing.assert_allclose(restored.predict([[4.]]),model.predict([[4.]]))
 ```
+
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import tempfile; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Import pathlib import Path; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 3: Import joblib; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 4: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 5: Import sklearn.pipeline import make_pipeline; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 6: Import sklearn.preprocessing import StandardScaler; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 7: Import sklearn.linear_model import LinearRegression; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 8: Evaluate the right-hand side and bind `model` to its result. Call `make_pipeline` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 9: Learn estimator or transformation state from these inputs. Verify these are permitted training data.
+- Line 10: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
+- Line 11: Evaluate the right-hand side and bind `path` to its result. This expression uses `divide` on `Path(directory)` and `'trusted-local.joblib'`; grouping and shapes determine the mathematical operation.
+- Line 12: Call `joblib.dump` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 13: Evaluate the right-hand side and bind `restored` to its result. Call `joblib.load` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 14: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 All checks pass without output, and temporary files are removed automatically. The explicit linear state produces 36. The library pipeline retains its scaler and estimator together. This is a local round-trip check, not a deployed endpoint, registry integration or security sandbox.
@@ -117,11 +199,19 @@ Files can be incompatible with new dependencies or platforms. Checksums do not p
 ## Common mistakes
 Loading arbitrary pickle files, saving only the estimator after training with a scaler, silently reordering columns and replacing an artifact without the corresponding environment all create avoidable failures.
 
+### Guided teaching lab
+
+A checksum compared against an equally replaceable digest does not establish authenticity. One parity prediction does not prove universal equivalence. JSON parsing alone does not validate field semantics.
+
 ## Comparison with alternatives
 JSON is transparent for narrowly defined state. Joblib preserves many Python objects but inherits trust and compatibility concerns. ONNX and other interoperable formats can help serving portability when model operators are supported; conversion still requires numerical and semantic validation.
 
 ## Coding exercises
 `artifact-coding` (intermediate): add a validator for the JSON state. Answer: require schemaVersion 1.0.0, unique string feature names, equal nonzero feature/weight lengths, numeric finite weights/intercept and an exact feature-key match. Test wrong version, duplicate name, NaN and missing input.
+
+### Guided teaching lab
+
+Add a duplicate feature-name test. Hint 1: a set comparison alone loses duplicates. Hint 2: require len(set(names))==len(names) before alignment. Worked solution: reject duplicated names, nonfinite weights, unequal lengths and unsupported schema version; separately validate the exact request feature keys. Preserve a known prediction fixture after reload.
 
 ## Mathematical exercises
 `artifact-math` (intermediate): if a prediction is 100, a=0.001 and r=0.0001, what difference is allowed? Answer: 0.001+0.0001×100=0.011. At prediction zero only the absolute tolerance remains.

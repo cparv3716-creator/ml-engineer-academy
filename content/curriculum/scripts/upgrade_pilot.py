@@ -58,8 +58,8 @@ def augment(lid,profile,stage='foundation-pilot'):
     blocks.append(dict(id='guided-check',kind='knowledgeCheck',prompt=question,options=options,correctIndex=index,explanation=feedback))
     if profile.get('preset'):
         blocks.append(dict(id='parameter-experiment',kind='experiment',title=profile.get('experimentTitle','Change one value and predict the result'),preset=profile['preset'],instructions=profile['instructions']))
-    for title,code,steps in profile.get('additionalWalkthroughs',[]):
-        sections['Professional library implementation']+='\n\n### Guided code walkthroughs\n\n**'+title+'**\n\n'+'\n'.join(f"- Line {step['lineStart']}: {step['explanation']}" for step in steps)
+    for title,code,command_steps in profile.get('additionalWalkthroughs',[]):
+        sections['Professional library implementation']+='\n\n### Guided code walkthroughs\n\n**'+title+'**\n\n'+'\n'.join(f"- Line {step['lineStart']}: {step['explanation']}" for step in command_steps)
     # All-fence indices are calculated only after the final source is assembled.
     final='\n'.join('## '+heading+'\n'+body for heading,body in sections.items())
     walks=[(f'Understand Python example {i+1}',code,walkthrough(code)) for i,(language,code) in enumerate(fences(final)) if language.startswith('python')]

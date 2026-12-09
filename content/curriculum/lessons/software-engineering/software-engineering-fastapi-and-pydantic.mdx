@@ -27,8 +27,16 @@ A prediction endpoint needs finite numeric features, a bounded batch and stable 
 ## Intuitive explanation
 Pydantic is the checkpoint inspecting the package; FastAPI is the delivery counter routing it to a function. The model remains a separate trusted component with its own preprocessing and state.
 
+### Guided teaching lab
+
+Typed request models can reject malformed data before inference. Their coercion rules are part of the contract, so annotations alone do not mean strict types.
+
 ## Detailed theory
 Pydantic may coerce some types unless configured otherwise; choose coercion deliberately rather than assuming every annotation is strict. Extra fields can be forbidden, numeric finiteness checked and collection lengths bounded. FastAPI derives request bodies from model annotations and serializes documented responses. Use application startup/lifespan for trusted model loading rather than loading on each request. async does not make CPU-bound model inference nonblocking by itself; execution placement and concurrency limits are separate design choices. Validation does not supply authentication, authorization or secure execution of arbitrary code. This lesson defines a standalone teaching example only and changes no repository API.
+
+### Guided teaching lab
+
+The optional standalone FastAPI example declares bounds, forbids extras and checks finiteness. Pydantic may coerce values into floats under this configuration, while the scratch function explicitly rejects numeric strings. This intentional difference should be understood before choosing strictness. No repository API is changed.
 
 ## Mathematical formulation
 The teaching predictor is $s=2x_0-x_1$ for exactly two finite numeric features. Batch output length must equal batch input length under the stated whole-request policy. These invariants are independent of the web framework.
@@ -41,6 +49,10 @@ Write and test a pure prediction function first. Define request validation for f
 
 ## Solved numerical example
 Features [2,3] produce score one. A one-value list is invalid, as is a NaN input. Returning a 200 response with a default zero score would conceal those client errors.
+
+### Guided teaching lab
+
+Features [2,3] yield one. The scratch validator rejects [1], [NaN,2] and ["2",3]. The optional TestClient checks a valid request and a one-feature validation error. That test opens no server socket and does not establish authentication or production concurrency.
 
 ## Python implementation from scratch
 The assertions are independent checks of the worked calculation. Successful execution is silent.
@@ -57,6 +69,22 @@ for invalid in [[1.],[float('nan'),2.],['2',3.]]:
     else: raise AssertionError('invalid input accepted')
 ```
 
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import math; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Define `score(features)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 3: Test `len(features) != 2 or any((type(x) not in (int, float) or not math.isfinite(x) for x in features))` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 4: Return `2 * features[0] - features[1]` to the caller and stop this function call; later statements in this call do not run.
+- Line 5: Check the independently stated condition `score([2.0, 3.0]) == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 6: Visit `[[1.0], [float('nan'), 2.0], ['2', 3.0]]` one item at a time, binding `invalid`. The indented body repeats; initialize accumulators outside when they must persist.
+- Line 7: Call `score` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 8: Perform no operation in this branch; the surrounding handler or class still has the stated control-flow meaning.
+- Line 9: Raise `AssertionError('invalid input accepted')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
 ## NumPy implementation
 The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
@@ -67,6 +95,17 @@ assert X.ndim==2 and X.shape[1]==2 and np.isfinite(X).all()
 np.testing.assert_allclose(X@np.array([2.,-1.]),[1.,1.])
 ```
 
+### Guided code walkthroughs
+
+**Core example 1: read before executing.**
+
+- Line 1: Import numpy as np; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Evaluate the right-hand side and bind `X` to its result. Construct a homogeneous numerical array from the shown values; dtype controls numeric storage and arithmetic.
+- Line 3: Check the independently stated condition `X.ndim == 2 and X.shape[1] == 2 and np.isfinite(X).all()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 4: Check actual numerical results against the stated independent reference with explicit/default tolerance.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
+
 ## Professional library implementation
 Requires FastAPI, Pydantic 2 and the test-client dependency stack in an isolated environment. No server socket is opened by TestClient.
 
@@ -75,25 +114,60 @@ Optional framework example: requires the named package. Syntax is checked, but e
 ```python optional
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel,ConfigDict,Field,field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 import math
+
 class Request(BaseModel):
-    model_config=ConfigDict(extra='forbid')
-    features:list[float]=Field(min_length=2,max_length=2)
+    model_config = ConfigDict(extra='forbid')
+    features: list[float] = Field(min_length=2, max_length=2)
+
     @field_validator('features')
     @classmethod
-    def finite(cls,values):
-        if not all(math.isfinite(x) for x in values): raise ValueError('finite')
+    def finite(cls, values):
+        if not all((math.isfinite(x) for x in values)):
+            raise ValueError('finite')
         return values
+
 class Response(BaseModel):
-    score:float
-app=FastAPI()
-@app.post('/predict',response_model=Response)
-def predict(body:Request): return Response(score=2*body.features[0]-body.features[1])
+    score: float
+app = FastAPI()
+
+@app.post('/predict', response_model=Response)
+def predict(body: Request):
+    return Response(score=2 * body.features[0] - body.features[1])
 with TestClient(app) as client:
-    assert client.post('/predict',json={'features':[2,3]}).json()=={'score':1.}
-    assert client.post('/predict',json={'features':[2]}).status_code==422
+    assert client.post('/predict', json={'features': [2, 3]}).json() == {'score': 1.0}
+    assert client.post('/predict', json={'features': [2]}).status_code == 422
 ```
+
+### Guided code walkthroughs
+
+**Optional framework example 1: read before executing.**
+
+- Line 1: Import fastapi import FastAPI; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 2: Import fastapi.testclient import TestClient; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 3: Import pydantic import BaseModel, ConfigDict, Field, field_validator; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 4: Import math; the alias identifies the implementation used below, without executing the later model operation yet.
+- Line 6: Define class `Request` and its attribute/method behavior; constructing an object is a later operation.
+- Line 7: Evaluate the right-hand side and bind `model_config` to its result. Call `ConfigDict` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 8: Evaluate the right-hand side and bind `features` to its result. Call `Field` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 10: Define class `Request` and its attribute/method behavior; constructing an object is a later operation.
+- Line 11: Define class `Request` and its attribute/method behavior; constructing an object is a later operation.
+- Line 12: Define `finite(cls, values)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 13: Test `not all((math.isfinite(x) for x in values))` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
+- Line 14: Raise `ValueError('finite')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
+- Line 15: Return `values` to the caller and stop this function call; later statements in this call do not run.
+- Line 17: Define class `Response` and its attribute/method behavior; constructing an object is a later operation.
+- Line 18: Evaluate the right-hand side and bind `score` to its result. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
+- Line 19: Evaluate the right-hand side and bind `app` to its result. Call `FastAPI` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
+- Line 21: Continue the expression or control-flow clause begun above; parentheses/indentation keep it within that same operation.
+- Line 22: Define `predict(body)`. Its body runs only when called, with local parameters rather than hidden state from another example.
+- Line 23: Return `Response(score=2 * body.features[0] - body.features[1])` to the caller and stop this function call; later statements in this call do not run.
+- Line 24: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
+- Line 25: Check the independently stated condition `client.post('/predict', json={'features': [2, 3]}).json() == {'score': 1.0}`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+- Line 26: Check the independently stated condition `client.post('/predict', json={'features': [2]}).status_code == 422`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
+
+Predict the checked values first. Assertions are silent on success; printed output, where present, is shown in the original expected-output block. Each core program remains independent.
 
 ## Output interpretation
 The executed pure validator rejects explicit malformed feature examples. The optional framework allows Pydantic's documented float conversion behavior; a stricter coercion policy would need corresponding model configuration and tests.
@@ -120,11 +194,19 @@ Schemas do not enforce business semantics automatically. Framework validation al
 ## Common mistakes
 Assuming type hints alone validate, using async for heavy CPU work without a plan, loading untrusted pickle files and silently accepting extras or nonfinite values undermine reliability.
 
+### Guided teaching lab
+
+async does not by itself make CPU inference nonblocking. Model loading belongs in trusted lifecycle code. The optional framework example is syntax-checked, not claimed executed in core validation.
+
 ## Comparison with alternatives
 Manual parsing is flexible but repetitive. Pydantic centralizes validation; FastAPI supplies HTTP integration. Batch jobs can reuse the pure predictor without either framework.
 
 ## Coding exercises
 Forbid an extra field named debug. Answer: extra=forbid rejects it; verify the response is a validation error before inference. Do not use arbitrary request fields to control trusted execution.
+
+### Guided teaching lab
+
+Add unexpected debug to the optional request. Hint 1: inspect ConfigDict(extra="forbid"). Hint 2: inference should not see rejected extra fields. Worked solution: request validation returns an error rather than using debug to change execution. If numeric-string rejection is required too, configure and test strict fields explicitly instead of assuming float annotations do it.
 
 ## Mathematical exercises
 Why can a list of two numbers still be invalid? Answer: values may be nonfinite, out of domain, reversed in feature order or inconsistent with units even when length is correct.

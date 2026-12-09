@@ -126,5 +126,8 @@ def test_rebuild_preserves_reviewed_requirements_and_draft_statuses(tmp_path):
                 for p in workspace.rglob('*') if p.is_file() and p.suffix in ('.json','.mdx','.md')}
     before = snapshot()
     subprocess.run([sys.executable,str(workspace/'scripts'/'rebuild.py')],cwd=workspace,check=True,
-                   capture_output=True,text=True,timeout=60)
+                   # Rebuild now restores hundreds of reviewed source overlays and
+                   # their example banks. Keep the full hash comparison, allowing
+                   # bounded time for that larger filesystem workload on Windows.
+                   capture_output=True,text=True,timeout=300)
     assert snapshot()==before, 'regeneration changed reviewed requirements or authored sources'

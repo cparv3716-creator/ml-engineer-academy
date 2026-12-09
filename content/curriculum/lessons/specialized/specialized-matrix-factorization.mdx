@@ -1,0 +1,131 @@
+---
+id: specialized-matrix-factorization
+title: "Matrix factorization: latent user-item interactions"
+status: published
+---
+
+# Matrix factorization: latent user-item interactions
+
+## Introduction
+Matrix factorization predicts a user-item value through the dot product of compact latent vectors. It learns shared interaction structure from observed entries rather than treating a mostly missing rating table as a complete dense matrix.
+
+## Learning objectives
+- `specialized-matrix-factorization-apply`: derive observed-rating factor gradients, calculate a simultaneous update and distinguish SVD from sparse supervised factorization.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `specialized-collaborative-filtering-and-user-item-matrices`, `mathematics-svd`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A full preference table has too many unknowns to estimate every entry independently. Low-dimensional user and item vectors share evidence and impose a structured approximation.
+
+## Real-world motivation
+A recommendation service can score known users against known items using latent vectors, then apply availability and consumed-item filters. New users and items still require fallbacks or additional content features.
+
+## Intuitive explanation
+Describe each user and item using a few learned coordinates. Their alignment predicts preference, but coordinates are learned for prediction and do not automatically correspond to named human concepts.
+
+## Detailed theory
+A common explicit-rating model includes a global mean, user bias, item bias and latent dot product. Fit only observed entries with regularization. Dense SVD of a zero-filled table solves a different problem because missing values become numeric observations. Latent factors are not uniquely interpretable: rotations can preserve dot products. Compute gradients from the old user and item vectors before updating either, unless implementing an intentionally sequential convention. Implicit-feedback factorization uses different confidence or ranking objectives and negative-sampling assumptions. Temporal validation and cold-start evaluation remain necessary.
+
+## Mathematical formulation
+$\hat r_{ui}=\mu+b_u+b_i+p_u^Tq_i$. For one observed residual $e=\hat r-r$, use $L=e^2/2+\lambda(\|p\|^2+\|q\|^2)/2$. Then $\nabla_pL=eq+\lambda p$ and $\nabla_qL=ep+\lambda q$.
+
+## Explanation of every symbol
+r is the observed rating, r-hat predicted rating, mu global mean, b user/item biases, p user vector and q item vector. Lambda is nonnegative regularization strength. e is prediction minus target, so gradient signs follow that convention.
+
+## Step-by-step derivation
+Differentiate the half-squared residual: the outer derivative is e and the derivative of the dot product with respect to p is q. The penalty contributes lambda times p. Repeat for q. Store both gradients before subtracting learning-rate multiples, preserving the intended simultaneous step.
+
+## Solved numerical example
+Ignoring biases, let p=[1,0], q=[0,1], r=1 and lambda=0. Prediction is zero and e=-1. Gradients are [0,-1] and [-1,0]. At learning rate 0.1, new vectors are [1,0.1] and [0.1,1], giving prediction 0.2.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+p=[1.,0.]; q=[0.,1.]; target=1.; eta=.1
+e=sum(a*b for a,b in zip(p,q))-target
+gp=[e*b for b in q]; gq=[e*a for a in p]
+pn=[a-eta*g for a,g in zip(p,gp)]; qn=[a-eta*g for a,g in zip(q,gq)]
+assert pn==[1.,.1] and qn==[.1,1.]
+assert abs(sum(a*b for a,b in zip(pn,qn))-.2)<1e-12
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+p=np.array([1.,.2]); q=np.array([.3,1.]); target=.8; lam=.1
+def loss(p): return .5*(p@q-target)**2+.5*lam*(p@p+q@q)
+gradient=(p@q-target)*q+lam*p; h=1e-6
+numeric=np.array([(loss(p+h*np.eye(2)[j])-loss(p-h*np.eye(2)[j]))/(2*h) for j in range(2)])
+np.testing.assert_allclose(gradient,numeric,atol=1e-9)
+```
+
+## Professional library implementation
+PyTorch embedding tables provide trainable user/item rows. This is a shape and parameter-selection lab, not a trained recommender.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+users=torch.nn.Embedding(3,2); items=torch.nn.Embedding(4,2)
+u=torch.tensor([0,1]); i=torch.tensor([2,3])
+prediction=(users(u)*items(i)).sum(dim=-1)
+assert prediction.shape==(2,)
+assert users.weight.numel()+items.weight.numel()==14
+```
+
+## Output interpretation
+The simultaneous update increases the chosen pair's prediction toward its target. Finite differences verify the penalized user-vector gradient independently. No recommendation-quality result is inferred from one pair.
+
+## Visualization
+```text
+observed user/item IDs -> latent lookup + biases -> predicted rating -> masked loss -> factor updates
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Persist ID maps with factors, exclude ineligible items and record feedback semantics. Tune rank and regularization on temporal validation, then evaluate ranking as well as rating error.
+
+## Assumptions
+Observed explicit ratings match the squared-error objective. Latent rank is adequate and IDs are known at inference or have a fallback.
+
+## Advantages
+Compact factors share information across many pairs and permit efficient vectorized scoring of candidate items.
+
+## Limitations
+Cold start, exposure bias and weak interpretability remain. A low rating error does not guarantee useful top-k recommendations.
+
+## Common mistakes
+Zero-filling missing ratings as targets, updating q using an already-updated p unintentionally, losing ID maps and naming latent dimensions without evidence misrepresent the model.
+
+## Comparison with alternatives
+Neighborhood methods use direct observed similarities. Dense SVD factorizes a fully specified matrix; observed-entry factorization optimizes a different missing-data objective.
+
+## Coding exercises
+Add lambda=0.1 to the numerical example. Answer: gradients become [0.1,-1] and [-1,0.1], adding shrinkage toward zero while retaining the residual-driven terms.
+
+## Mathematical exercises
+For 100 users, 200 items and rank eight, how many factor entries? Answer: (100+200)*8=2400, excluding global/user/item biases and optimizer state.
+
+## Quiz with answer explanations
+Is SVD of a zero-filled missing-rating table identical to observed-entry squared-loss factorization? A: yes; B: no. Answer B. The zero-filled objective treats missing entries as actual zeros.
+
+## Real-world mini-project
+Implement masked explicit-rating factorization on a documented synthetic interaction fixture. Deliver finite-difference gradients, old-value simultaneous updates, temporal holdout, cold-start fallback and measured rating/ranking results from an actual run.
+
+## Interview questions
+Why regularize factors? Answer: sparse observations can support large unstable vectors. Why are latent axes not unique? Answer: suitable joint transformations preserve the predictive dot products.
+
+## Revision summary
+Factorization learns compact interactions under a stated observed-data objective. Preserve masks, ID mappings, gradient conventions and ranking evaluation.
+
+## Further reading
+- [Matrix factorization techniques](https://datajobs.com/data-science-repo/Recommender-Systems-%5BNetflix%5D.pdf).
+- [PyTorch Embedding](https://docs.pytorch.org/docs/stable/generated/torch.nn.Embedding.html).

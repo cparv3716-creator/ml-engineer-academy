@@ -1,0 +1,127 @@
+---
+id: portfolio-sql-projects
+title: "SQL portfolio: validated ingestion, NULL-aware summaries and parity"
+status: published
+---
+
+# SQL portfolio: validated ingestion, NULL-aware summaries and parity
+
+## Introduction
+A SQL portfolio project should demonstrate reliable data modeling and query semantics, not only a long list of SELECT statements. This capstone loads a synthetic CSV into a constrained local SQLite table and verifies its report against an independent dataframe calculation.
+
+## Learning objectives
+- `portfolio-sql-projects-apply`: use parameterized ingestion, preserve NULL semantics and validate query cardinality and aggregate parity.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `data-tools-sql`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Operational analysis often belongs near stored data. Correct constraints and joins can prevent bad rows or misleading row multiplication before aggregates are computed.
+
+## Real-world motivation
+A reporting job may summarize study sessions by cohort. Missing minutes must remain SQL NULL, and duplicate session IDs should fail rather than silently inflate counts.
+
+## Intuitive explanation
+Define the table's rules first, load values without building SQL strings and ask the database for a report whose denominators you can explain by hand.
+
+## Detailed theory
+A primary key enforces session identity; a CHECK can constrain valid minutes, while NULL handling follows SQL three-valued logic. Parameterized statements separate values from executable SQL syntax. COUNT(*) counts rows, COUNT(column) counts non-NULL values and AVG ignores NULL inputs. GROUP BY defines result granularity. Joins require stated cardinality and post-join row-count checks; a many-to-many join can multiply observations. Use transactions for consistent ingestion and test empty/duplicate/invalid inputs. The complete sql_project function uses an in-memory SQLite database, so no external server or credentials are needed. Its result is compared directly with the data capstone.
+
+## Mathematical formulation
+For a group, missing count is $COUNT(*)-COUNT(minutes)$, and AVG is observed sum divided by non-NULL count when that count is positive. A join with a rows on one side and b matching rows on the other can produce a times b rows for that key.
+
+## Explanation of every symbol
+COUNT(*) is total grouped rows, COUNT(minutes) observed minute values and a,b multiplicities of a joined key. SQL NULL is not numeric zero or an ordinary equality-comparable value.
+
+## Step-by-step derivation
+Declare table columns, types, key and domain constraints. Convert empty CSV measurements to Python None for SQL NULL. Insert through placeholders inside a transaction. Query grouped row/observed counts and means, then compare with hand and dataframe fixtures. Add a duplicate-key test and a join that intentionally reveals multiplication.
+
+## Solved numerical example
+Rows with minutes 30,45,NULL produce COUNT(*)=3, COUNT(minutes)=2 and AVG=37.5. A two-row key joined with three matching rows yields six combinations, which can distort a later sum.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import sqlite3
+with sqlite3.connect(':memory:') as db:
+    db.execute('CREATE TABLE s(id TEXT PRIMARY KEY,minutes REAL)')
+    db.executemany('INSERT INTO s VALUES (?,?)',[('a',30.),('b',45.),('c',None)])
+    row=db.execute('SELECT COUNT(*),COUNT(minutes),AVG(minutes) FROM s').fetchone()
+    assert row==(3,2,37.5)
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+left=np.array([1,1]); right=np.array([1,1,1])
+matches=(left[:,None]==right[None,:])
+assert matches.sum()==6
+```
+
+## Professional library implementation
+Run `python projects/code/portfolio_lab.py sql` for full CSV ingestion and the cohort report. SQLite is a real relational engine, though its typing and concurrency behavior differ from production database products.
+
+```python
+import sqlite3
+with sqlite3.connect(":memory:") as db:
+    db.execute("CREATE TABLE notes(id TEXT PRIMARY KEY,note TEXT)")
+    value="text with apostrophe: it is a user value"
+    db.execute("INSERT INTO notes VALUES (?,?)",("n1",value))
+    assert db.execute("SELECT note FROM notes WHERE id=?",("n1",)).fetchone()==(value,)
+```
+
+## Output interpretation
+The aggregate verifies NULL denominators, and the placeholder example round-trips a value without constructing SQL. This is local database execution, not a deployed analytical warehouse.
+
+## Visualization
+```text
+CSV validation -> constrained table + transaction -> parameterized queries -> cardinality checks -> Python/dataframe parity
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Document table grain and join keys. Inspect query plans when scale matters, but establish correctness before adding indexes or optimization.
+
+## Assumptions
+The fixture has a stable session key and one row per session. SQLite behavior is used deliberately and portability requires database-specific checks.
+
+## Advantages
+The project is offline, reproducible and demonstrates constraints, safe values and independent query verification.
+
+## Limitations
+An in-memory toy database does not establish production concurrency, storage or permission behavior. SQL dialect differences require review.
+
+## Common mistakes
+Comparing NULL with equals, concatenating untrusted values into SQL, omitting join cardinality checks and equating row count with observed measurements cause common errors.
+
+## Comparison with alternatives
+Dataframe code is convenient in-process; SQL pushes operations into a relational engine. Use parity fixtures to confirm equivalent semantics rather than assuming syntax similarity is enough.
+
+## Coding exercises
+Attempt to insert the same session ID twice. Answer: the primary key should raise an integrity error; report the data-contract failure rather than replacing rows accidentally.
+
+## Mathematical exercises
+What does AVG return for an all-NULL group in SQLite? Answer: NULL, not zero, because there are no observed numeric values to average.
+
+## Quiz with answer explanations
+Does COUNT(minutes) include rows with NULL minutes? A: yes; B: no. Answer B. COUNT(*) includes them; COUNT(column) excludes NULL values.
+
+## Real-world mini-project
+Deliver schema, parameterized loader, cohort queries, independent parity tests and a README. Extend with a mentor table and explicitly test many-to-one versus many-to-many joins.
+
+## Interview questions
+Why primary keys? Answer: enforce grain and identity. Why placeholders? Answer: separate values from SQL structure and avoid quoting/injection bugs.
+
+## Revision summary
+A credible SQL project proves schema, NULL and join semantics. Parameterize values and compare reports independently.
+
+## Further reading
+- [Python SQLite](https://docs.python.org/3/library/sqlite3.html).
+- [SQLite aggregate functions](https://www.sqlite.org/lang_aggfunc.html).

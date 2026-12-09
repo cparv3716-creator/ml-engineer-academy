@@ -121,9 +121,21 @@ def validate(execute=False, example_timeout=60):
     assert {r['id']:r['after'] for r in audit['lessons']} == {lid:l['prerequisites'] for lid,l in nodes.items()}, 'stale prerequisite audit'
     assert sum(len(t['modules']) for t in manifest['tracks']) == 54, 'integration module count changed'
     assert len(nodes) == 285, 'integration lesson count changed'
-    # Publication grows through reviewed batches; readiness/file/example checks
-    # below validate every published unit instead of freezing the initial 24.
     assert sum(l['status']=='published' for l in nodes.values()) >= 24, 'lost baseline publication'
+    assert all(l['status'] in ('planned','draft','published') for l in nodes.values()), 'invalid publication state'
+    publication_path = ROOT/'references'/'advanced-publication.json'
+    if publication_path.exists():
+        publication = json.loads(publication_path.read_text(encoding='utf-8'))
+        advanced_tracks = {
+            'deep-learning', 'nlp-generative', 'specialized',
+            'software-engineering', 'mlops', 'portfolio'
+        }
+        advanced_nodes = [
+            l for t in manifest['tracks']
+            if t['id'] in advanced_tracks
+            for m in t['modules'] for l in m['lessons']
+        ]
+        assert sum(l['status']=='published' for l in advanced_nodes) == 3+len(publication['lessons']), 'unregistered advanced publication'
     graph = json.loads((ROOT/'prerequisites.json').read_text(encoding='utf-8'))
     assert graph == {lid:l['prerequisites'] for lid,l in nodes.items()}, 'stale graph'
     for t in manifest['tracks']:

@@ -1,0 +1,133 @@
+---
+id: nlp-generative-fine-tuning
+title: "Fine-tuning, LoRA and QLoRA: adapt behavior with explicit budgets"
+status: published
+---
+
+# Fine-tuning, LoRA and QLoRA: adapt behavior with explicit budgets
+
+## Introduction
+Fine-tuning updates a pretrained model using a task or domain dataset. Full fine-tuning updates many base parameters; parameter-efficient methods train a smaller adaptation. LoRA and QLoRA reduce particular memory costs without making data quality or evaluation optional.
+
+## Learning objectives
+- `nlp-generative-fine-tuning-apply`: derive a low-rank update, calculate adapter parameter counts and distinguish LoRA from quantized-base QLoRA.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `nlp-generative-attention-and-pretraining`, `evaluation-model-selection`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Prompting alone may not reliably teach a repeated output style or specialized behavior. Updating parameters can make that behavior more consistent, while adapters reduce the trainable state relative to updating a full dense weight matrix.
+
+## Real-world motivation
+A support assistant may need a consistent response format. Fine-tune on licensed, reviewed examples and compare with prompting on held-out tasks. Frequently changing facts often belong in retrieval rather than being memorized through repeated training.
+
+## Intuitive explanation
+Keep the original transformation and learn a small correction through a narrow bottleneck. QLoRA additionally stores the frozen base in a low-bit representation, while computing through dequantized operations and training adapters.
+
+## Detailed theory
+LoRA freezes a base matrix and adds a product of two smaller trainable matrices. Common initialization makes one factor zero so the initial effective update is zero, while the other factor permits useful gradients. Target module names are architecture-specific. QLoRA combines low-bit base storage with adapter training and additional memory-saving choices; activations, optimizer state and temporary dequantization still consume memory. Quantized storage does not mean all arithmetic is four-bit. Supervised response tuning often masks prompt tokens from loss while retaining them as context. Train/validation splits must separate templates, users or documents where dependence exists. Meaningful adaptation requires pretrained weights and enough compute; the core lab only verifies adapter algebra.
+
+## Mathematical formulation
+$W_{eff}=W_0+(\alpha/r)BA$, where $W_0\in\mathbb{R}^{d_{out}\times d_{in}}$, $A\in\mathbb{R}^{r\times d_{in}}$ and $B\in\mathbb{R}^{d_{out}\times r}$. Trainable adapter count is $r(d_{in}+d_{out})$ rather than $d_{in}d_{out}$ for that matrix.
+
+## Explanation of every symbol
+W0 is the frozen base, A and B adapter factors, r the chosen rank and alpha a scaling hyperparameter. d_in and d_out are input/output widths. Effective weight adds a low-rank correction; alpha/r is a convention that can differ in variants.
+
+## Step-by-step derivation
+Apply A to reduce the input to r coordinates, then B to expand it to output width. Matrix multiplication gives BA, whose rank is at most r. Count entries in the two factors and add them. Freezing W0 removes its gradient and optimizer-state requirements, but not the need to compute forward/backward paths through the network.
+
+## Solved numerical example
+For a 1000-by-1000 matrix and rank eight, full tuning has one million trainable weights; the adapter has 8*(1000+1000)=16000, or 1.6%. A rank-one correction with B=[1,2] as a column and A=[3,4] as a row is [[3,4],[6,8]].
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+din=dout=1000; rank=8
+assert rank*(din+dout)==16000
+assert rank*(din+dout)/(din*dout)==.016
+A=[3.,4.]; B=[1.,2.]
+delta=[[b*a for a in A] for b in B]
+assert delta==[[3.,4.],[6.,8.]]
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+W=np.eye(2); A=np.array([[3.,4.]]); B=np.array([[1.],[2.]])
+x=np.array([1.,-1.]); scale=.5
+np.testing.assert_allclose((W+scale*B@A)@x,W@x+scale*B@(A@x))
+assert np.linalg.matrix_rank(B@A)==1
+B0=np.zeros((2,1)); np.testing.assert_allclose(W+B0@A,W)
+```
+
+## Professional library implementation
+PEFT can wrap a tiny random GPT-style model without a model download. Real LoRA training needs pretrained weights and data. QLoRA additionally needs a supported quantization stack; GPU memory and compatibility must be assessed separately and no quantized run is claimed here.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+from transformers import GPT2Config, GPT2LMHeadModel
+from peft import LoraConfig, get_peft_model
+base=GPT2LMHeadModel(GPT2Config(vocab_size=32,n_positions=16,n_embd=16,n_layer=1,n_head=2))
+cfg=LoraConfig(r=2,lora_alpha=4,target_modules=['c_attn'],task_type='CAUSAL_LM',fan_in_fan_out=True)
+model=get_peft_model(base,cfg)
+assert any('lora_' in n and p.requires_grad for n,p in model.named_parameters())
+```
+
+## Output interpretation
+The numerical checks establish parameter savings and equivalent factored application. They do not show useful task adaptation, and the random model has no pretrained knowledge.
+
+## Visualization
+```text
+input -> frozen base --------------------> add -> output
+      -> small A -> rank-r state -> small B -> scale
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Version base revision, tokenizer, adapter, target modules and dataset. Evaluate response quality, regression tasks and unsupported claims. Save adapter provenance because an adapter alone is not a standalone base model.
+
+## Assumptions
+A low-rank correction is sufficient for the intended adaptation. The base model and tokenizer are compatible and legally usable. The hand algebra uses exact dense values, not quantization error.
+
+## Advantages
+Adapters reduce trainable parameter and optimizer-state costs and can be stored separately for multiple tasks.
+
+## Limitations
+Training activations and the base still require memory. Low rank limits adaptation capacity; quantization introduces numerical and hardware constraints.
+
+## Common mistakes
+Claiming QLoRA eliminates GPU needs, using target-module names from another architecture, losing the base revision or including validation examples in tuning undermines reproducibility.
+
+## Comparison with alternatives
+Prompting changes context, retrieval changes supplied evidence and fine-tuning changes parameters. Full fine-tuning allows broader updates at greater state cost.
+
+## Coding exercises
+Double rank from eight to sixteen for the same square matrix. Answer: adapter parameters double to 32000; this does not imply double quality, so rank is a validation choice.
+
+## Mathematical exercises
+If B starts at zero, is the initial correction zero? Answer: yes. The gradient with respect to A initially passes through zero B, while B can receive a nonzero gradient through a nonzero A.
+
+## Quiz with answer explanations
+Does four-bit base storage mean every QLoRA training operation uses four-bit arithmetic? A: yes; B: no. Answer B. Computation commonly uses higher-precision values and separate adapter and optimizer state.
+
+## Real-world mini-project
+Create an adaptation plan with a licensed small instruction dataset, prompt-only baseline and held-out template groups. Deliver an optional LoRA training script, environment/memory requirements, measured evaluation when run and adapter/base manifests. Do not fabricate a training result.
+
+## Interview questions
+Why can a small adapter still require substantial memory? Answer: frozen model storage, activations and temporary compute remain. When prefer RAG? Answer: when reliable changing evidence should be supplied at inference.
+
+## Revision summary
+LoRA adds a factored correction; QLoRA quantizes frozen-base storage as part of a broader training recipe. Count each memory component and validate actual behavior.
+
+## Further reading
+- [LoRA paper](https://arxiv.org/abs/2106.09685).
+- [QLoRA paper](https://arxiv.org/abs/2305.14314).
+- [PEFT LoRA](https://huggingface.co/docs/peft/developer_guides/lora).

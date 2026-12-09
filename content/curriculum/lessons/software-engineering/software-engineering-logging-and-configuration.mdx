@@ -1,0 +1,137 @@
+---
+id: software-engineering-logging-and-configuration
+title: "Logging and configuration: observable runs without hidden state"
+status: published
+---
+
+# Logging and configuration: observable runs without hidden state
+
+## Introduction
+Configuration selects a program's behavior, while logs record meaningful events from its execution. Both should be structured, bounded and tied to a run or request. They help reproduce ML work without exposing raw sensitive data.
+
+## Learning objectives
+- `software-engineering-logging-and-configuration-apply`: validate explicit configuration, emit inspectable contextual logs and separate operational events from model-quality measurements.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `python-logging`, `python-file-handling-and-context-managers`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Hardcoded values and scattered print statements make it difficult to explain which model ran, which settings were used and where a failure occurred. Structured state and event records provide an inspectable trail.
+
+## Real-world motivation
+A training run may differ because of a threshold, dataset revision or seed. An inference failure may depend on model version and schema, not the raw user payload. Recording the right context narrows debugging while minimizing unnecessary data exposure.
+
+## Intuitive explanation
+Configuration is the approved recipe; logs are the kitchen's event notebook. The recipe should be validated before cooking, and the notebook should record useful events without copying every private ingredient.
+
+## Detailed theory
+Define configuration precedence explicitly, such as defaults then file then environment then command line, and record resolved nonsecret settings. Parse environment strings into validated types once. Libraries should use named loggers without repeatedly reconfiguring global handlers. Log levels separate diagnostics, normal milestones and failures; logging an error does not itself handle it. Structured events should include stable IDs and artifact revision. Avoid secrets, raw personal records and unbounded stack or payload dumps. Metrics aggregate numeric behavior; logs describe events; traces connect operations. These are complementary and have different retention and sampling needs.
+
+## Mathematical formulation
+For a threshold decision $\hat y=I(p\geq\tau)$, tau is configuration and the resulting decision is output. Record tau and model version for reproducibility. No numeric formula is required for logger hierarchy or handler ownership.
+
+## Explanation of every symbol
+p is a predicted score interpreted under a model contract, tau the configured threshold in [0,1] for a probability decision and I an indicator. A run ID identifies an execution; it is not a model-quality metric.
+
+## Step-by-step derivation
+List settings that change behavior and their valid ranges. Resolve precedence, validate and freeze a run-level configuration. Initialize logging once at the application boundary. Emit concise start, completion and failure events with identifiers. Check a captured log fixture to verify fields and redaction rather than relying on console appearance.
+
+## Solved numerical example
+With p=0.7, threshold 0.5 returns positive and threshold 0.8 negative. If the threshold is not recorded, identical model weights can appear to produce inconsistent decisions.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class Config:
+    threshold:float=.5
+    def __post_init__(self):
+        if not 0<=self.threshold<=1: raise ValueError('threshold range')
+a=Config(.5); b=Config(.8)
+assert (.7>=a.threshold) and not (.7>=b.threshold)
+try: Config(2.)
+except ValueError: pass
+else: raise AssertionError('invalid configuration')
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+p=np.array([.2,.7,.9])
+assert (p>=.5).tolist()==[False,True,True]
+assert (p>=.8).tolist()==[False,False,True]
+```
+
+## Professional library implementation
+The standard logging library can be tested without printing or writing files. Remove the temporary handler afterward so repeated tests do not duplicate output.
+
+```python
+import io,logging
+stream=io.StringIO(); logger=logging.getLogger("academy.teaching.config")
+handler=logging.StreamHandler(stream); handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+logger.addHandler(handler); old_level=logger.level; old_propagate=logger.propagate
+logger.setLevel(logging.INFO); logger.propagate=False
+try:
+    logger.info("prediction_complete run=%s model=%s","r1","v1")
+    assert stream.getvalue()=="INFO prediction_complete run=r1 model=v1\n"
+finally:
+    logger.removeHandler(handler); handler.close(); logger.setLevel(old_level); logger.propagate=old_propagate
+```
+
+## Output interpretation
+The captured event contains identifiers and no raw features. Threshold checks demonstrate behavior controlled by configuration, while logger cleanup prevents shared-process test contamination.
+
+## Visualization
+```text
+defaults / file / environment / CLI -> validated resolved config -> run
+run events -> named logger -> configured handler -> protected log destination
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Store resolved safe configuration with artifacts, use secret references instead of values and test redaction. Bound log volume and retention; include request IDs for diagnosis without treating logs as an unrestricted data lake.
+
+## Assumptions
+Threshold scores have the stated probability semantics. The logger fixture uses a dedicated name and restores shared state after testing.
+
+## Advantages
+Validated settings and contextual events improve reproducibility and diagnosis. Standard logging integrates libraries through a shared hierarchy.
+
+## Limitations
+Logs can be incomplete, sampled or sensitive. Recording a configuration does not guarantee environment/data reproducibility.
+
+## Common mistakes
+Logging credentials, repeatedly adding handlers, swallowing exceptions after an error log and leaving environment strings unparsed create security and debugging problems.
+
+## Comparison with alternatives
+Print is useful during exploration but lacks standard levels and routing. Experiment tracking stores parameters and metrics over runs; operational logging records execution events.
+
+## Coding exercises
+Add a positive batch-size configuration. Answer: parse to an integer, reject booleans or nonpositive values under a strict contract and include the resolved value in safe run metadata.
+
+## Mathematical exercises
+Can a model-version ID alone reproduce a thresholded decision? Answer: not if preprocessing, threshold or feature schema changed; record those contracts too.
+
+## Quiz with answer explanations
+Does logging an exception automatically recover from it? A: yes; B: no. Answer B. Recovery or propagation is separate control flow.
+
+## Real-world mini-project
+Build a local prediction-run wrapper with validated config and captured structured events. Deliver precedence documentation, redaction tests, error propagation and a safe run record. Do not log full raw examples by default.
+
+## Interview questions
+Why restore log handlers in tests? Answer: shared logger state can duplicate or leak output across tests. Why record resolved settings? Answer: defaults and overrides can differ from the original config file.
+
+## Revision summary
+Configuration defines behavior; logs record events. Validate settings, own logger setup at boundaries and protect sensitive data.
+
+## Further reading
+- [Python logging](https://docs.python.org/3/library/logging.html).
+- [Python dataclasses](https://docs.python.org/3/library/dataclasses.html).

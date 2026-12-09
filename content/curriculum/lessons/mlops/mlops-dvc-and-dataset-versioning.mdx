@@ -1,0 +1,129 @@
+---
+id: mlops-dvc-and-dataset-versioning
+title: "DVC and dataset versioning: reproducible inputs beyond filenames"
+status: published
+---
+
+# DVC and dataset versioning: reproducible inputs beyond filenames
+
+## Introduction
+Dataset versioning identifies which exact inputs a training run consumed. DVC links data and artifact references with Git-managed metadata while storing large content separately. A version label is useful only when it resolves to available, permitted data with a documented schema.
+
+## Learning objectives
+- `mlops-dvc-and-dataset-versioning-apply`: create content hashes and provenance records, distinguish Git metadata from artifact storage and explain deterministic pipeline inputs.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `development-git-and-github`, `python-file-handling-and-context-managers`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A path such as data/latest.csv can point to different bytes tomorrow. Without input identity, the same training code and seed cannot reproduce the fitted model.
+
+## Real-world motivation
+A feature dataset may be corrected after late labels arrive. A retraining run should record the corrected snapshot and release cutoff rather than silently reusing the old filename as if its contents were unchanged.
+
+## Intuitive explanation
+Keep a small catalog card in Git and the large package in approved storage. The card identifies the package, while permissions and retention determine whether someone can retrieve it later.
+
+## Detailed theory
+DVC uses metadata and a content cache to track large files/directories and can define pipeline dependencies and outputs. Git tracks the metadata, not automatically every large data byte. Remote storage credentials must remain outside committed configuration. A checksum establishes content identity under a hash assumption, not legal rights, data quality or authenticity by itself. Dataset manifests should include source, license/allowed use, schema, collection/release dates and transformation code. Reproducible pipelines depend on explicit partitions and versions rather than reading latest data or current time implicitly. Deletion and privacy requirements can conflict with indefinite snapshot retention and need policy.
+
+## Mathematical formulation
+A content fingerprint is $h=H(b)$ for byte sequence b and a stated cryptographic hash H. Identical bytes yield the same fingerprint; changed serialization can change h even if a table appears semantically similar.
+
+## Explanation of every symbol
+b is exact serialized content, H the selected hash algorithm and h its digest. A semantic dataset version may additionally describe row ordering, schema and logical transformations. Hash equality alone is not a complete provenance record.
+
+## Step-by-step derivation
+Select a permitted snapshot and serialize it under a documented format. Compute its digest, record schema/source/transform references and place content in approved storage. Commit only the intended metadata. Recreate a run by resolving the same metadata and verifying bytes before training. Test missing-content and wrong-hash failures explicitly.
+
+## Solved numerical example
+The CSV bytes for rows a then b differ from rows b then a, so their byte hashes differ. If row order is semantically irrelevant, define a canonical ordering before hashing rather than assuming every serialization is equivalent.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import hashlib
+a=b'id,value\na,1\nb,2\n'; b=b'id,value\nb,2\na,1\n'
+digest=lambda data:hashlib.sha256(data).hexdigest()
+assert digest(a)==digest(a) and digest(a)!=digest(b)
+manifest={'sha256':digest(a),'schema':'id:string,value:int','source':'synthetic teaching fixture'}
+assert len(manifest['sha256'])==64
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+rows=np.array([[2,20],[1,10]])
+canonical=rows[np.argsort(rows[:,0],kind='stable')]
+np.testing.assert_array_equal(canonical,[[1,10],[2,20]])
+assert np.array_equal(canonical,canonical[np.argsort(canonical[:,0])])
+```
+
+## Professional library implementation
+DVC commands below belong in a separate learner repository with an explicitly chosen artifact remote. They are guidance, not a claim that data were uploaded or a remote configured in this project.
+
+```text
+dvc init
+dvc add data/train.csv
+git add data/train.csv.dvc data/.gitignore .dvc
+git commit -m "Record training snapshot"
+```
+
+Configure storage and credentials according to official documentation and the organization's data policy before any push. A local cache alone is not a durable shared backup.
+
+## Output interpretation
+The fingerprint changes when exact bytes change, and canonical sorting demonstrates one possible deterministic representation rule. It does not replace a real data manifest or implement DVC's internal hash/cache format.
+
+## Visualization
+```text
+permitted snapshot -> canonical serialization + provenance -> content storage
+                                              -> Git/DVC metadata -> verified training input
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Record source cutoff and label-availability dates. Verify artifact accessibility in a clean environment and plan retention and deletion. Avoid committing private raw data or remote credentials.
+
+## Assumptions
+The snapshot is permitted to retain and redistribute within the chosen workflow. Hash algorithm and serialization rules are recorded.
+
+## Advantages
+Data references can travel with code history while large artifacts remain in suitable storage. Explicit dependencies support reproducible pipelines.
+
+## Limitations
+Version metadata cannot guarantee remote availability, rights or data correctness. Storage costs and privacy obligations remain.
+
+## Common mistakes
+Using latest paths, assuming Git stores DVC content automatically, confusing a checksum with provenance and committing storage secrets make reproduction unreliable.
+
+## Comparison with alternatives
+Object-store versions identify storage objects; DVC integrates content references and pipelines with source history; database snapshots require transaction and extraction-time contracts.
+
+## Coding exercises
+Change one numeric value in the CSV and recompute the hash. Answer: the digest should differ, and the new manifest should identify the transformation/reason for the corrected snapshot.
+
+## Mathematical exercises
+Can two byte-identical datasets have different allowed-use policies? Answer: yes. Content identity does not encode licensing, consent or access authorization.
+
+## Quiz with answer explanations
+Does committing a .dvc metadata file guarantee every collaborator already has the large data content? A: yes; B: no. Answer B. Content must exist in accessible approved storage or cache.
+
+## Real-world mini-project
+Version a small explicitly synthetic CSV in a separate learner repository. Deliver a provenance manifest, hashes, a documented local cache/remote policy and an actual restore-and-verify test when DVC is installed.
+
+## Interview questions
+Why hash before training? Answer: identify consumed bytes. Why not use current date as an implicit partition? Answer: reruns can silently consume different data.
+
+## Revision summary
+Version exact inputs and their meaning. Git metadata, artifact storage, hashes and governance are complementary parts of reproducibility.
+
+## Further reading
+- [DVC getting started](https://dvc.org/doc/start).
+- [Python hashlib](https://docs.python.org/3/library/hashlib.html).

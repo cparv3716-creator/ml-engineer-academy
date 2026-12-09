@@ -1,0 +1,133 @@
+---
+id: deep-learning-transformers
+title: "Transformers: attention blocks, residual paths and sequence objectives"
+status: published
+---
+
+# Transformers: attention blocks, residual paths and sequence objectives
+
+## Introduction
+A Transformer stacks attention and positionwise feedforward sublayers with residual connections and normalization. Position information and masks determine which sequence relationships the stack can represent. Encoder, decoder and encoder-decoder models share components but solve different prediction problems.
+
+## Learning objectives
+- `deep-learning-transformers-apply`: trace a pre-normalized Transformer block, distinguish architecture families and calculate dense-attention scaling.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-attention`, `deep-learning-batch-normalization-and-layer-normalization`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Attention supplies content-dependent communication; a complete sequence model also needs local feature transformation, stable depth and order information. The Transformer block combines these components into a reusable architecture.
+
+## Real-world motivation
+An encoder can support text classification, a decoder can generate continuations, and an encoder-decoder model can transform a source sequence into a target sequence. Architecture choice follows available context and supervision rather than model popularity.
+
+## Intuitive explanation
+Attention lets positions exchange messages. A feedforward network edits each position's received representation. Residual paths preserve a route for the old representation, while normalization controls the inputs to each transformation.
+
+## Detailed theory
+In a pre-normalized block, normalize before each sublayer and add its output back to the residual stream. A feedforward network applies the same two affine transformations and nonlinearity independently at each position. Multihead attention uses distinct projections and combines their outputs. Without position-dependent inputs or mechanisms, ordinary self-attention cannot inherently identify sequence order beyond masks. Positional embeddings, relative biases and rotary mechanisms are different solutions. Encoder attention typically sees the full source; decoder self-attention is causal; encoder-decoder architectures add cross-attention. Exact normalization, position and feedforward choices vary across models.
+
+## Mathematical formulation
+$U=X+\operatorname{Attention}(\operatorname{LN}(X))$ and $Y=U+\operatorname{FFN}(\operatorname{LN}(U))$ describe a simplified pre-normalized block. The positionwise network is $\operatorname{FFN}(h)=W_2\phi(W_1h+b_1)+b_2$. Dense attention forms an $L\times L$ score matrix per head.
+
+## Explanation of every symbol
+X is a sequence of residual vectors, U the intermediate stream and Y the block output. LN is layer normalization, phi a nonlinear activation and W,b learned feedforward parameters. L is sequence length. All residual additions require matching feature dimensions; the displayed FFN uses column-vector notation for one position.
+
+## Step-by-step derivation
+Start with a normalized view of the residual stream, compute attention and add the result to the original stream. Normalize that updated stream, apply the same feedforward transformation at every position and add again. Pairwise query-key comparisons require L times L scores, so doubling sequence length quadruples their count, holding heads and width fixed.
+
+## Solved numerical example
+With sequence length four and one attention head, there are sixteen dense scores. At length eight there are sixty-four. A causal mask permits 4+3+2+1=10 positions at length four, although a naive dense implementation may still allocate all sixteen scores.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+L=4
+dense=L*L; causal=sum(range(1,L+1))
+assert dense==16 and causal==10
+assert (2*L)**2==4*dense
+x=[1.,2.]; update=[.1,-.2]
+assert [a+b for a,b in zip(x,update)]==[1.1,1.8]
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+L=4; allowed=np.tril(np.ones((L,L),dtype=bool))
+assert allowed.sum()==10 and not allowed[0,1]
+X=np.arange(12,dtype=float).reshape(4,3)
+mu=X.mean(axis=-1,keepdims=True); var=X.var(axis=-1,keepdims=True)
+N=(X-mu)/np.sqrt(var+1e-5)
+assert N.shape==X.shape
+np.testing.assert_allclose(N.mean(axis=-1),0.,atol=1e-12)
+```
+
+## Professional library implementation
+PyTorch TransformerEncoderLayer can demonstrate a pre-normalized block. This untrained block has no positional embeddings unless you provide them separately.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+torch.manual_seed(1)
+block=torch.nn.TransformerEncoderLayer(d_model=8,nhead=2,dim_feedforward=16,dropout=0.,batch_first=True,norm_first=True)
+block.eval(); x=torch.zeros(2,4,8)
+with torch.no_grad(): y=block(x)
+assert y.shape==(2,4,8) and torch.isfinite(y).all()
+```
+
+## Output interpretation
+The core checks validate mask structure and scaling, while the optional block verifies tensor shape and finite values. No pretrained language knowledge is present in randomly initialized weights.
+
+## Visualization
+```text
+tokens + position -> [norm -> attention -> residual -> norm -> FFN -> residual] x depth -> head
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Specify causal and padding masks, position conventions and normalization placement. Use small sequence lengths for CPU experimentation. Pretraining useful large models requires substantially more data and compute than this architecture lab.
+
+## Assumptions
+Residual widths agree and attention masks reflect the intended information access. Synthetic tensors test mechanics rather than language understanding.
+
+## Advantages
+Attention enables flexible cross-position communication; shared positionwise networks and residual structure make deep stacks reusable across tasks.
+
+## Limitations
+Dense attention costs grow quickly with context length. Architecture capacity does not guarantee factuality, calibration or safe generation.
+
+## Common mistakes
+Omitting position information, leaking future tokens, confusing encoder output with generated text and interpreting random-block outputs as learned embeddings are serious conceptual errors.
+
+## Comparison with alternatives
+RNNs process recurrent state sequentially, CNNs emphasize local neighborhoods and Transformers use attention-based communication. Efficient attention variants change implementation or connectivity tradeoffs rather than removing every scaling limit.
+
+## Coding exercises
+Count legal causal scores at length eight. Answer: 8*9/2=36. Explain separately whether the chosen implementation stores a dense 64-entry matrix.
+
+## Mathematical exercises
+Does a residual addition double the feature width? Answer: no. It adds corresponding coordinates, so width stays fixed; concatenation would be a different operation.
+
+## Quiz with answer explanations
+Does an encoder-only random Transformer automatically generate meaningful continuations? A: yes; B: no. Answer B. Meaningful generation requires a suitable objective, output head, decoding process and trained parameters.
+
+## Real-world mini-project
+Implement a tiny character-level causal model as an optional CPU exercise with an explicitly provided short corpus. Deliver train/validation token splits, shift/mask tests, loss curves and generated samples labeled as toy outputs rather than useful language-model performance.
+
+## Interview questions
+What distinguishes pre-norm from post-norm? Answer: normalization placement relative to the residual addition. Why does length dominate attention memory? Answer: each query can compare with every key.
+
+## Revision summary
+A Transformer is more than attention: residuals, normalization, position, feedforward layers, masks and training objective jointly define the model.
+
+## Further reading
+- [Attention Is All You Need](https://arxiv.org/abs/1706.03762).
+- [PyTorch TransformerEncoderLayer](https://docs.pytorch.org/docs/stable/generated/torch.nn.TransformerEncoderLayer.html).

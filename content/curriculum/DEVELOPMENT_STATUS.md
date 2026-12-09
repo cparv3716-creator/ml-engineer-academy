@@ -1,6 +1,18 @@
 # Curriculum development status
 
-Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `integration/curriculum`; worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
+Agent C owns `content/curriculum/**` and `docs/curriculum/**`. Current branch: `content/advanced-ai`; worktree: `C:/Users/hp/projects/ml-ea-int-curriculum`.
+
+## Advanced publication completed — 2026-12-09
+
+- Completed: all 91 remaining assigned lessons published in fourteen batches. Deep Learning 17/17, NLP/Generative AI 17/17, Specialized ML 21/21, Software Engineering 10/10, MLOps 16/16, Portfolio/Interviews 13/13.
+- Completed: 230 new tested CPU blocks, 182 worked exercises, 91 MCQs and six mixed applied track packs. Catalog: 18 tracks, 54 modules, 285 entries; 115 published and 170 planned. Overall banks: 252 exercises, 131 quiz questions, eleven published packs.
+- Completed: ten complete offline capstones with code, READMEs, data/provenance, actual metrics, extensions and interview guidance. Project library: sixteen runnable, 21 earlier specifications still planned. Results include source/fixture hashes and Python/NumPy/Pandas/scikit-learn versions.
+- Current development: completed this publication increment; no remaining planned lesson entries in assigned tracks.
+- Pending: 170 entries in unassigned tracks; their unavailable prerequisites; 21 earlier real-data/deployment projects; later weekly packs; broader CampusX mapping; optional framework execution and frontend-owned display checks.
+- Known limitations: 32 framework snippets are syntax checked and explicitly unexecuted. Two isolated CPU PyTorch downloads timed out. No GPU, paid API, cloud, Docker, external registry or orchestration run is claimed. Core capstones run offline.
+- Tests executed: 296 trusted blocks; strict static MDX/KaTeX for 115 published plus ten earlier drafts; complete capstone runs and parity tests; schema/IDs/paths/graph/banks/project validation; rebuild preservation. Final pytest result: 59 passed in 13.84 seconds; exact commands are recorded in docs/curriculum/VALIDATION.md.
+- Integration requirements: preserve existing schema, prerequisite graph and unassigned track metadata. Published content is eligible for the frontend's existing loader contract; actual display remains owned by frontend. No src/api/apps/services/root configuration edits.
+- Decisions: branch content/advanced-ai starts at main 5d35571, containing ba93b4e. No branch reset, merge or push. No new draft collection. Original pending projects were not renamed or silently replaced. Exact batch evidence: ADVANCED_PUBLICATION_STATUS.md.
 
 ## Integration increment — 2026-12-09
 

@@ -1,0 +1,130 @@
+---
+id: mlops-batch-inference-and-real-time-inference
+title: "Batch and real-time inference: freshness, latency and row identity"
+status: published
+---
+
+# Batch and real-time inference: freshness, latency and row identity
+
+## Introduction
+Inference applies a fitted model to new inputs. Batch inference processes a bounded collection, while real-time inference responds to individual or small groups of requests under latency constraints. The same prediction function can support both with different orchestration.
+
+## Learning objectives
+- `mlops-batch-inference-and-real-time-inference-apply`: preserve IDs and order across chunked batches, choose an inference mode from freshness requirements and define retry behavior.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `mlops-model-serialization`, `software-engineering-apis-and-rest`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Not every decision needs an online endpoint. Scheduled processing can be efficient and reliable when data freshness permits it; interactive decisions need predictable latency and admission control.
+
+## Real-world motivation
+A nightly lead-scoring report can use batch inference. A transaction decision may need immediate prediction. Returning yesterday's score faster does not meet a requirement for newly available features.
+
+## Intuitive explanation
+Batch work is a scheduled tray of orders; online work arrives one order at a time. Both use the same trusted recipe, but queues, failure handling and freshness expectations differ.
+
+## Detailed theory
+Batch jobs need stable input partitions, row IDs and atomic or versioned output publication. Chunking controls memory but must preserve alignment and define partial-failure behavior. Online services need validated bounded requests, compatible model state and controlled concurrency. Microbatching groups nearby requests to improve throughput at the cost of waiting. Caches require keys including relevant feature/model versions and must respect freshness and permissions. Retries should avoid duplicate side effects through idempotent output keys. Model inference repeatability depends on preprocessing, artifact and any stochastic generation settings, not only the endpoint path.
+
+## Mathematical formulation
+Throughput is $N/t$ for N completed predictions over elapsed time t under a stated workload. End-to-end latency includes queue, preprocessing, model and output stages. A batch-size increase can improve throughput while increasing per-request waiting.
+
+## Explanation of every symbol
+N counts completed valid predictions, t elapsed wall time, and latency refers to individual request completion time. The example calculates values from supplied numbers; it does not claim measured service throughput.
+
+## Step-by-step derivation
+Start with decision freshness and latency needs. Define the pure prediction contract and row IDs. For batch mode, partition inputs and publish outputs with source/artifact versions. For online mode, validate requests and bound work. Measure the whole path using representative sizes and concurrency, then evaluate whether the mode meets the decision requirement.
+
+## Solved numerical example
+Completing 100 predictions in two seconds is 50 predictions per second for that workload. A two-row batch with IDs b,a must retain those IDs even if internal execution is reordered; positional guessing is unsafe.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def predict_rows(rows,batch_size=2):
+    if type(batch_size) is not int or batch_size<1: raise ValueError('batch size')
+    ids=[r['id'] for r in rows]
+    if len(set(ids))!=len(ids): raise ValueError('duplicate id')
+    out=[]
+    for start in range(0,len(rows),batch_size):
+        for row in rows[start:start+batch_size]: out.append({'id':row['id'],'score':2*row['x']+1})
+    return out
+assert predict_rows([{'id':'b','x':2.},{'id':'a','x':1.}])==[{'id':'b','score':5.},{'id':'a','score':3.}]
+assert predict_rows([])==[] and 100/2==50
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+x=np.array([2.,1.,4.]); scores=2*x+1
+np.testing.assert_array_equal(scores,[5.,3.,9.])
+chunks=[scores[i:i+2] for i in range(0,len(scores),2)]
+np.testing.assert_array_equal(np.concatenate(chunks),scores)
+```
+
+## Professional library implementation
+Scikit-learn predict accepts a batch matrix and returns aligned rows. A transport layer or scheduled job should reuse a persisted fitted pipeline rather than refitting on inference input.
+
+```python
+from sklearn.linear_model import LinearRegression
+import numpy as np
+m=LinearRegression().fit([[0.],[1.],[2.]],[1.,3.,5.])
+np.testing.assert_allclose(m.predict([[2.],[1.]]),[5.,3.])
+```
+
+## Output interpretation
+The chunked function preserves input IDs and returns an empty result for empty input. The library result verifies row alignment, not a live batch platform or endpoint.
+
+## Visualization
+```text
+versioned inputs -> validate + IDs -> bounded batch / online queue -> fitted pipeline -> aligned versioned outputs
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Define freshness, payload limits, retries, partial failures and output publication. Monitor missing or duplicate predictions as well as latency and throughput.
+
+## Assumptions
+The teaching prediction is deterministic and input rows have stable unique IDs. Actual batch-size choices require memory and latency measurements.
+
+## Advantages
+Batching can amortize overhead; real-time serving supports fresh interactive decisions. Shared prediction logic reduces mode-specific skew.
+
+## Limitations
+Batch outputs become stale between runs; online serving adds availability and concurrency obligations. Microbatch waiting can violate latency goals.
+
+## Common mistakes
+Refitting at inference, losing IDs during chunking, claiming throughput from one model-call timer and caching without version/freshness keys cause incorrect decisions.
+
+## Comparison with alternatives
+Streaming inference processes ongoing events with event-time and state concerns. Scheduled batch and request/response serving use different freshness and failure contracts.
+
+## Coding exercises
+Run the same rows with batch size one and three. Answer: predictions and ID order should be identical under this deterministic contract; write an equality check.
+
+## Mathematical exercises
+Can a system with high throughput still have poor latency? Answer: yes. Large batches or long queues can complete many predictions per second while individual requests wait too long.
+
+## Quiz with answer explanations
+Does chunking permit dropping stable IDs if row positions appear unchanged? A: yes; B: no. Answer B. IDs protect joins and diagnostics when retries, filtering or reordering occur.
+
+## Real-world mini-project
+Build a local chunked inference job over a synthetic CSV with stable IDs. Deliver idempotent output naming, duplicate rejection, actual throughput measurements and an online-mode design comparison without claiming a service deployment.
+
+## Interview questions
+Why choose batch? Answer: when freshness permits it and operational simplicity/efficiency help. Why measure end to end? Answer: preprocessing and queueing may dominate model time.
+
+## Revision summary
+Choose inference mode from the decision contract. Preserve identity and artifact state, bound work and measure the complete path.
+
+## Further reading
+- [Scikit-learn pipeline](https://scikit-learn.org/stable/modules/compose.html#pipeline).
+- [Google ML production guidance](https://developers.google.com/machine-learning/guides/rules-of-ml).

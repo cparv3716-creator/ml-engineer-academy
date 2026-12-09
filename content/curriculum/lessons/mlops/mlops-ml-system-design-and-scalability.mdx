@@ -1,0 +1,128 @@
+---
+id: mlops-ml-system-design-and-scalability
+title: "ML system design: requirements, capacity and failure boundaries"
+status: published
+---
+
+# ML system design: requirements, capacity and failure boundaries
+
+## Introduction
+ML system design connects a decision problem to data, training, inference and feedback components. Scalability means meeting specified demand within resource and reliability constraints, not automatically adding distributed infrastructure.
+
+## Learning objectives
+- `mlops-ml-system-design-and-scalability-apply`: derive a simple capacity estimate, identify bottlenecks and design degradation and rollback paths around an ML decision.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `mlops-batch-inference-and-real-time-inference`, `mlops-model-monitoring-data-drift-and-concept-drift`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A model can be accurate offline yet unusable because of stale features, slow inference or missing feedback. Architecture should address the complete decision lifecycle and its failure modes.
+
+## Real-world motivation
+A recommendation service may need fresh candidates, a fast ranker and delayed outcome logging. Improving the ranker alone may not help if candidate retrieval misses eligible items or latency exceeds the user interaction window.
+
+## Intuitive explanation
+Draw the path from information arriving to a decision being used, then ask what happens if each box is slow, missing or wrong. Scale the measured bottleneck instead of distributing every component.
+
+## Detailed theory
+Start with users, prediction time, acceptable errors, freshness, latency, throughput and data rights. Separate offline training and historical evaluation from online feature and prediction paths. Capacity depends on workload distribution, batching, concurrency, model memory and tail behavior. Stateless replicas simplify scaling only if artifact state and preprocessing remain consistent. Queues and backpressure prevent unbounded work; caching trades freshness for reuse and needs version/permission keys. Define fallback behavior, such as a safe baseline or abstention, rather than defaulting silently to arbitrary scores. Feedback can be delayed and policy-dependent. Use measured load tests and failure injection before claiming system readiness.
+
+## Mathematical formulation
+With arrival rate $\lambda$ requests per second and average time in system W seconds, steady-state Little\'s law gives average concurrency $L=\lambda W$ under suitable stable-flow assumptions. This is an average relation, not a tail-latency or maximum-capacity guarantee.
+
+## Explanation of every symbol
+Lambda is arrival rate, W mean total time including waiting and L mean number of requests in the system. Stability and matching observation boundaries matter. Model replicas, batch size and burst demand require additional measurements.
+
+## Step-by-step derivation
+Define the service boundary and workload. Measure or hypothesize arrival rate and average residence time, then calculate average concurrency as a consistency check. Identify CPU, memory, feature I/O and queue bottlenecks. Design bounded admission and fallbacks. Validate the architecture with realistic burst and failure cases, and revisit estimates when model or data contracts change.
+
+## Solved numerical example
+At twenty requests per second and mean residence time 0.2 seconds, average in-system concurrency is four. This does not mean four workers always suffice: bursts, resource contention and tail latency still require testing.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+arrival=20.; residence=.2; average_concurrency=arrival*residence
+assert average_concurrency==4.
+def admit(queue_depth,limit):
+    if queue_depth<0 or limit<0: raise ValueError('counts')
+    return queue_depth<limit
+assert admit(3,4) and not admit(4,4)
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+latency=np.array([.1,.1,.2,.2,1.4])
+assert latency.max()>latency.mean()
+assert np.quantile(latency,.95)>np.median(latency)
+```
+
+## Professional library implementation
+Python queue.Queue can enforce a local bounded work queue. A distributed queue or serving platform adds durability, scheduling and failure semantics that must be tested independently.
+
+```python
+from queue import Queue,Full
+q=Queue(maxsize=2); q.put_nowait("r1"); q.put_nowait("r2")
+try: q.put_nowait("r3")
+except Full: pass
+else: raise AssertionError("unbounded admission")
+assert q.get_nowait()=="r1"
+```
+
+## Output interpretation
+The average concurrency and queue-bound checks are exact under supplied assumptions. Synthetic latency values illustrate tails and are not a benchmark for any actual service.
+
+## Visualization
+```text
+requirements -> data / feature contracts -> candidate + model path -> bounded serving -> decisions -> delayed feedback
+                                      monitoring + fallback + rollback across boundaries
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Draw data and control paths, label ownership and measure tail latency and memory. Keep a simple baseline architecture until demand evidence justifies additional components.
+
+## Assumptions
+Little's law uses a stable average flow and consistent boundaries. The queue example is local and does not claim durability or multi-host coordination.
+
+## Advantages
+Requirements-driven design exposes hidden dependencies and makes resource/failure tradeoffs explicit before implementation.
+
+## Limitations
+Estimates can be wrong when workloads shift. Distributed components add consistency and operational costs, and averages conceal burst behavior.
+
+## Common mistakes
+Sizing only from mean model-call time, adding infrastructure without a bottleneck, ignoring feature freshness and providing silent unsafe fallback predictions weaken the system.
+
+## Comparison with alternatives
+Batch architecture favors scheduled efficiency; online architecture favors freshness/latency; streaming introduces event-time state. Choose from decision requirements rather than a fashionable stack.
+
+## Coding exercises
+Double arrival rate with unchanged mean residence time. Answer: average concurrency doubles to eight under the same stable-flow assumptions; actual residence time may change when resources saturate.
+
+## Mathematical exercises
+Why can an average-capacity estimate fail a p99 latency objective? Answer: tail events and queue bursts are not determined by the average relation.
+
+## Quiz with answer explanations
+Does adding replicas fix a feature pipeline returning stale values? A: yes; B: no. Answer B. Scaling prediction compute does not repair a different dependency's semantics.
+
+## Real-world mini-project
+Design a small recommendation or prediction system with a written workload and failure model. Deliver architecture, capacity arithmetic, queue simulator, fallback contract and a load-test plan. Label measured evidence separately from estimates.
+
+## Interview questions
+What should precede choosing a model server? Answer: workload and decision requirements. Why feedback design? Answer: future training/evaluation depends on what outcomes can be observed.
+
+## Revision summary
+Design the whole decision path. Use capacity formulas as checks, bound work and validate bottlenecks, tails and failure responses with evidence.
+
+## Further reading
+- [Google ML systems rules](https://developers.google.com/machine-learning/guides/rules-of-ml).
+- [Google SRE handling overload](https://sre.google/sre-book/handling-overload/).

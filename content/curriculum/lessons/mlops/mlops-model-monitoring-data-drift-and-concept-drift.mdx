@@ -1,0 +1,124 @@
+---
+id: mlops-model-monitoring-data-drift-and-concept-drift
+title: "Monitoring: service health, data drift and concept drift"
+status: published
+---
+
+# Monitoring: service health, data drift and concept drift
+
+## Introduction
+Monitoring observes a running decision system over time. Operational failures, input-distribution changes and changes in the target relationship are different signals. A drift alert is a diagnostic trigger, not automatic proof that accuracy fell or retraining will help.
+
+## Learning objectives
+- `mlops-model-monitoring-data-drift-and-concept-drift-apply`: distinguish data and concept drift, calculate a distribution diagnostic and design label-aware quality monitoring.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `mlops-ml-lifecycle-in-production`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Deployment data and behavior can change after offline evaluation. Systems need evidence about whether inputs remain valid, predictions remain available and decisions remain useful.
+
+## Real-world motivation
+A fraud model may see a changed transaction mix without losing quality, or fraud behavior may change while individual feature distributions remain similar. These require different investigation.
+
+## Intuitive explanation
+Check the machine, its incoming material and the eventual quality of its decisions separately. A change in the material is worth inspecting but does not by itself identify the cause or severity.
+
+## Detailed theory
+Monitor latency, errors and throughput; schema/missingness/range violations; prediction distributions; and label-based performance once outcomes arrive. Covariate shift concerns P(X), concept drift concerns changes in P(Y|X), and class-prior shifts concern P(Y); real changes can overlap. Marginal feature tests can miss multivariate changes. Statistical significance depends on sample size and repeated testing, while practical effect size depends on the task. Delayed or selectively observed labels require maturity windows and coverage reporting. Reference windows, seasonality and pipeline revisions must be documented. Do not automatically retrain on an unlabeled p-value alone.
+
+## Mathematical formulation
+An empirical CDF is $F_n(x)=n^{-1}\sum_i I(X_i\leq x)$. A two-sample KS statistic is $D=\sup_x|F_n(x)-G_m(x)|$. It measures a distribution difference, not a model-error difference.
+
+## Explanation of every symbol
+X_i are reference observations, n reference count, G_m the current-sample CDF with m observations, I an indicator and D maximum absolute CDF gap. P(X) denotes input distribution and P(Y|X) the target relationship conditional on input.
+
+## Step-by-step derivation
+Choose comparable reference/current windows and validate schemas first. At each observed value calculate fractions at or below that value for both samples; take the maximum gap. Investigate the changed feature, acquisition pipeline and label-based metrics. Adjust alert policy for repeated tests and operational cost rather than interpreting every small p-value as an incident.
+
+## Solved numerical example
+Reference [0,0,1,1] and current [2,2,3,3] have a CDF gap of one between one and two, so KS D=1. The statistic alone says nothing about whether a classifier using another stable feature is now wrong.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+ref=[0.,0.,1.,1.]; cur=[2.,2.,3.,3.]
+points=sorted(set(ref+cur))
+D=max(abs(sum(v<=x for v in ref)/len(ref)-sum(v<=x for v in cur)/len(cur)) for x in points)
+assert D==1.
+assert max(abs(sum(v<=x for v in ref)/4-sum(v<=x for v in ref)/4) for x in points)==0.
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+reference=np.array([.1,.2,.3,.4]); current=np.array([.5,.6,.7,.8])
+assert current.mean()-reference.mean()==.4
+labels_available=np.array([True,False,True,False])
+assert labels_available.mean()==.5
+```
+
+## Professional library implementation
+SciPy computes the same KS statistic. Its p-value interpretation depends on assumptions, ties and the selected method; use the statistic here as a diagnostic arithmetic check only.
+
+```python
+from scipy.stats import ks_2samp
+result=ks_2samp([0.,0.,1.,1.],[2.,2.,3.,3.])
+assert result.statistic==1.
+```
+
+## Output interpretation
+The samples are deliberately disjoint, producing maximal marginal separation. No performance degradation or causal explanation is inferred from those synthetic observations.
+
+## Visualization
+```text
+service metrics + schema checks + input/prediction windows + mature labels -> diagnosis -> reviewed response
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Attach model/data/schema versions to monitoring windows, track label maturity and compare relevant slices. Set actionable owners and alert thresholds with runbooks.
+
+## Assumptions
+Windows are meaningfully comparable and observation collection is understood. KS is a one-dimensional distribution diagnostic under its stated sampling limitations.
+
+## Advantages
+Layered monitoring can identify silent input failures and changing populations before or alongside eventual quality degradation.
+
+## Limitations
+Unlabeled signals cannot generally identify concept drift. Large samples can detect negligible changes; sparse labels can hide important failures.
+
+## Common mistakes
+Calling input drift concept drift automatically, retraining on every p-value, ignoring seasonality and reporting quality only on early-arriving easy labels produce false conclusions.
+
+## Comparison with alternatives
+Data validation checks contract violations; drift checks distribution changes; performance monitoring checks labeled predictive outcomes. Each answers a different question.
+
+## Coding exercises
+Keep input samples identical but reverse the target rule in a synthetic dataset. Answer: marginal input drift is zero while P(Y|X) changes, illustrating why labels matter.
+
+## Mathematical exercises
+Can a changed P(X) coexist with unchanged accuracy? Answer: yes. The model may remain correct across both input regions, so drift alone does not establish degradation.
+
+## Quiz with answer explanations
+Does a significant input-distribution test prove concept drift? A: yes; B: no. Answer B. Conditional target behavior requires different evidence.
+
+## Real-world mini-project
+Build a monitoring notebook with synthetic covariate shift, target-rule change and schema failures. Deliver separate diagnostics, label-delay coverage, actual computed statistics and an alert runbook without claiming a live monitor.
+
+## Interview questions
+Why track label maturity? Answer: incomplete outcomes bias measured quality. Why effect size? Answer: statistical detectability is not the same as business impact.
+
+## Revision summary
+Monitor operations, contracts, distributions and mature outcomes separately. Drift triggers investigation; diagnosis and response require task evidence.
+
+## Further reading
+- [SciPy KS test](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.ks_2samp.html).
+- [Google production ML guidance](https://developers.google.com/machine-learning/guides/rules-of-ml).

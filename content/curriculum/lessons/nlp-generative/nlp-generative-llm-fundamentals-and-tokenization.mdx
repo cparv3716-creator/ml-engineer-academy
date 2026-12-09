@@ -1,0 +1,129 @@
+---
+id: nlp-generative-llm-fundamentals-and-tokenization
+title: "LLM fundamentals: token probabilities, context and decoding"
+status: published
+---
+
+# LLM fundamentals: token probabilities, context and decoding
+
+## Introduction
+A causal language model predicts a distribution over the next token given preceding tokens. Repeated prediction and decoding produce text. Large models use rich learned representations, but probability factorization, tokenization and context limits can be understood with a tiny transparent model.
+
+## Learning objectives
+- `nlp-generative-llm-fundamentals-and-tokenization-apply`: factor a sequence probability, calculate token-level perplexity and explain how tokenizer and decoding choices affect outputs.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `nlp-generative-tokenization-and-n-grams`, `deep-learning-transformers`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Predicting sequences directly would require a distribution over an enormous set of possible strings. The chain rule decomposes that task into conditional next-token predictions that can be trained and evaluated position by position.
+
+## Real-world motivation
+A drafting assistant generates one token at a time while conditioning on supplied instructions and context. A fluent continuation may still be unsupported because the objective rewards plausible tokens rather than verified truth.
+
+## Intuitive explanation
+At every step the model offers a menu of next-token probabilities. A decoding rule chooses from the menu, appends the selection and asks again with the updated context. The tokenizer defines the menu items.
+
+## Detailed theory
+Tokens may be words, characters or subwords; token counts are not fixed word counts. A checkpoint expects a particular vocabulary and special-token convention. Causal masking prevents future tokens from influencing the current prediction. Greedy decoding chooses the highest-probability next token; sampling introduces randomness, optionally modified by temperature or candidate filtering. Context length includes prompt, retrieved material and generated tokens under the model's rules. Pretraining, instruction tuning and preference optimization change model behavior through different objectives. Model likelihood is not an estimate that a factual claim is correct.
+
+## Mathematical formulation
+$P(x_{1:T})=\prod_{t=1}^{T}P(x_t\mid x_{<t})$. Mean token loss is $L=-T^{-1}\sum_t\log p_t$, and perplexity is $\exp(L)$. Temperature changes logits to $z_j/\tau$ before softmax for $\tau>0$.
+
+## Explanation of every symbol
+x is a token sequence, T the number of scored tokens, p_t the assigned probability of the observed token, L mean negative log likelihood, z logits and tau positive temperature. The prefix notation means only earlier tokens. Logarithms are natural; perplexity comparisons require compatible tokenization and scoring rules.
+
+## Step-by-step derivation
+Apply the probability chain rule one token at a time, then take logarithms to turn the product into a sum. Negate and average to get the training objective. Exponentiating restores a geometric-scale measure of average inverse probability. Dividing logits by a smaller positive temperature increases relative differences without changing score ordering.
+
+## Solved numerical example
+If two observed next-token probabilities are 0.5 and 0.25, joint probability is 0.125, mean loss about 1.0397 and perplexity sqrt(8), about 2.8284. These probabilities may come from a tiny toy model; the arithmetic is the same without implying useful LLM capability.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+p=[.5,.25]; joint=math.prod(p); loss=-sum(map(math.log,p))/len(p)
+assert joint==.125
+assert abs(math.exp(loss)-math.sqrt(8))<1e-12
+context_limit=16; prompt_tokens=10; reserve=4
+assert prompt_tokens+reserve<=context_limit
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+z=np.array([0.,1.,2.])
+def distribution(tau):
+    a=z/tau; e=np.exp(a-a.max()); return e/e.sum()
+p=distribution(1.); sharp=distribution(.5)
+assert sharp[-1]>p[-1] and np.argmax(sharp)==np.argmax(p)
+np.testing.assert_allclose(sharp.sum(),1.)
+```
+
+## Professional library implementation
+SciPy supplies stable normalization for a transparent decoding distribution. A real pretrained generation pipeline additionally needs model weights, tokenizer files, a chat template if applicable and an explicit compute budget; those downloads are not part of this offline arithmetic lab.
+
+```python
+from scipy.special import softmax
+import numpy as np
+p=softmax([0.,1.,2.])
+assert int(np.argmax(p))==2
+assert np.isfinite(p).all() and abs(p.sum()-1)<1e-12
+```
+
+## Output interpretation
+The calculation verifies factorization, perplexity and temperature effects. Sharper distributions do not guarantee more accurate facts. The token-budget check uses already-counted toy tokens, not an invented universal tokenizer ratio.
+
+## Visualization
+```text
+text -> checkpoint tokenizer -> context tokens -> next-token logits -> decoding -> append -> repeat
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Record model revision, tokenizer, prompt, generation settings and maximum new tokens. Evaluate complete tasks and unsupported claims separately from likelihood. Enforce context limits using the actual tokenizer.
+
+## Assumptions
+Probabilities refer to the same fixed tokenization and scoring positions. Temperature is positive. The product is illustrative; real sequence probabilities should be accumulated in log space.
+
+## Advantages
+Autoregressive factorization supports variable-length generation and a uniform self-supervised objective over text sequences.
+
+## Limitations
+Finite context, training-data limitations and exposure to model-generated prefixes affect generation. Perplexity is not a complete task-quality or factuality metric.
+
+## Common mistakes
+Comparing perplexity across incompatible tokenizers, equating likelihood with truth, assuming temperature zero is ordinary division and forgetting output-token budget produce misleading conclusions.
+
+## Comparison with alternatives
+Masked encoders reconstruct selected positions with bidirectional context. Retrieval systems return source material. Causal generators predict continuation and may combine with retrieval through an explicit architecture.
+
+## Coding exercises
+Set both observed token probabilities to 0.5. Answer: mean loss is log(2) and perplexity is two, regardless of scoring two or ten identical-probability positions.
+
+## Mathematical exercises
+Why use log probabilities for long sequences? Answer: multiplying many small probabilities can underflow; summing their logarithms preserves a numerically useful scale.
+
+## Quiz with answer explanations
+Does a high next-token probability prove a generated claim is true? A: yes; B: no. Answer B. It measures model preference for a continuation, not external factual verification.
+
+## Real-world mini-project
+Build a local bigram language-model baseline on an explicitly provided small text corpus. Deliver tokenization, smoothing, held-out log loss, greedy and seeded sampled outputs, and a README stating that a bigram model is not an LLM.
+
+## Interview questions
+Why does tokenization affect cost and context? Answer: segmentation changes sequence length. Why is decoding separate from training? Answer: the trained distribution can support several selection rules.
+
+## Revision summary
+LLMs assign conditional token probabilities. Tokenizer contracts, log-space evaluation, context accounting and decoding choices make their behavior concrete.
+
+## Further reading
+- [Transformers text generation](https://huggingface.co/docs/transformers/llm_tutorial).
+- [Language models are unsupervised multitask learners](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf).

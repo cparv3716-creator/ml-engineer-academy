@@ -1,0 +1,133 @@
+---
+id: deep-learning-sgd-momentum-and-rmsprop
+title: "Gradient descent, SGD, momentum and RMSProp"
+status: published
+---
+
+# Gradient descent, SGD, momentum and RMSProp
+
+## Introduction
+An optimizer converts derivatives into parameter updates. Full-batch gradient descent uses the whole training set; SGD uses sampled observations or minibatches. Momentum and RMSProp modify how gradient history affects future steps.
+
+## Learning objectives
+- `deep-learning-sgd-momentum-and-rmsprop-apply`: compute sequential SGD, momentum and RMSProp updates and distinguish sampling noise from adaptive scaling.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-backpropagation-and-chain-rule`, `deep-learning-loss-functions`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A gradient points uphill locally, but the step length and direction history still need rules. Narrow curved valleys can make plain descent oscillate; gradients of different scales can make one global step size inefficient.
+
+## Real-world motivation
+Training a neural classifier on a CPU may require many small batches because the whole dataset does not fit in memory. A stable optimizer permits useful progress under noisy gradients, but cannot repair mislabeled data or leakage.
+
+## Intuitive explanation
+SGD follows the latest slope. Momentum keeps a rolling velocity, smoothing persistent directions. RMSProp remembers recent squared slopes and divides by their typical magnitude, shrinking steps along coordinates with large recent gradients.
+
+## Detailed theory
+A minibatch average is an unbiased full-data gradient estimate under uniform sampling and suitable independence assumptions, although its variance depends on batch construction. Momentum conventions differ: this lesson uses an unnormalized velocity accumulation. RMSProp maintains an exponential average of squared gradients. An epsilon protects the denominator but also affects updates for small gradients. These methods have state, so resumable training requires optimizer state as well as model weights. Shuffling correlated rows is not a substitute for a correct time-based evaluation split.
+
+## Mathematical formulation
+$\theta_{t+1}=\theta_t-\eta g_t$. Momentum uses $v_t=\beta v_{t-1}+g_t$ then subtracts $\eta v_t$. RMSProp uses $s_t=\rho s_{t-1}+(1-\rho)g_t^2$ then subtracts $\eta g_t/(\sqrt{s_t}+\epsilon)$ coordinatewise.
+
+## Explanation of every symbol
+$\theta_t$ is the parameter vector before step t, $g_t$ the loss gradient, eta the learning rate, v accumulated velocity and s squared-gradient history. Beta and rho are decay factors between zero and one; epsilon is a positive numerical stabilizer.
+
+## Step-by-step derivation
+For a differentiable loss, the first-order change is approximately $g_t^T\Delta\theta$. Choosing $\Delta\theta=-\eta g_t$ makes it $-\eta\|g_t\|^2$, a local decrease for a sufficiently small step. Expanding the momentum recurrence shows older gradients weighted by powers of beta. Expanding RMSProp gives a weighted history of squared coordinate magnitudes.
+
+## Solved numerical example
+For loss theta squared divided by two, theta=2 and eta=0.1, SGD gives 1.8 then 1.62. Momentum with beta=0.9 starts v=2, then v=0.9*2+1.8=3.6, producing theta=1.44 on step two. It moves farther because both gradients agree.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+theta=2.; v=0.; eta=.1
+for _ in range(2):
+    g=theta; v=.9*v+g; theta-=eta*v
+assert abs(theta-1.44)<1e-12
+plain=2.
+for _ in range(2): plain-=.1*plain
+assert abs(plain-1.62)<1e-12
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+g=np.array([2.,.2]); s=np.zeros(2); rho=.9
+s=rho*s+(1-rho)*g*g
+step=.1*g/(np.sqrt(s)+1e-8)
+np.testing.assert_allclose(s,[.4,.004])
+np.testing.assert_allclose(step[0],step[1],rtol=2e-6)
+assert np.isfinite(step).all()
+```
+
+## Professional library implementation
+PyTorch SGD supports momentum; zero_grad clears the previous accumulated gradient before each new backward pass.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+p=torch.nn.Parameter(torch.tensor(2.))
+opt=torch.optim.SGD([p],lr=.1,momentum=.9)
+for _ in range(2):
+    opt.zero_grad(); loss=p.square()/2; loss.backward(); opt.step()
+assert torch.allclose(p.detach(),torch.tensor(1.44))
+```
+
+## Output interpretation
+The two-step values expose momentum state and update ordering. RMSProp approximately equalizes these differently scaled initial gradients; epsilon prevents exact scale invariance.
+
+## Visualization
+```text
+batch -> loss -> gradient -> optimizer state -> parameter update -> next batch
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Tune learning rate before adding complexity. Compare optimizers under a matched training budget, validation split and schedule. Save random-state and optimizer-state information when exact continuation matters.
+
+## Assumptions
+Local derivatives exist at the point or follow documented subgradient conventions. Sampling represents the intended objective. A local Taylor approximation does not justify arbitrarily large steps.
+
+## Advantages
+SGD has low state overhead; momentum exploits persistent directions; RMSProp adjusts coordinate scales using recent history.
+
+## Limitations
+Momentum can overshoot after direction changes. Adaptive scaling introduces extra hyperparameters. No method guarantees a global optimum for general neural networks.
+
+## Common mistakes
+Do not update a parameter before all simultaneous gradients are computed, reset optimizer state every batch, or confuse gradient accumulation with intentional larger-batch averaging.
+
+## Comparison with alternatives
+Full-batch descent has deterministic gradients for a fixed dataset but higher per-step cost. Adam combines first and second moment estimates with explicit bias correction.
+
+## Coding exercises
+Reverse the second gradient sign while retaining momentum state. Answer: with first velocity 2 and second gradient -1.8, the new velocity is zero for beta=0.9. Resetting state would instead move in the new direction immediately.
+
+## Mathematical exercises
+For theta squared divided by two, when does plain descent converge? Answer: theta after a step is (1-eta)theta, so its magnitude contracts when the learning rate is strictly between zero and two; eta=2 oscillates without contraction.
+
+## Quiz with answer explanations
+Does RMSProp store only the latest raw gradient? A: yes; B: no. Answer B. It stores an exponentially weighted history of squared gradients for coordinate scaling.
+
+## Real-world mini-project
+Optimize a two-coordinate quadratic with different curvatures. Deliver loss trajectories for SGD, momentum and RMSProp, equal-budget comparisons and a learning-rate sweep. Report numerical convergence on this synthetic objective separately from model generalization.
+
+## Interview questions
+Why save optimizer state? Answer: velocities and squared-gradient averages determine the next update. Why can a large step increase loss? Answer: local linear reasoning neglects curvature over a large displacement.
+
+## Revision summary
+Gradients describe local sensitivity. Optimizers add step size, sampling and state; their conventions must be explicit and independently checked.
+
+## Further reading
+- [PyTorch optimizers](https://docs.pytorch.org/docs/stable/optim.html).
+- [Deep Learning, optimization](https://www.deeplearningbook.org/contents/optimization.html).

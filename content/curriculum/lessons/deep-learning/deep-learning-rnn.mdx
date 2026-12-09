@@ -1,0 +1,136 @@
+---
+id: deep-learning-rnn
+title: "Recurrent neural networks: state, sequence order and gradients"
+status: published
+---
+
+# Recurrent neural networks: state, sequence order and gradients
+
+## Introduction
+An RNN carries a hidden state from one sequence position to the next. The same transition parameters are reused at every step, giving the model a compact way to depend on ordered history. We unroll a short recurrence and examine why long-range gradients can become difficult.
+
+## Learning objectives
+- `deep-learning-rnn-apply`: trace a recurrent state, distinguish time and batch axes and explain truncated backpropagation through time.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-backpropagation-and-chain-rule`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+An unordered bag of values cannot distinguish sequences with identical elements in different orders. A recurrent state provides an order-sensitive representation whose parameter count need not grow with sequence length.
+
+## Real-world motivation
+A sensor classifier may combine recent readings before predicting a machine state. Sequence boundaries, padding, chronological validation and hidden-state resets matter as much as the recurrent layer choice.
+
+## Intuitive explanation
+The hidden state is a running notebook. Each new input updates the notebook using the same writing rule. Later predictions read the resulting summary, whose fixed size limits how much detailed history can be retained.
+
+## Detailed theory
+The hidden state depends on the previous state and current input. Unrolling the recurrence creates an ordinary computation graph with shared parameters, so backpropagation through time sums parameter contributions across positions. Repeated multiplication by transition Jacobians can shrink or amplify sensitivities, producing vanishing or exploding gradients. Gradient clipping limits update-driving gradient norms but does not restore lost long-range information. Truncated backpropagation detaches state at chunk boundaries: forward memory can continue while gradient credit assignment is shortened. Independent examples must not accidentally share state.
+
+## Mathematical formulation
+$h_t=\tanh(W_xx_t+W_hh_{t-1}+b)$, followed by output $z_t=W_oh_t+c$. A linearized scalar recurrence $h_t=ah_{t-1}+x_t$ has sensitivity $\partial h_T/\partial h_0=a^T$, illustrating repeated Jacobian products.
+
+## Explanation of every symbol
+t indexes sequence position, h hidden state, x current input, z output score and T final sequence length. The W matrices and b,c biases are shared across time. In the scalar illustration a is a fixed transition multiplier, not an exponentiated parameter name.
+
+## Step-by-step derivation
+Substitute the recurrence backward: $h_2=a(ah_0+x_1)+x_2=a^2h_0+ax_1+x_2$. Repeating substitution yields the a-to-the-T sensitivity. In a nonlinear RNN each step contributes a matrix Jacobian and an activation derivative, so long products can become poorly scaled.
+
+## Solved numerical example
+For h0=0, a=0.5 and inputs [2,0,0], hidden states are [2,1,0.5] in the linearized illustration. Initial-state sensitivity after three steps is 0.125. Reversing the input order to [0,0,2] gives final state 2, proving order matters.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def states(xs,a=.5):
+    h=0.; out=[]
+    for x in xs: h=a*h+x; out.append(h)
+    return out
+assert states([2.,0.,0.])==[2.,1.,.5]
+assert states([0.,0.,2.])[-1]==2.
+assert .5**3==.125
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+X=np.array([[1.],[0.],[-1.]])
+Wx=np.array([[1.]]); Wh=np.array([[.5]]); h=np.zeros(1)
+out=[]
+for x in X:
+    h=np.tanh(x@Wx+h@Wh); out.append(h.copy())
+assert np.array(out).shape==(3,1)
+assert np.isfinite(out).all() and abs(out[0][0]-np.tanh(1))<1e-12
+```
+
+## Professional library implementation
+PyTorch RNN can use batch_first so input is [batch,time,features]. The returned final state retains a layer/direction dimension.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+torch.manual_seed(2)
+rnn=torch.nn.RNN(input_size=1,hidden_size=3,batch_first=True)
+x=torch.tensor([[[1.],[0.],[-1.]]])
+out,last=rnn(x)
+assert out.shape==(1,3,3) and last.shape==(1,1,3)
+assert torch.allclose(out[:,-1,:],last[0])
+```
+
+## Output interpretation
+The scratch linear recurrence isolates memory decay; the NumPy example adds the tanh nonlinearity. They are related demonstrations, not claimed numerically identical models. The optional framework verifies layout and final-state semantics.
+
+## Visualization
+```text
+x1 -> transition -> h1 -> transition -> h2 -> transition -> h3
+                         ^ x2                 ^ x3
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Document whether predictions use each step, the last valid step or a pooled sequence. Mask padding and reset independent sequences. Fit preprocessing and validation splits without using future observations.
+
+## Assumptions
+Sequence order and boundaries are known. The fixed hidden width is sufficient for the intended signal. The scalar gradient illustration omits tanh specifically to isolate repeated multiplication.
+
+## Advantages
+Parameter sharing supports variable sequence lengths and streaming state updates. Memory at inference can remain bounded for a fixed hidden size.
+
+## Limitations
+Sequential dependencies limit within-sequence parallelism. Long-range information can be compressed away, and gradient products can become unstable.
+
+## Common mistakes
+Taking the final padded position, carrying hidden state across shuffled unrelated examples, and believing clipping solves vanishing gradients lead to misleading results.
+
+## Comparison with alternatives
+LSTM and GRU add gates for more controlled state updates. Attention accesses selected earlier representations directly instead of relying solely on one fixed-size recurrent state.
+
+## Coding exercises
+Set a to one in the linear recurrence. Answer: the final state becomes the running sum and the initial-state sensitivity stays one, though this does not reproduce an unconstrained nonlinear RNN.
+
+## Mathematical exercises
+What is initial-state sensitivity with a=2 after five steps? Answer: 2 to the fifth is 32, showing amplification rather than decay.
+
+## Quiz with answer explanations
+Does truncated backpropagation necessarily reset the forward hidden value? A: yes; B: no. Answer B. Detaching a state stops earlier gradient paths while retaining its numerical value.
+
+## Real-world mini-project
+Build a synthetic sequence-order classifier whose classes have identical value counts but different order. Deliver a bag-of-values baseline, recurrent model, padding tests and length-generalization evaluation. Clearly separate training lengths from evaluation lengths.
+
+## Interview questions
+Why do gradients add for shared transition weights? Answer: one parameter affects the loss through many time positions. Why reset state? Answer: independent sequences should not inherit each other's history.
+
+## Revision summary
+RNNs encode order through shared recurrent state. Unrolling explains their gradients, while repeated Jacobians explain important long-range limitations.
+
+## Further reading
+- [Deep Learning, sequence models](https://www.deeplearningbook.org/contents/rnn.html).
+- [PyTorch RNN](https://docs.pytorch.org/docs/stable/generated/torch.nn.RNN.html).

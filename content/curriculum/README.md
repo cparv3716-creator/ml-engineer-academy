@@ -1,14 +1,14 @@
 # ML Engineer Academy curriculum
 
-This directory is the educational content owned by Agent C. It contains a complete master taxonomy and an 18-week accelerated first-pass roadmap, plus an authored foundation. It is a growing curriculum, not a claim that every advanced track is finished.
+This directory is the educational content owned by Agent C. It contains a complete master taxonomy, an 18-week accelerated first-pass roadmap and published educational units. Publication means the stated unit is authored and checked; it does not mean a learner has mastered a specialization or deployed its optional systems.
 
-Current catalog: **18 tracks, 54 modules, 285 lesson entries: 135 published and 150 planned**.
+Current catalog: **18 tracks, 54 modules, 285 lesson entries: 226 published and 59 planned**.
 
-The Python/Data publication added 65 validated lessons, completing Development fundamentals, Python programming, Data tools and libraries, and EDA. See [publication evidence](../../docs/curriculum/PYTHON_DATA_PUBLICATION.md).
+- Python/Data: 65 new lessons. See [publication evidence](../../docs/curriculum/PYTHON_DATA_PUBLICATION.md).
+- Mathematics/ML: 46 new lessons. See [publication evidence](../../docs/curriculum/math-ml/PUBLICATION.md).
+- Advanced AI: 91 new lessons. See [publication evidence](ADVANCED_PUBLICATION_STATUS.md) and [capstone results](references/portfolio-results.json).
 
-The Mathematics/ML publication added 46 validated lessons, completing Mathematics, ML foundations and Preprocessing. See [publication evidence](../../docs/curriculum/math-ml/PUBLICATION.md).
-
-The original published lessons are preserved. Earlier editorial drafts and integration results are documented in [integration status](INTEGRATION_STATUS.md).
+All original published lessons are preserved. Optional framework, GPU and external-service execution limitations remain documented in the individual publication reports.
 
 
 ## Start learning
@@ -64,7 +64,7 @@ npm ci --ignore-scripts
 npm run check:mdx
 ```
 
-The checker compiles published lessons and pending editorial drafts using remark-frontmatter, remark-math and rehype-katex. It rejects unsupported executable MDX and enables strict KaTeX validation.
+The checker compiles published lessons and pending editorial drafts with remark-frontmatter, remark-math and rehype-katex. It rejects unsupported executable MDX and enables strict KaTeX validation.
 
 
 `--execute` runs **trusted repository-authored examples locally**, each in a fresh global namespace in one worker process with a 60-second response timeout and exact stdout checks. The worker reuses imported libraries to avoid repeated startup costs; module caches are shared. `-I` isolates Python import/environment configuration; it is not an operating-system security sandbox. Never use this script to execute learner submissions or uploaded code. The API must continue to use its separately isolated runner. Assertion-based guide examples intentionally emit no output when successful; their text explains the computed values.
@@ -80,14 +80,17 @@ python projects/code/csv_analysis.py
 python projects/code/sql_analysis.py
 python projects/code/visualization.py study-report.svg
 python projects/code/neural_classifier.py
+python projects/code/portfolio_lab.py all
 ```
 
 The visualization refuses to overwrite an existing file. The neural classifier prints actual metrics from a fixed Iris split; no benchmark score is promised. Generated output is not committed. The CSV is a synthetic teaching fixture, explicitly labeled and not used as evidence about real learners.
 
+The ten `capstone-*` project READMEs link complete code, data descriptions, actual recorded results, tests, limitations and extensions. `portfolio_lab.py` accepts one of `python`, `data`, `sql`, `regression`, `classification`, `clustering`, `nlp`, `deep-learning`, `time-series`, `production`, or `all`. Regression/clustering/forecasting and sentiment fixtures are explicitly synthetic. The production subcommand verifies a trusted temporary artifact; it does not deploy a service or configure MLflow.
+
 ## Authoring and regeneration
 
 1. Edit the topic/module map in `scripts/build_catalog.py` for catalog changes and the reviewed concept requirements in `scripts/prerequisite_policy.py` for dependency changes. Display order creates no dependency edges.
-2. Edit `scripts/author_python.py` for the first-fortnight sources. Edit hand-authored guide MDX directly.
+2. Edit `scripts/author_python.py` for the first-fortnight sources. Edit hand-authored guide MDX directly. Advanced publication sources are `scripts/author_advanced_batch1.py` through `author_advanced_batch14.py`; rerun a changed batch, then `scripts/publish_advanced.py`. They compose static MDX only, without executable imports or renderer extensions.
 3. Run `python scripts/rebuild.py` to regenerate the catalog, source-derived Python lessons, guide banks, project briefs, assessment packs, visible requirements and draft indexes. After a prerequisite-policy edit, also run `python scripts/audit_prerequisites.py` to refresh the complete review against the recorded integration baseline.
 4. Re-run all relevant checks and review the diff. These scripts replace their documented generated files; do not hand-edit those files and expect changes to survive regeneration.
 5. Mathematics and ML foundations author sources are `scripts/author_math_linear.py`, `author_math_calculus.py`, `author_math_statistics.py`, `author_ml_paradigms.py` and `author_ml_workflow.py`. The preprocessing sources are `author_preprocessing_missing.py` and `author_preprocessing_transforms.py`. Run the seven scripts in that order to reproduce the new lessons and their banks; the scoped publisher changes only assigned track entries and mirrors.
@@ -95,11 +98,15 @@ The visualization refuses to overwrite an existing file. The neural classifier p
 
 `python scripts/rebuild.py` runs the complete offline regeneration sequence above. It does not refresh video observations or download datasets. Generated text uses UTF-8 with LF line endings across platforms.
 
+The rebuild also re-registers authored advanced sources, their six mixed track assessments, and capstone metadata/READMEs. Capstone results are measured separately by executing `portfolio_lab.py all`; they are never invented during metadata rebuilding. The evidence record includes source/fixture hashes and actual Python/NumPy/Pandas/scikit-learn versions. Recompute it after changing those sources and rerun tests.
+
 Catalog regeneration preserves publication metadata and takes all prerequisite edges from the reviewed policy, including transitive reduction. It synchronizes graph/track mirrors; the rebuild synchronizes visible requirement lists. New hand-authored guides must be registered with an objective ID, runnable assertion-based examples and worked assessment answers. The four-track publication records live in `authoring/`; their authoring helper refuses to overwrite existing files. `scripts/publish_python_data.py` promotes only explicitly selected owned planned IDs and registers their Python fences and worked questions. Existing published MDX and its registered checks must be reviewed together when editing; the normal rebuild preserves these hand-authored units. MCQs require explicit options and a matching correctOption/answer. All Python fences must have execution checks. Add tests for meaningful edge behavior, not merely for matching code structure. No network is required for normal content/project checks after dependencies are installed; the audit uses the local recorded Git baseline.
 
 ## Remaining gaps
 
-The master curriculum is not yet fully authored. 150 lessons remain planned. Remaining work includes classical ML, evaluation, deep learning, NLP, specialized ML and MLOps, along with unfinished projects and assessments. See individual publication reports for execution evidence and limitations.
+59 lessons remain planned, primarily classical ML, dimensionality reduction, ensembles, unsupervised learning and evaluation.
+
+Twenty-one earlier project specifications still require implementation. Interactive lesson upgrades and optional framework execution remain future work. See the publication reports for detailed limitations.
 
 
 No frontend/backend files, root configuration or shared architecture are modified. No merge or push is performed by the curriculum workflow.

@@ -1,0 +1,129 @@
+---
+id: specialized-lag-features
+title: "Lag features: supervised forecasting with availability-safe rows"
+status: published
+---
+
+# Lag features: supervised forecasting with availability-safe rows
+
+## Introduction
+Lag features turn historical observations into inputs for a supervised forecast. The central requirement is information availability: every feature must have been knowable at the forecast origin. Valid-looking table shapes do not establish this property.
+
+## Learning objectives
+- `specialized-lag-features-apply`: construct lag and rolling features without target leakage and distinguish one-step from recursive multi-step prediction.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `specialized-trend-seasonality-and-stationarity`, `evaluation-time-series-validation`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Standard regressors expect fixed feature rows. Lag engineering supplies those rows from ordered history, allowing linear models or tree ensembles to learn temporal relationships.
+
+## Real-world motivation
+A daily sales forecast may use yesterday's sales and the previous week's mean. The current day's final sales cannot appear in the row used to predict that same quantity.
+
+## Intuitive explanation
+Stand at the forecast date and cover everything that had not arrived yet. Build the feature row using only the visible history. Repeat that exercise for each historical training row.
+
+## Detailed theory
+A lag-one feature at target time t is the observation at t-1. Rolling aggregates must be shifted before the target row is scored; a centered or unshifted rolling window can include the target or future data. Exogenous variables need availability timestamps: a weather forecast issued yesterday differs from tomorrow's realized weather. For multiple series, shift within entity groups and prevent one entity's tail from becoming another's history. Multi-step strategies include recursive prediction, separate direct horizon models and multioutput models. Recursive features must use predicted values once observed history ends, increasing error propagation.
+
+## Mathematical formulation
+For horizon h from origin t, target is $y_{t+h}$ and permitted features include $y_t,y_{t-1},\ldots$. A trailing mean available at t is $m_t=w^{-1}\sum_{j=0}^{w-1}y_{t-j}$. When indexing rows by one-step target date u, shift the window to end at u-1.
+
+## Explanation of every symbol
+t is the forecast origin, h a positive horizon, u target date, w rolling width and m a historical mean. y denotes observations known by the stated origin. Release delays can make even recent dated observations unavailable.
+
+## Step-by-step derivation
+Choose whether the table index represents origin or target date. For a target-date one-step table, shift the target series by one to obtain latest-known history. Apply a trailing window to that shifted series. Drop incomplete historical rows or use an explicit missing-history policy. Split by time before fitting transformations and evaluate using the same information schedule as deployment.
+
+## Solved numerical example
+For levels [10,20,30,40], the row predicting 40 can use lag one 30 and a two-observation trailing mean of (20+30)/2=25. An unshifted mean of (30+40)/2=35 leaks the target.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+y=[10.,20.,30.,40.]; target_index=3
+lag1=y[target_index-1]
+rolling=sum(y[target_index-2:target_index])/2
+assert lag1==30. and rolling==25.
+leaked=sum(y[target_index-1:target_index+1])/2
+assert leaked==35. and leaked!=rolling
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+y=np.array([10.,20.,30.,40.])
+X=np.column_stack([y[1:-1],y[:-2]])
+target=y[2:]
+np.testing.assert_array_equal(X,[[20.,10.],[30.,20.]])
+np.testing.assert_array_equal(target,[30.,40.])
+assert X.shape[0]==target.shape[0]
+```
+
+## Professional library implementation
+Pandas shift before rolling expresses the availability boundary. For multiple entities use group-local transformations rather than a global shift.
+
+```python
+import pandas as pd
+s=pd.Series([10.,20.,30.,40.])
+lag=s.shift(1); mean=lag.rolling(2).mean()
+assert lag.iloc[3]==30. and mean.iloc[3]==25.
+assert mean.iloc[:2].isna().all()
+```
+
+## Output interpretation
+The values distinguish a correct historical mean from a target-contaminated one. Matrix alignment verifies row construction, not the predictive value of those features.
+
+## Visualization
+```text
+ordered entity history -> availability shift -> lag / rolling inputs -> time split -> horizon-specific target
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Store origin, target timestamp, entity and feature-availability metadata. Test a row by perturbing future values: its features must remain unchanged.
+
+## Assumptions
+Data are correctly ordered within entity and observation release times are known. Window width and horizon match the deployment task.
+
+## Advantages
+Lag tables reuse efficient supervised estimators and allow interpretable historical features. Availability tests can be written independently of model choice.
+
+## Limitations
+Recursive forecasts accumulate error; long windows lose recent responsiveness; limited history creates missing features. Irregular timestamps need explicit resampling or elapsed-time treatment.
+
+## Common mistakes
+Using centered windows, shifting across entities, training with realized future covariates and evaluating only one-step forecasts for a multi-step deployment produce optimistic results.
+
+## Comparison with alternatives
+ARIMA models encode lag relationships parametrically. Lag-feature regressors allow nonlinear feature interactions but require careful construction and horizon protocols.
+
+## Coding exercises
+Perturb the value 40 to 400 while keeping the row predicting that value. Answer: its lag one and prior-two mean remain 30 and 25. Add this as a leakage invariant.
+
+## Mathematical exercises
+At origin t, is y_(t+2) a valid input for predicting y_(t+1)? Answer: no unless it is separately known in advance under a defensible data contract, which ordinary future realized targets are not.
+
+## Quiz with answer explanations
+Should a historical rolling target mean usually include the current target when rows are indexed by target date? A: yes; B: no. Answer B. Shift to the last available observation first.
+
+## Real-world mini-project
+Create a multi-entity synthetic demand lag table with release times. Deliver group-local shifts, future-perturbation tests, rolling-origin splits and recursive versus direct horizon evaluation.
+
+## Interview questions
+Why distinguish origin and target dates? Answer: feature availability is defined at origin. Why group shifts? Answer: entities do not share one continuous observation history.
+
+## Revision summary
+Lag features are an information contract. Define origin, horizon and release times, then test that future changes cannot alter historical inputs.
+
+## Further reading
+- [Scikit-learn lagged forecasting example](https://scikit-learn.org/stable/auto_examples/applications/plot_time_series_lagged_features.html).
+- [Pandas shift](https://pandas.pydata.org/docs/reference/api/pandas.Series.shift.html).

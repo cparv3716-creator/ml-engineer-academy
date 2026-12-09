@@ -6,6 +6,8 @@ from build_assessments import build as build_assessments
 from build_catalog import ROOT
 from sync_lesson_prerequisites import sync
 from register_drafts import register_drafts
+from publish_advanced import publish
+from register_capstones import register_capstones
 
 
 def rebuild():
@@ -15,6 +17,8 @@ def rebuild():
     build_assessments()
     sync()
     register_drafts()
+    publish()
+    register_capstones()
     # Normalize a previously verified cache without changing its observations.
     videos = ROOT/'references'/'campusx.json'
     if videos.exists():

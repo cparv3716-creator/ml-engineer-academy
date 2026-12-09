@@ -1,0 +1,130 @@
+---
+id: specialized-ranking-metrics
+title: "Ranking metrics: precision, recall, MRR and NDCG"
+status: published
+---
+
+# Ranking metrics: precision, recall, MRR and NDCG
+
+## Introduction
+Ranking evaluation asks whether useful items appear near the top of an ordered list. Different metrics emphasize list purity, relevant-item coverage, first success or graded utility. Candidate selection and relevance labeling are part of the evaluation definition.
+
+## Learning objectives
+- `specialized-ranking-metrics-apply`: calculate top-k precision/recall, MRR and a stated NDCG convention and explain sampled-negative evaluation limits.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `mathematics-basic-algebra-and-functions`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A recommender can predict rating values reasonably yet order the most useful items poorly. Rank-aware metrics measure the returned list rather than only pointwise prediction error.
+
+## Real-world motivation
+A learning platform may show five recommended courses. Precision at five describes how many displayed items are relevant, while recall measures how much known relevant material was recovered. Diversity and prerequisites may matter beyond either metric.
+
+## Intuitive explanation
+Ask several questions about a recommendation shelf: how many displayed items help, how many useful items were missed, how soon the first useful item appears and whether highly useful items are placed early.
+
+## Detailed theory
+Precision@k divides relevant retrieved items by the chosen displayed-list denominator; recall@k divides by the gold relevant set size. MRR uses only the first relevant rank. NDCG discounts lower positions and normalizes against an ideal ordering. Gain conventions vary: this lesson explicitly uses linear relevance gain, matching the shown scikit-learn call; exponential gains are another convention. Evaluate per user/query before aggregating with declared weighting. Sampled negatives can make ranking easier than full-catalog evaluation and metrics depend on the sampler. Unknown relevance is not automatically irrelevance, and future interactions are incomplete proxies shaped by exposure.
+
+## Mathematical formulation
+$P@k=|R_k\cap G|/k$, $Recall@k=|R_k\cap G|/|G|$. With linear graded gain, $DCG@k=\sum_{j=1}^{k}rel_j/\log_2(j+1)$ and $NDCG=DCG/IDCG$ for positive ideal gain.
+
+## Explanation of every symbol
+R_k is a deduplicated returned prefix, G relevant IDs, j one-based rank and rel_j nonnegative graded relevance. IDCG is DCG under the ideal relevance ordering for the same candidate universe. Empty gold and zero ideal gain need explicit conventions.
+
+## Step-by-step derivation
+Count relevant IDs in the top-k prefix for precision and recall. For DCG, divide each relevance grade by a logarithmic rank discount and sum. Sort grades descending to calculate ideal DCG, then normalize. For reciprocal rank, find the first relevant position and invert it; later relevant items do not affect that query's reciprocal rank.
+
+## Solved numerical example
+Returned IDs [a,b,c] with gold IDs b, c, d and e have precision 2/3 and recall 2/4. The first relevant rank is two, so reciprocal rank is 0.5. Linear grades [0,3,1] yield DCG=3/log2(3)+1/2, about 2.3928, then divide by ideal DCG.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+returned=['a','b','c']; gold={'b','c','d','e'}
+assert len(set(returned)&gold)/3==2/3
+assert len(set(returned)&gold)/len(gold)==.5
+rr=1/next(rank for rank,key in enumerate(returned,1) if key in gold)
+assert rr==.5
+grades=[0.,3.,1.]; dcg=sum(g/math.log2(j+1) for j,g in enumerate(grades,1))
+ideal=sum(g/math.log2(j+1) for j,g in enumerate(sorted(grades,reverse=True),1))
+assert 0<dcg/ideal<1
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+grades=np.array([0.,3.,1.]); discount=np.log2(np.arange(1,4)+1)
+dcg=(grades/discount).sum(); ideal=(np.sort(grades)[::-1]/discount).sum()
+assert abs(dcg-(3/np.log2(3)+.5))<1e-12
+assert (np.sort(grades)[::-1]/discount).sum()/ideal==1.
+```
+
+## Professional library implementation
+Scikit-learn ndcg_score uses the supplied nonnegative relevance values directly as gains. Scores below induce the intended ordering; ties require the library's documented tie treatment.
+
+```python
+from sklearn.metrics import ndcg_score
+import numpy as np
+grades=np.array([[0.,3.,1.]])
+assert abs(ndcg_score(grades,[[0.,3.,1.]])-1.)<1e-12
+assert 0<ndcg_score(grades,[[3.,2.,1.]])<1
+```
+
+## Output interpretation
+The ranking recovers half the known relevant set and has its first hit at rank two. Perfect NDCG in the library example means ideal order for those supplied grades, not a proven business benefit.
+
+## Visualization
+```text
+fixed candidate universe + relevance labels -> ranked prefix -> per-query metrics -> declared aggregate
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Report k, candidate universe, gain convention, tie policy and negative sampler. Include catalog coverage, diversity and cold-start slices when they matter to the product.
+
+## Assumptions
+Gold relevance is meaningful and grades are nonnegative. Returned IDs are unique and eligible. The ideal ranking uses the same evaluation universe.
+
+## Advantages
+Rank metrics emphasize what users see and allow distinct coverage and early-utility measurements. NDCG supports graded relevance.
+
+## Limitations
+Offline labels are incomplete and exposure-biased. A single metric can ignore diversity, novelty, fairness or learning prerequisites.
+
+## Common mistakes
+Mixing linear and exponential gain conventions, reporting sampled-negative results as full-catalog results, averaging pooled hits instead of query metrics unintentionally and duplicating IDs distort evaluation.
+
+## Comparison with alternatives
+Rating MSE measures numeric prediction errors. MRR emphasizes first success, recall emphasizes coverage and NDCG accounts for graded early placement.
+
+## Coding exercises
+Move b to rank one while keeping the same returned set. Answer: precision and recall stay unchanged but reciprocal rank increases from 0.5 to one.
+
+## Mathematical exercises
+Can recall@k exceed one for valid deduplicated IDs and gold sets? Answer: no. The intersection cannot contain more members than the gold set.
+
+## Quiz with answer explanations
+Does MRR reward a second relevant item once the first relevant rank is fixed? A: yes; B: no. Answer B. Its query-level value depends only on first success.
+
+## Real-world mini-project
+Build a ranking-evaluation CLI with explicit candidate sets and graded labels. Deliver hand-calculation fixtures, empty-gold/tie policies, full versus sampled-candidate comparisons and a README explaining which product goals each metric misses.
+
+## Interview questions
+Why state the gain convention? Answer: different NDCG gains produce different scores and preferences. Why candidate-universe reporting? Answer: ranking among easy sampled distractors can exaggerate effectiveness.
+
+## Revision summary
+Ranking metrics encode different notions of utility. Fix candidates, labels, gains, ties and aggregation before comparing systems.
+
+## Further reading
+- [Scikit-learn NDCG](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.ndcg_score.html).
+- [Introduction to Information Retrieval evaluation](https://nlp.stanford.edu/IR-book/html/htmledition/evaluation-of-ranked-retrieval-results-1.html).

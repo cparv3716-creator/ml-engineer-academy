@@ -1,0 +1,128 @@
+---
+id: specialized-similarity
+title: "Similarity for recommendation: geometry, centering and sparse overlap"
+status: published
+---
+
+# Similarity for recommendation: geometry, centering and sparse overlap
+
+## Introduction
+A similarity score defines which representations are considered close. Cosine, Euclidean distance and correlation emphasize different properties. Sparse user histories introduce an additional question: which coordinates were actually observed by both users?
+
+## Learning objectives
+- `specialized-similarity-apply`: compare cosine and Euclidean rankings, center observed ratings correctly and reject undefined zero-norm comparisons.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `mathematics-dot-products-and-matrix-multiplication`, `data-tools-series-dataframes-and-inspection`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A nearest-neighbor recommender is only as meaningful as its representation and metric. Magnitude, direction, rating offsets and missing entries can produce very different neighbor lists.
+
+## Real-world motivation
+Two users may give systematically different rating levels while agreeing on item ordering. Correlation after centering can capture shared variation, whereas raw dot products may mostly reflect rating magnitude.
+
+## Intuitive explanation
+Euclidean distance compares locations, cosine compares directions and correlation compares centered directions. Before measuring, decide whether absolute level, scale or relative preferences should count.
+
+## Detailed theory
+Cosine requires nonzero vectors; Euclidean distance is sensitive to feature scale. For unit-normalized vectors, squared Euclidean distance equals two minus twice cosine, giving equivalent rankings. Pearson correlation centers each compared vector, with undefined behavior for zero variation. Sparse user similarity should define a co-observed coordinate set and minimum overlap; filling missing ratings with zero can manufacture similarity or dissimilarity. Shrinkage can reduce confidence in high similarity based on very few overlaps. A numerical similarity is not causal preference agreement or a calibrated probability.
+
+## Mathematical formulation
+$\cos(a,b)=a^Tb/(\|a\|\|b\|)$ and $d(a,b)=\sqrt{\sum_j(a_j-b_j)^2}$. For unit vectors, $d^2=2-2\cos(a,b)$. Correlation applies cosine to centered vectors when both have nonzero variation.
+
+## Explanation of every symbol
+a,b are comparable feature vectors and j a shared coordinate. The norm is Euclidean length. Centered a subtracts its chosen mean; for sparse ratings specify whether that mean uses co-observed or all observed values. d is distance, with smaller meaning closer.
+
+## Step-by-step derivation
+Expand squared distance into a dot product: a-dot-a plus b-dot-b minus twice a-dot-b. Unit norms make the first two terms sum to two. For correlation, subtract means before the same normalized dot product. Select valid shared observations first so missing values do not define artificial coordinates.
+
+## Solved numerical example
+Vectors [1,0] and [10,0] have cosine one but Euclidean distance nine. Vectors [1,2,3] and [3,4,5] have perfect centered correlation despite different rating levels. These examples show why metric choice is part of the model.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+a=[1.,0.]; b=[10.,0.]
+dot=sum(x*y for x,y in zip(a,b)); norm=lambda v:math.sqrt(sum(x*x for x in v))
+assert dot/(norm(a)*norm(b))==1.
+assert math.sqrt(sum((x-y)**2 for x,y in zip(a,b)))==9.
+center=lambda v:[x-sum(v)/len(v) for x in v]
+assert center([1.,2.,3.])==center([3.,4.,5.])
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+a=np.array([1.,2.]); b=np.array([2.,1.]); a/=np.linalg.norm(a); b/=np.linalg.norm(b)
+np.testing.assert_allclose(np.sum((a-b)**2),2-2*a@b)
+R=np.array([[5.,np.nan,1.],[4.,2.,np.nan]])
+shared=np.isfinite(R[0])&np.isfinite(R[1])
+assert shared.sum()==1 # Too little evidence for a useful correlation.
+assert not np.any(np.isnan(a))
+```
+
+## Professional library implementation
+Scikit-learn exposes metric-specific pairwise routines. Its zero-vector cosine convention must not be confused with the mathematical nonzero-vector definition.
+
+```python
+from sklearn.metrics.pairwise import cosine_similarity,euclidean_distances
+assert cosine_similarity([[1.,0.]],[[10.,0.]])[0,0]==1.
+assert euclidean_distances([[1.,0.]],[[10.,0.]])[0,0]==9.
+```
+
+## Output interpretation
+The metrics agree on proportional direction but disagree on absolute separation. A single co-observed rating is flagged as insufficient for a meaningful centered correlation instead of producing an impressive neighbor score.
+
+## Visualization
+```text
+representation + observed overlap -> scaling / centering policy -> metric -> minimum-evidence / eligibility filter
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+State metric units and orientation, normalize consistently and test zero vectors and tiny overlaps. Evaluate neighbor usefulness on held-out interactions rather than accepting a visually appealing similarity table.
+
+## Assumptions
+Coordinates have compatible meanings and the chosen scaling policy is appropriate. Centered comparisons require enough variable shared observations.
+
+## Advantages
+Simple metrics are interpretable and efficient. Normalized geometry provides exact identities useful for implementation tests.
+
+## Limitations
+High similarity can reflect limited evidence or irrelevant features. Sparse overlap and selection bias can make neighbor estimates unstable.
+
+## Common mistakes
+Sorting distances descending, mixing normalized and unnormalized vectors, treating NaNs as dislikes and reporting correlation from one shared rating produce invalid neighbors.
+
+## Comparison with alternatives
+Learned latent similarity can adapt representations, but still needs evaluation and cold-start policies. Handchosen metrics are transparent baselines rather than guaranteed preference models.
+
+## Coding exercises
+Compare [1,0] with [-1,0]. Answer: cosine is -1 and Euclidean distance is two for unit vectors, satisfying the squared-distance identity.
+
+## Mathematical exercises
+If unit-vector cosine is 0.8, what is squared Euclidean distance? Answer: 2-1.6=0.4. Distance itself is sqrt(0.4).
+
+## Quiz with answer explanations
+Does correlation remain well-defined when every co-observed rating is constant? A: yes; B: no. Answer B. Centered norm is zero and the denominator vanishes.
+
+## Real-world mini-project
+Build a recommendation-neighbor metric comparison with synthetic users, explicit missing masks and controlled offsets. Deliver zero/constant cases, overlap thresholds, normalized-distance identity tests and downstream ranking evaluation design.
+
+## Interview questions
+When prefer cosine? Answer: when direction matters more than magnitude under the representation. Why overlap shrinkage? Answer: a high estimate based on little evidence should carry less confidence.
+
+## Revision summary
+Similarity encodes invariances. Choose geometry and observed coordinates deliberately, handle undefined cases and validate neighbors on the actual task.
+
+## Further reading
+- [Scikit-learn pairwise metrics](https://scikit-learn.org/stable/modules/metrics.html).
+- [SciPy Pearson correlation](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.pearsonr.html).

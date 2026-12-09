@@ -1,0 +1,130 @@
+---
+id: specialized-image-processing-pixels-and-channels
+title: "Image processing: pixels, channels and measurement contracts"
+status: published
+---
+
+# Image processing: pixels, channels and measurement contracts
+
+## Introduction
+An image is a sampled spatial signal stored in an array. Pixel values are measurements under a color encoding, not automatically physical light intensity. Correct image learning begins with dtype, range, channel order, geometry and acquisition context.
+
+## Learning objectives
+- `specialized-image-processing-pixels-and-channels-apply`: inspect image shape and range, convert numeric types safely and preserve channel and spatial semantics.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `data-tools-array-creation-dimensions-and-shape`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+Image files hide decoding, orientation and color details behind a convenient display. A model sees the resulting numbers, so a visually plausible picture can still be represented incorrectly for its preprocessing contract.
+
+## Real-world motivation
+A camera-inspection model may receive RGB photos at training time and BGR frames or different exposure at inference. Those changes can alter predictions even when the application calls both arrays images.
+
+## Intuitive explanation
+A pixel is a location with one or more channel measurements. An array shape tells you how locations and channels are arranged, while metadata tells you how those values should be interpreted.
+
+## Detailed theory
+Grayscale commonly uses height-by-width; color arrays often use height-by-width-by-channels, while neural frameworks may expect channel-first batches. Unsigned eight-bit data wrap on overflow, so convert before arithmetic. Scaling by 255 maps ordinary eight-bit codes into a numerical unit range but does not linearize sRGB light response. Resizing interpolates samples and changes geometry; categorical masks require nearest-neighbor-style handling rather than smooth class blending. EXIF orientation and alpha channels need explicit policies. Split images by subject, scene or acquisition session where near-duplicates would otherwise leak across sets.
+
+## Mathematical formulation
+For an eight-bit channel code v, numerical scaling is $u=v/255$. A simplified linear channel combination is $g=\sum_c a_cu_c$ with weights summing to one. This is an arithmetic demonstration, not a claim that arbitrary encoded RGB averages equal physical luminance.
+
+## Explanation of every symbol
+v is an integer channel code from zero through 255, u a floating scaled value, c a channel index, a_c a selected mixing weight and g the resulting scalar. H,W,C denote height, width and channel count; batch size adds another axis.
+
+## Step-by-step derivation
+Decode the file, apply orientation policy, inspect channels and dtype, convert to floating point, then scale according to the model specification. For a channel mixture, multiply each channel by its coefficient and sum only over the channel axis. Keep spatial axes unchanged unless an explicit geometric transformation is applied.
+
+## Solved numerical example
+An RGB pixel [255,128,0] scales to [1,128/255,0]. Its simple channel mean is 383/765, about 0.5007. In uint8 arithmetic, 250+10 wraps to four; after floating conversion it correctly gives 260.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+pixel=[255,128,0]
+scaled=[v/255 for v in pixel]
+assert scaled[0]==1. and scaled[2]==0.
+assert abs(sum(scaled)/3-383/765)<1e-12
+assert ((250+10)%256)==4
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+image=np.array([[[255,128,0],[0,0,255]]],dtype=np.uint8)
+floating=image.astype(np.float32)/255.
+assert image.shape==(1,2,3) and floating.dtype==np.float32
+assert 0<=floating.min()<=floating.max()<=1
+channel_first=np.transpose(floating,(2,0,1))
+assert channel_first.shape==(3,1,2)
+assert (np.array([250],dtype=np.uint8).astype(float)+10)[0]==260.
+```
+
+## Professional library implementation
+Pillow decodes and constructs images; convert channels explicitly. File loading additionally needs orientation and malformed-input handling.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+from PIL import Image
+import numpy as np
+image=Image.fromarray(np.array([[[255,0,0],[0,255,0]]],dtype=np.uint8),mode='RGB')
+assert image.size==(2,1) and np.asarray(image).shape==(1,2,3)
+```
+
+## Output interpretation
+The checks validate numeric range, channel layout and conversion order on synthetic pixels. They do not evaluate a camera model or establish a physically accurate color conversion.
+
+## Visualization
+```text
+file + metadata -> decode / orient -> channel policy -> float / scale -> geometry -> model tensor
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Store resize, color, normalization and orientation rules with the model. Compare acquisition distributions and inspect images after transformation. Keep masks aligned with image geometry.
+
+## Assumptions
+The core values are ordinary eight-bit RGB codes with no alpha. Real medical, satellite or high-dynamic-range images require different range and calibration rules.
+
+## Advantages
+Explicit array contracts make image bugs reproducible. Small pixel tests catch channel and overflow errors before training.
+
+## Limitations
+Numerical normalization cannot remove lighting, sensor or domain differences. Resizing may discard small objects or introduce artifacts.
+
+## Common mistakes
+Doing subtraction in unsigned integers, swapping RGB and BGR, silently dropping alpha and interpolating class masks as continuous images change data meaning.
+
+## Comparison with alternatives
+Display-oriented image processing emphasizes appearance; model preprocessing must preserve the exact training/inference contract and task-relevant geometry.
+
+## Coding exercises
+Transpose an H-by-W-by-C array to C-by-H-by-W and back. Answer: use axis orders (2,0,1) and (1,2,0), then assert exact equality of values and shape.
+
+## Mathematical exercises
+How many scalar channel values are in a 32-by-32 RGB image? Answer: 32*32*3=3072. Float32 storage takes 12288 bytes before container or batch overhead.
+
+## Quiz with answer explanations
+Does dividing sRGB codes by 255 convert them to physical linear light intensity? A: yes; B: no. Answer B. It rescales codes; transfer-function decoding is a separate operation.
+
+## Real-world mini-project
+Build an image-inspection CLI for local licensed images. Deliver shape/range reports, channel and orientation policies, before/after thumbnails and tests for grayscale, RGB and alpha inputs. Keep synthetic arrays as reproducible smoke fixtures.
+
+## Interview questions
+Why convert dtype before subtraction? Answer: unsigned arithmetic can wrap. Why group image splits? Answer: near-duplicate scenes can make random row splits overly optimistic.
+
+## Revision summary
+Pixels need range, dtype, channel, color and geometry definitions. Preserve those definitions across ingestion, training and inference.
+
+## Further reading
+- [Pillow image concepts](https://pillow.readthedocs.io/en/stable/handbook/concepts.html).
+- [NumPy data types](https://numpy.org/doc/stable/user/basics.types.html).

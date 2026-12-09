@@ -1,0 +1,125 @@
+---
+id: nlp-generative-reranking
+title: "Reranking: candidate quality, joint scoring and rank fusion"
+status: published
+---
+
+# Reranking: candidate quality, joint scoring and rank fusion
+
+## Introduction
+A retriever quickly selects candidates; a reranker spends more computation ordering that smaller set. Joint query-document scoring can improve relevance among candidates, while rank fusion combines retrieval lists when their raw scores are not comparable.
+
+## Learning objectives
+- `nlp-generative-reranking-apply`: calculate reciprocal rank fusion, distinguish reranking from candidate generation and evaluate recall-latency tradeoffs.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `nlp-generative-chunking-and-retrieval`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+An inexpensive first-stage score may not capture detailed query-document relevance. Applying an expensive scorer to every document is often impractical, so a two-stage pipeline limits the expensive work.
+
+## Real-world motivation
+A search assistant can retrieve fifty candidates, rerank them and place only a few evidence chunks in context. A missed supporting document cannot be recovered by reranking a candidate set that never contained it.
+
+## Intuitive explanation
+First gather plausible applicants quickly, then read those applications carefully. Rank fusion combines independent nomination lists; a cross-encoder reads the query and candidate together before assigning a score.
+
+## Detailed theory
+Bi-encoders independently encode query and document, enabling precomputed document vectors. Cross-encoders jointly process the pair and can model detailed interactions, but typically require a forward pass per pair or batch. Their scores need not be calibrated probabilities. Reciprocal rank fusion combines positions rather than raw similarity scales. It is not a trained semantic reranker. Evaluate candidate recall before reranking, then ranking metrics such as MRR or NDCG, plus downstream answer support and latency. Preserve permissions and source IDs throughout. Deduplicate near-identical overlapping chunks so they do not dominate final context.
+
+## Mathematical formulation
+$\operatorname{RRF}(d)=\sum_{\ell:d\in\ell}1/(c+r_\ell(d))$, where ranks start at one and c is a positive smoothing constant. Reciprocal rank for one query is $1/r_*$ when the first relevant result occurs at rank $r_*$, otherwise zero.
+
+## Explanation of every symbol
+d is a candidate ID, ell one ranked list, r_ell(d) its one-based position and c a chosen fusion constant. r-star denotes the first relevant rank, not the number of relevant documents. Mean reciprocal rank averages query-level reciprocal ranks.
+
+## Step-by-step derivation
+For each retrieval list, assign each candidate a contribution inversely related to its rank plus c. Sum contributions by stable ID, then sort descending with a tie rule. A candidate supported by multiple lists can outrank a high result from only one list. Separately, compute first-relevant reciprocal rank to evaluate final ordering.
+
+## Solved numerical example
+With c=10, lists [a,b] and [b,c] give a=1/11, b=1/12+1/11 and c=1/12. Thus b ranks first despite being second in one list. If the first relevant item is at rank three, reciprocal rank is one third.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+def rrf(lists,c=10):
+    if c<=0: raise ValueError('positive constant')
+    score={}
+    for ranking in lists:
+        if len(set(ranking))!=len(ranking): raise ValueError('duplicate ID')
+        for rank,key in enumerate(ranking,1): score[key]=score.get(key,0)+1/(c+rank)
+    return sorted(score,key=lambda k:(-score[k],k)),score
+order,score=rrf([['a','b'],['b','c']])
+assert order==['b','a','c']
+assert abs(score['b']-(1/11+1/12))<1e-12
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+relevance=np.array([False,False,True,True])
+positions=np.flatnonzero(relevance)
+rr=1/(positions[0]+1) if positions.size else 0.
+assert rr==1/3
+candidates={'a','b'}; relevant={'c'}
+assert len(candidates&relevant)==0
+```
+
+## Professional library implementation
+A real cross-encoder requires a compatible trained checkpoint, tokenizer and measured pair-inference budget. The offline standard-library fusion implementation above is complete and runnable but deliberately not called a neural reranker. For production, batch pair scoring, retain candidate IDs and compare with the unchanged first-stage ranking before adopting the additional model.
+
+## Output interpretation
+Fusion promotes the candidate supported by both lists. The empty candidate/gold intersection demonstrates a ceiling: later ordering cannot invent a missing document.
+
+## Visualization
+```text
+lexical / dense retrieval -> permitted candidates -> fusion or pair scorer -> final ranked evidence
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Choose candidate count using a recall-latency curve. Cache only where query, source revision and permissions make it valid. Log both original and reranked IDs to diagnose regressions.
+
+## Assumptions
+Input lists use stable deduplicated IDs and one-based ranks. Relevance judgments match the task. Fusion constant is a tunable policy, not a universal optimum.
+
+## Advantages
+Two-stage retrieval concentrates expensive scoring on a small set. Rank fusion combines heterogeneous lists without pretending their score units match.
+
+## Limitations
+Reranking cannot recover absent candidates. Cross-encoders add latency and model dependencies; rank fusion ignores actual score gaps.
+
+## Common mistakes
+Calling fusion a learned cross-encoder, mixing zero-based and one-based ranks, comparing raw scores across unrelated retrievers and dropping authorization metadata can invalidate the pipeline.
+
+## Comparison with alternatives
+Candidate generation optimizes broad recall; reranking emphasizes fine ordering; context selection also balances diversity and token limits. These are related but different decisions.
+
+## Coding exercises
+Remove b from the second list and recompute scores. Answer: a retains 1/11, b gets only 1/12, and c gets 1/11 if it becomes first; apply the documented stable tie rule.
+
+## Mathematical exercises
+Can MRR distinguish two rankings whose first relevant item is rank one but later evidence differs? Answer: no. Both have reciprocal rank one; use additional coverage or graded metrics when later evidence matters.
+
+## Quiz with answer explanations
+Can a reranker recover a relevant document absent from every candidate? A: yes; B: no. Answer B. It only reorders the supplied candidate set.
+
+## Real-world mini-project
+Create a hybrid lexical/dense ranking fixture with gold relevance labels. Deliver RRF, candidate-recall and MRR calculations, deterministic ties and a latency protocol for an optional cross-encoder. Record real model measurements only after execution.
+
+## Interview questions
+Why use ranks instead of raw scores? Answer: retrievers can use incompatible scales. Why measure candidate recall first? Answer: it limits what reranking can achieve.
+
+## Revision summary
+Separate gathering from ordering. Reranking quality is bounded by candidate coverage, and fusion is a transparent alternative to joint neural scoring.
+
+## Further reading
+- [Reciprocal rank fusion paper](https://dl.acm.org/doi/10.1145/1571941.1572114).
+- [Sentence Transformers cross-encoders](https://www.sbert.net/examples/cross_encoder/applications/README.html).

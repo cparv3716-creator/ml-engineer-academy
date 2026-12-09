@@ -332,155 +332,155 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Neural foundations
 
-- `deep-learning-artificial-neurons-and-perceptrons` — Artificial neurons and perceptrons (planned)
-- `deep-learning-neural-networks-and-forward-propagation` — Neural networks and forward propagation (planned)
+- `deep-learning-artificial-neurons-and-perceptrons` — Artificial neurons and perceptrons (published)
+- `deep-learning-neural-networks-and-forward-propagation` — Neural networks and forward propagation (published)
 - `deep-learning-backpropagation-and-chain-rule` — Backpropagation and chain rule (published)
-- `deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax` — Sigmoid, tanh, ReLU, Leaky ReLU, GELU and softmax (planned)
-- `deep-learning-loss-functions` — Loss functions (planned)
+- `deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax` — Sigmoid, tanh, ReLU, Leaky ReLU, GELU and softmax (published)
+- `deep-learning-loss-functions` — Loss functions (published)
 
 ### Training
 
-- `deep-learning-sgd-momentum-and-rmsprop` — SGD, Momentum and RMSProp (planned)
-- `deep-learning-adam-and-adamw` — Adam and AdamW (planned)
-- `deep-learning-weight-initialization` — Weight initialization (planned)
-- `deep-learning-dropout-and-regularization` — Dropout and regularization (planned)
-- `deep-learning-batch-normalization-and-layer-normalization` — Batch normalization and layer normalization (planned)
-- `deep-learning-pytorch` — PyTorch (planned)
-- `deep-learning-tensorflow-and-keras` — TensorFlow and Keras (planned)
+- `deep-learning-sgd-momentum-and-rmsprop` — SGD, Momentum and RMSProp (published)
+- `deep-learning-adam-and-adamw` — Adam and AdamW (published)
+- `deep-learning-weight-initialization` — Weight initialization (published)
+- `deep-learning-dropout-and-regularization` — Dropout and regularization (published)
+- `deep-learning-batch-normalization-and-layer-normalization` — Batch normalization and layer normalization (published)
+- `deep-learning-pytorch` — PyTorch (published)
+- `deep-learning-tensorflow-and-keras` — TensorFlow and Keras (published)
 
 ### Architectures
 
-- `deep-learning-cnn` — CNN (planned)
-- `deep-learning-rnn` — RNN (planned)
-- `deep-learning-lstm-and-gru` — LSTM and GRU (planned)
-- `deep-learning-attention` — Attention (planned)
-- `deep-learning-transformers` — Transformers (planned)
+- `deep-learning-cnn` — CNN (published)
+- `deep-learning-rnn` — RNN (published)
+- `deep-learning-lstm-and-gru` — LSTM and GRU (published)
+- `deep-learning-attention` — Attention (published)
+- `deep-learning-transformers` — Transformers (published)
 
 ## Track 13: NLP and Generative AI
 
 ### Classical NLP
 
-- `nlp-generative-text-preprocessing-stemming-and-lemmatization` — Text preprocessing, stemming and lemmatization (planned)
-- `nlp-generative-tokenization-and-n-grams` — Tokenization and N-grams (planned)
-- `nlp-generative-bag-of-words-and-tf-idf` — Bag of Words and TF-IDF (planned)
-- `nlp-generative-word2vec-glove-and-embeddings` — Word2Vec, GloVe and embeddings (planned)
-- `nlp-generative-text-classification-and-sentiment-analysis` — Text classification and sentiment analysis (planned)
+- `nlp-generative-text-preprocessing-stemming-and-lemmatization` — Text preprocessing, stemming and lemmatization (published)
+- `nlp-generative-tokenization-and-n-grams` — Tokenization and N-grams (published)
+- `nlp-generative-bag-of-words-and-tf-idf` — Bag of Words and TF-IDF (published)
+- `nlp-generative-word2vec-glove-and-embeddings` — Word2Vec, GloVe and embeddings (published)
+- `nlp-generative-text-classification-and-sentiment-analysis` — Text classification and sentiment analysis (published)
 
 ### Language models
 
-- `nlp-generative-transformers-and-bert` — Transformers and BERT (planned)
-- `nlp-generative-llm-fundamentals-and-tokenization` — LLM fundamentals and tokenization (planned)
-- `nlp-generative-attention-and-pretraining` — Attention and pretraining (planned)
-- `nlp-generative-fine-tuning` — Fine-tuning (planned)
-- `nlp-generative-prompt-engineering` — Prompt engineering (planned)
+- `nlp-generative-transformers-and-bert` — Transformers and BERT (published)
+- `nlp-generative-llm-fundamentals-and-tokenization` — LLM fundamentals and tokenization (published)
+- `nlp-generative-attention-and-pretraining` — Attention and pretraining (published)
+- `nlp-generative-fine-tuning` — Fine-tuning (published)
+- `nlp-generative-prompt-engineering` — Prompt engineering (published)
 
 ### Retrieval systems
 
-- `nlp-generative-semantic-search-and-vector-databases` — Semantic search and vector databases (planned)
-- `nlp-generative-rag-architecture` — RAG architecture (planned)
-- `nlp-generative-chunking-and-retrieval` — Chunking and retrieval (planned)
-- `nlp-generative-reranking` — Reranking (planned)
+- `nlp-generative-semantic-search-and-vector-databases` — Semantic search and vector databases (published)
+- `nlp-generative-rag-architecture` — RAG architecture (published)
+- `nlp-generative-chunking-and-retrieval` — Chunking and retrieval (published)
+- `nlp-generative-reranking` — Reranking (published)
 - `nlp-generative-rag-evaluation` — RAG evaluation (published)
-- `nlp-generative-hallucinations-and-guardrails` — Hallucinations and guardrails (planned)
-- `nlp-generative-llm-deployment` — LLM deployment (planned)
+- `nlp-generative-hallucinations-and-guardrails` — Hallucinations and guardrails (published)
+- `nlp-generative-llm-deployment` — LLM deployment (published)
 
 ## Track 14: Specialized ML
 
 ### Computer Vision
 
-- `specialized-image-processing-pixels-and-channels` — Image processing, pixels and channels (planned)
-- `specialized-convolution-kernels-and-pooling` — Convolution, kernels and pooling (planned)
-- `specialized-cnn-classification` — CNN classification (planned)
-- `specialized-object-detection` — Object detection (planned)
-- `specialized-segmentation` — Segmentation (planned)
-- `specialized-transfer-learning` — Transfer learning (planned)
+- `specialized-image-processing-pixels-and-channels` — Image processing, pixels and channels (published)
+- `specialized-convolution-kernels-and-pooling` — Convolution, kernels and pooling (published)
+- `specialized-cnn-classification` — CNN classification (published)
+- `specialized-object-detection` — Object detection (published)
+- `specialized-segmentation` — Segmentation (published)
+- `specialized-transfer-learning` — Transfer learning (published)
 
 ### Time Series
 
-- `specialized-trend-seasonality-and-stationarity` — Trend, seasonality and stationarity (planned)
-- `specialized-autocorrelation-and-differencing` — Autocorrelation and differencing (planned)
-- `specialized-lag-features` — Lag features (planned)
-- `specialized-arima-and-sarima` — ARIMA and SARIMA (planned)
-- `specialized-forecasting-and-evaluation` — Forecasting and evaluation (planned)
+- `specialized-trend-seasonality-and-stationarity` — Trend, seasonality and stationarity (published)
+- `specialized-autocorrelation-and-differencing` — Autocorrelation and differencing (published)
+- `specialized-lag-features` — Lag features (published)
+- `specialized-arima-and-sarima` — ARIMA and SARIMA (published)
+- `specialized-forecasting-and-evaluation` — Forecasting and evaluation (published)
 
 ### Recommendation Systems
 
-- `specialized-content-based-filtering` — Content-based filtering (planned)
-- `specialized-collaborative-filtering-and-user-item-matrices` — Collaborative filtering and user-item matrices (planned)
-- `specialized-similarity` — Similarity (planned)
-- `specialized-matrix-factorization` — Matrix factorization (planned)
-- `specialized-ranking-metrics` — Ranking metrics (planned)
+- `specialized-content-based-filtering` — Content-based filtering (published)
+- `specialized-collaborative-filtering-and-user-item-matrices` — Collaborative filtering and user-item matrices (published)
+- `specialized-similarity` — Similarity (published)
+- `specialized-matrix-factorization` — Matrix factorization (published)
+- `specialized-ranking-metrics` — Ranking metrics (published)
 
 ### Reinforcement Learning
 
-- `specialized-agent-environment-states-actions-and-rewards` — Agent, environment, states, actions and rewards (planned)
-- `specialized-policies-and-mdp` — Policies and MDP (planned)
-- `specialized-q-learning` — Q-learning (planned)
-- `specialized-exploration-and-exploitation` — Exploration and exploitation (planned)
-- `specialized-deep-q-networks` — Deep Q Networks (planned)
+- `specialized-agent-environment-states-actions-and-rewards` — Agent, environment, states, actions and rewards (published)
+- `specialized-policies-and-mdp` — Policies and MDP (published)
+- `specialized-q-learning` — Q-learning (published)
+- `specialized-exploration-and-exploitation` — Exploration and exploitation (published)
+- `specialized-deep-q-networks` — Deep Q Networks (published)
 
 ## Track 15: Software Engineering for ML
 
 ### Engineering foundations
 
-- `software-engineering-data-structures` — Data structures (planned)
-- `software-engineering-algorithms-and-big-o` — Algorithms and Big O (planned)
-- `software-engineering-git-and-github` — Git and GitHub (planned)
-- `software-engineering-clean-code-and-project-architecture` — Clean code and project architecture (planned)
-- `software-engineering-unit-tests-and-integration-tests` — Unit tests and integration tests (planned)
+- `software-engineering-data-structures` — Data structures (published)
+- `software-engineering-algorithms-and-big-o` — Algorithms and Big O (published)
+- `software-engineering-git-and-github` — Git and GitHub (published)
+- `software-engineering-clean-code-and-project-architecture` — Clean code and project architecture (published)
+- `software-engineering-unit-tests-and-integration-tests` — Unit tests and integration tests (published)
 
 ### Service engineering
 
-- `software-engineering-apis-and-rest` — APIs and REST (planned)
-- `software-engineering-fastapi-and-pydantic` — FastAPI and Pydantic (planned)
-- `software-engineering-logging-and-configuration` — Logging and configuration (planned)
-- `software-engineering-dependency-management` — Dependency management (planned)
-- `software-engineering-debugging` — Debugging (planned)
+- `software-engineering-apis-and-rest` — APIs and REST (published)
+- `software-engineering-fastapi-and-pydantic` — FastAPI and Pydantic (published)
+- `software-engineering-logging-and-configuration` — Logging and configuration (published)
+- `software-engineering-dependency-management` — Dependency management (published)
+- `software-engineering-debugging` — Debugging (published)
 
 ## Track 16: MLOps and Production Engineering
 
 ### Artifacts and inference
 
-- `mlops-ml-lifecycle-in-production` — ML lifecycle in production (planned)
+- `mlops-ml-lifecycle-in-production` — ML lifecycle in production (published)
 - `mlops-model-serialization` — Model serialization (published)
-- `mlops-batch-inference-and-real-time-inference` — Batch inference and real-time inference (planned)
-- `mlops-docker-and-containers` — Docker and containers (planned)
-- `mlops-mlflow-experiment-tracking-and-model-registry` — MLflow, experiment tracking and model registry (planned)
-- `mlops-dvc-and-dataset-versioning` — DVC and dataset versioning (planned)
+- `mlops-batch-inference-and-real-time-inference` — Batch inference and real-time inference (published)
+- `mlops-docker-and-containers` — Docker and containers (published)
+- `mlops-mlflow-experiment-tracking-and-model-registry` — MLflow, experiment tracking and model registry (published)
+- `mlops-dvc-and-dataset-versioning` — DVC and dataset versioning (published)
 
 ### Delivery infrastructure
 
-- `mlops-ci-cd-and-deployment` — CI/CD and deployment (planned)
-- `mlops-cloud-fundamentals-aws-azure-and-google-cloud` — Cloud fundamentals, AWS, Azure and Google Cloud (planned)
-- `mlops-workflow-orchestration-airflow-and-prefect` — Workflow orchestration, Airflow and Prefect (planned)
+- `mlops-ci-cd-and-deployment` — CI/CD and deployment (published)
+- `mlops-cloud-fundamentals-aws-azure-and-google-cloud` — Cloud fundamentals, AWS, Azure and Google Cloud (published)
+- `mlops-workflow-orchestration-airflow-and-prefect` — Workflow orchestration, Airflow and Prefect (published)
 
 ### Operations and systems
 
-- `mlops-model-monitoring-data-drift-and-concept-drift` — Model monitoring, data drift and concept drift (planned)
-- `mlops-retraining` — Retraining (planned)
-- `mlops-logging-and-alerting` — Logging and alerting (planned)
-- `mlops-model-rollback` — Model rollback (planned)
-- `mlops-feature-stores` — Feature stores (planned)
-- `mlops-ml-system-design-and-scalability` — ML system design and scalability (planned)
-- `mlops-security-and-responsible-ai` — Security and Responsible AI (planned)
+- `mlops-model-monitoring-data-drift-and-concept-drift` — Model monitoring, data drift and concept drift (published)
+- `mlops-retraining` — Retraining (published)
+- `mlops-logging-and-alerting` — Logging and alerting (published)
+- `mlops-model-rollback` — Model rollback (published)
+- `mlops-feature-stores` — Feature stores (published)
+- `mlops-ml-system-design-and-scalability` — ML system design and scalability (published)
+- `mlops-security-and-responsible-ai` — Security and Responsible AI (published)
 
 ## Track 17: Projects and Interviews
 
 ### Practice projects
 
-- `portfolio-python-projects` — Python projects (planned)
-- `portfolio-data-analysis-projects` — Data analysis projects (planned)
-- `portfolio-sql-projects` — SQL projects (planned)
-- `portfolio-regression-projects` — Regression projects (planned)
-- `portfolio-classification-projects` — Classification projects (planned)
-- `portfolio-clustering-projects` — Clustering projects (planned)
-- `portfolio-nlp-projects` — NLP projects (planned)
-- `portfolio-deep-learning-projects` — Deep Learning projects (planned)
-- `portfolio-time-series-projects` — Time Series projects (planned)
-- `portfolio-production-ml-projects` — Production ML projects (planned)
+- `portfolio-python-projects` — Python projects (published)
+- `portfolio-data-analysis-projects` — Data analysis projects (published)
+- `portfolio-sql-projects` — SQL projects (published)
+- `portfolio-regression-projects` — Regression projects (published)
+- `portfolio-classification-projects` — Classification projects (published)
+- `portfolio-clustering-projects` — Clustering projects (published)
+- `portfolio-nlp-projects` — NLP projects (published)
+- `portfolio-deep-learning-projects` — Deep Learning projects (published)
+- `portfolio-time-series-projects` — Time Series projects (published)
+- `portfolio-production-ml-projects` — Production ML projects (published)
 
 ### Career preparation
 
-- `portfolio-ml-system-design` — ML system design (planned)
-- `portfolio-interview-questions` — Interview questions (planned)
-- `portfolio-resume-projects-and-github-portfolio` — Resume projects and GitHub portfolio (planned)
+- `portfolio-ml-system-design` — ML system design (published)
+- `portfolio-interview-questions` — Interview questions (published)
+- `portfolio-resume-projects-and-github-portfolio` — Resume projects and GitHub portfolio (published)

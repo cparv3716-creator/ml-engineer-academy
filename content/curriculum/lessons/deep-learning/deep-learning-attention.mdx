@@ -1,0 +1,129 @@
+---
+id: deep-learning-attention
+title: "Attention: queries, keys, values and masks"
+status: published
+---
+
+# Attention: queries, keys, values and masks
+
+## Introduction
+Attention constructs an output by weighting a collection of value vectors. A query determines what information is requested, keys determine matching scores and values carry the information returned. We compute one exact weighted lookup before introducing masks and multiple queries.
+
+## Learning objectives
+- `deep-learning-attention-apply`: derive scaled dot-product attention, compute its output and enforce a causal or padding mask.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+A fixed-size recurrent summary can become an information bottleneck. Attention lets each query retrieve a mixture of selected representations directly, rather than requiring all useful information to survive in one state.
+
+## Real-world motivation
+A translation decoder can retrieve relevant source-word representations. In self-attention, every token can request information from other permitted tokens. Retrieval weights describe an internal computation, not necessarily a faithful explanation of a model decision.
+
+## Intuitive explanation
+A query is a search request, keys are index descriptions and values are stored payloads. Softmax turns matching scores into a distribution, and the answer is a weighted blend rather than a hard single-item selection.
+
+## Detailed theory
+Queries and keys must have the same feature width for dot products; values may have a different width. Self-attention obtains Q,K,V from the same sequence, while cross-attention uses different query and source representations. Under approximately independent unit-variance query/key coordinates, dot-product variance grows with key width, motivating division by its square root. A mask excludes disallowed positions before normalization. Every query needs at least one legal key; an entirely masked row has no defined probability distribution. Multihead attention repeats learned projections to allow distinct matching patterns before combining outputs.
+
+## Mathematical formulation
+$A=\operatorname{softmax}(QK^T/\sqrt{d_k}+M)$ and $O=AV$. Softmax normalizes each query row over keys. The additive mask M is zero for allowed matches and negative infinity for excluded matches.
+
+## Explanation of every symbol
+Q has one query per row, K one key per row and V one value per row. $d_k$ is query/key width. A contains nonnegative row-normalized weights; O contains retrieved output vectors. M has query-by-key shape. The superscript T transposes keys so each query compares with every key.
+
+## Step-by-step derivation
+Compute each query-key dot product, scale it by $1/\sqrt{d_k}$, add the mask and apply stable row-wise softmax. Multiplying A by V forms weighted sums. If q and k coordinates are independent with unit variance, each product has variance one and the sum of $d_k$ products has variance $d_k$; scaling approximately restores unit variance.
+
+## Solved numerical example
+Take one scalar query q=1, keys [0,log(3)] and values [10,20]. The exponentiated scores are [1,3], so weights are [0.25,0.75] and output=17.5. If the second key is masked, the only allowed weight is one and output becomes 10.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+import math
+scores=[0.,math.log(3.)]; e=[math.exp(s) for s in scores]
+a=[v/sum(e) for v in e]; out=sum(w*v for w,v in zip(a,[10.,20.]))
+assert abs(a[1]-.75)<1e-12 and abs(out-17.5)<1e-12
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+Q=np.array([[1.]]); K=np.array([[0.],[np.log(3.)]]); V=np.array([[10.],[20.]])
+s=Q@K.T; e=np.exp(s-s.max(axis=1,keepdims=True)); A=e/e.sum(axis=1,keepdims=True)
+np.testing.assert_allclose(A@V,[[17.5]])
+masked=np.array([[0.,-np.inf]]); e=np.exp(masked)
+np.testing.assert_allclose(e/e.sum(axis=1,keepdims=True),[[1.,0.]])
+```
+
+## Professional library implementation
+PyTorch scaled_dot_product_attention handles scaling internally. Use explicit additive masks when avoiding API-specific Boolean-mask conventions.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch, math
+q=torch.tensor([[[[1.]]]])
+k=torch.tensor([[[[0.],[math.log(3.)]]]])
+v=torch.tensor([[[[10.],[20.]]]])
+out=torch.nn.functional.scaled_dot_product_attention(q,k,v,dropout_p=0.)
+assert torch.allclose(out,torch.tensor([[[[17.5]]]]))
+```
+
+## Output interpretation
+The output is a convex combination of the supplied value vectors for this single-head operation. Learned output projections and later residual layers can change that property for the full block.
+
+## Visualization
+```text
+queries x keys -> scaled scores + mask -> row softmax -> weighted values
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Test masks with tiny hand-computable examples, including padding and causal boundaries. Inspect memory as sequence length grows: dense score storage scales with query count times key count.
+
+## Assumptions
+Every row has a legal key and logits are finite on legal positions. The variance heuristic assumes approximate independence; learned representations need not satisfy it exactly.
+
+## Advantages
+Attention offers content-dependent access across positions and parallel computation across queries. Cross-attention can combine distinct modalities or sequences.
+
+## Limitations
+Dense attention can require quadratic storage and arithmetic in sequence length. Weights alone do not establish causal explanations or factual grounding.
+
+## Common mistakes
+Applying a mask after softmax without renormalization, normalizing across the wrong axis, double scaling and permitting future tokens in a causal model break the intended computation.
+
+## Comparison with alternatives
+Hard nearest-neighbor retrieval selects items; soft attention forms differentiable mixtures. RNNs summarize sequentially; convolution uses fixed local neighborhoods.
+
+## Coding exercises
+Swap values while keeping keys fixed. Answer: weights stay [0.25,0.75] but output becomes 12.5. Matching and payload are distinct roles.
+
+## Mathematical exercises
+For independent unit-variance coordinates and key width 64, what is unscaled score standard deviation? Answer: sqrt(64)=8; dividing by eight restores the approximate scale.
+
+## Quiz with answer explanations
+Does attention softmax normalize over feature coordinates? A: yes; B: no. Answer B. In this formulation each query normalizes over the available key positions.
+
+## Real-world mini-project
+Build a NumPy attention visualizer with two queries, padding and causal masks. Deliver exact weight tables, row-sum tests, an all-masked-row rejection and a memory calculation for growing sequence lengths.
+
+## Interview questions
+How do keys differ from values? Answer: keys determine matches; values determine the returned mixture. Why mask future tokens? Answer: an autoregressive prediction may only use information available at its position.
+
+## Revision summary
+Attention separates matching from payload, scales scores, applies legal-position masks and normalizes over keys. Shape and mask checks are essential.
+
+## Further reading
+- [Attention Is All You Need](https://arxiv.org/abs/1706.03762).
+- [PyTorch scaled dot product attention](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html).

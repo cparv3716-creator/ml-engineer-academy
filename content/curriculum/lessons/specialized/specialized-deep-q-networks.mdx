@@ -1,0 +1,139 @@
+---
+id: specialized-deep-q-networks
+title: "Deep Q-networks: replay, target networks and bootstrapped loss"
+status: published
+---
+
+# Deep Q-networks: replay, target networks and bootstrapped loss
+
+## Introduction
+A Deep Q-network replaces a tabular action-value table with a neural function. Experience replay and a slower target network reduce particular instabilities caused by correlated samples and moving bootstrapped targets. They do not restore the simple guarantees of tabular Q-learning.
+
+## Learning objectives
+- `specialized-deep-q-networks-apply`: construct a terminal-aware DQN target, gather selected-action predictions and separate online from target-network gradients.
+- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
+
+## Prerequisites
+Required lesson IDs: `specialized-q-learning`, `deep-learning-backpropagation-and-chain-rule`.
+
+Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+
+## Why the concept exists
+High-dimensional observations make explicit state-action tables impractical. Function approximation shares information across inputs, but combining approximation, bootstrapping and off-policy data can destabilize learning.
+
+## Real-world motivation
+An agent in a local simulator may receive continuous sensor vectors. A small neural network can output one value per discrete action, while replay stores previous transitions for bounded minibatch updates.
+
+## Intuitive explanation
+Train a predictor against yesterday's more slowly changing answer key rather than letting every update instantly rewrite both the prediction and its target. Replay mixes older examples so consecutive correlated events do not dominate each minibatch.
+
+## Detailed theory
+The online network predicts Q for each action; select only the column for the action actually taken when computing the transition loss. The target network supplies next-state values with gradient recording disabled. Periodic hard copies or soft updates synchronize target parameters. Replay stores state, action, reward, next state and stopping semantics; capacity and sampling define the data distribution. Huber loss can reduce the influence of large TD residuals compared with squared error. Standard DQN uses a max over target-network outputs; Double DQN separates action selection from evaluation. Discrete-action DQN is not directly a continuous-action policy.
+
+## Mathematical formulation
+$y_i=r_i+\gamma(1-d_i)\max_a Q_{\bar\theta}(s_i\prime,a)$. A simple objective is $L=(2B)^{-1}\sum_i(Q_\theta(s_i,a_i)-\operatorname{stopgrad}(y_i))^2$.
+
+## Explanation of every symbol
+B is minibatch size, theta online parameters and theta-bar target parameters. d marks true termination, r reward, s-prime successor state and a_i the recorded action. stopgrad treats the target as constant during this update; the half factor simplifies derivative scaling.
+
+## Step-by-step derivation
+Sample a replay minibatch. Compute online action scores for current states and gather the recorded-action values. Compute successor target scores without gradients, take their action maximum and remove future value for terminal transitions. Subtract fixed targets from selected online predictions, apply a loss and update online parameters. Synchronize target state only according to the chosen schedule.
+
+## Solved numerical example
+Two transitions have rewards [1,2], next maximum values [4,100], terminal flags [false,true] and gamma=0.9. Targets are [4.6,2], not [4.6,92]. With current selected predictions [3,3], half-mean squared loss is ((-1.6)^2+1)/4=0.89.
+
+## Python implementation from scratch
+The assertions are independent checks of the worked calculation. Successful execution is silent.
+
+```python
+reward=[1.,2.]; next_max=[4.,100.]; terminal=[False,True]; pred=[3.,3.]
+target=[r+(0. if d else .9*n) for r,n,d in zip(reward,next_max,terminal)]
+loss=sum((p-y)**2 for p,y in zip(pred,target))/(2*len(pred))
+assert abs(target[0]-4.6)<1e-12 and target[1]==2.
+assert abs(loss-.89)<1e-12
+```
+
+## NumPy implementation
+The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+
+```python
+import numpy as np
+Q=np.array([[3.,1.],[0.,3.]])
+actions=np.array([0,1]); selected=Q[np.arange(2),actions]
+np.testing.assert_allclose(selected,[3.,3.])
+reward=np.array([1.,2.]); done=np.array([False,True]); nxt=np.array([4.,100.])
+target=reward+.9*(~done)*nxt
+np.testing.assert_allclose(target,[4.6,2.])
+```
+
+## Professional library implementation
+This complete PyTorch minibatch update uses tiny synthetic state tensors. It tests target detachment and action gathering, not a trained agent or game score.
+
+Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+
+```python optional
+import torch
+torch.manual_seed(2)
+online=torch.nn.Linear(2,2); target=torch.nn.Linear(2,2)
+target.load_state_dict(online.state_dict()); target.eval()
+opt=torch.optim.SGD(online.parameters(),lr=.01)
+states=torch.tensor([[1.,0.],[0.,1.]]); actions=torch.tensor([0,1])
+reward=torch.tensor([1.,2.]); done=torch.tensor([False,True])
+with torch.no_grad(): y=reward+.9*(~done)*target(states).max(dim=1).values
+chosen=online(states).gather(1,actions[:,None]).squeeze(1)
+loss=torch.nn.functional.smooth_l1_loss(chosen,y)
+opt.zero_grad(); loss.backward(); opt.step()
+assert not y.requires_grad and all(p.grad is None for p in target.parameters())
+```
+
+## Output interpretation
+The terminal sample ignores an arbitrarily large successor value. The selected-action array excludes unchosen action columns. The optional update checks that gradients stay out of target parameters.
+
+## Visualization
+```text
+replay minibatch -> online selected Q --------> TD loss -> online update
+               -> detached target max + reward -> fixed target
+                            online -> scheduled target synchronization
+```
+
+Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+
+## Practical implications
+Test terminal handling, action indices and target synchronization before long runs. Log TD losses, returns, exploration, replay coverage and several evaluation seeds. Save both networks and training state for resumption.
+
+## Assumptions
+Actions are finite and discrete, the observation representation is adequate and replay data are compatible with the task. Synthetic minibatches do not establish stable long-run learning.
+
+## Advantages
+Neural approximation supports large observation spaces; replay reuses data and target networks reduce immediate target movement.
+
+## Limitations
+Training can remain unstable and sample-intensive. Reward specification, simulator mismatch and exploration remain unresolved by the architecture.
+
+## Common mistakes
+Backpropagating through target values, fitting every action to the same transition reward, bootstrapping terminal states and reporting a one-step loss as agent performance are incorrect.
+
+## Comparison with alternatives
+Tabular Q-learning stores explicit entries. DQN shares neural parameters; Double DQN modifies max-target bias, while policy-gradient methods optimize a policy through a different objective.
+
+## Coding exercises
+Mark both transitions terminal. Answer: targets become [1,2] regardless of successor outputs. Add this as a regression test.
+
+## Mathematical exercises
+For half-mean squared loss over B samples, what is derivative with respect to selected prediction q_i? Answer: (q_i-y_i)/B because y_i is detached.
+
+## Quiz with answer explanations
+Should target-network outputs receive gradients during the ordinary DQN TD update? A: yes; B: no. Answer B. They are fixed bootstrapping targets for that update.
+
+## Real-world mini-project
+Create an optional CPU DQN for the documented line world, with bounded replay and target synchronization. Deliver tabular baseline comparisons, terminal tests, several seeds and actual evaluation returns. State that toy success does not demonstrate real-world control readiness.
+
+## Interview questions
+Why replay? Answer: reuse data and reduce immediate temporal correlation in minibatches. Why target networks? Answer: slow the changes in bootstrapped targets, without guaranteeing convergence.
+
+## Revision summary
+DQN combines neural Q values with replay and detached target estimates. Check action selection, terminal masks and network synchronization before interpreting learning curves.
+
+## Further reading
+- [DQN paper](https://arxiv.org/abs/1312.5602).
+- [PyTorch DQN tutorial](https://docs.pytorch.org/tutorials/intermediate/reinforcement_q_learning.html).

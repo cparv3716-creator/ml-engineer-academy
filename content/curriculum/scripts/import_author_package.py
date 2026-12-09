@@ -154,6 +154,8 @@ def stage(archive, ownership, destination, root=ROOT):
         require(digest(candidate) == entry['sha256'], 'candidate checksum mismatch')
         require(entry['baseSha256'] is None or isinstance(entry['baseSha256'], str) and re.fullmatch('[a-f0-9]{64}', entry['baseSha256']), 'invalid base checksum')
         source = candidate.decode('utf-8')
+        from lesson_structure import check_lesson_structure
+        check_lesson_structure(source, lesson)
         # Full static MDX/KaTeX validation remains a separate required gate.
         require(source.startswith(f'---\nid: {lid}\n'), 'candidate identity frontmatter')
         require(f'\nstatus: {lesson["status"]}\n' in source, 'candidate cannot change publication status')

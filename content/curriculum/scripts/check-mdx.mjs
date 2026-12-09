@@ -8,6 +8,7 @@ import remarkMath from 'remark-math';
 import remarkFrontmatter from 'remark-frontmatter';
 import rehypeKatex from 'rehype-katex';
 import katex from 'katex';
+import {normalizeDisplayMath} from './static-content.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const manifest = JSON.parse(await readFile(path.join(root, 'manifest.json'), 'utf8'));
@@ -17,6 +18,9 @@ function staticLessonOnly() {
     function visit(node) {
       if (node.type.startsWith('mdx')) {
         throw new Error(`Unexpected executable MDX node ${node.type}: ${node.value ?? node.name ?? ''}`);
+      }
+      if (node.type === 'math' || node.type === 'inlineMath') {
+        katex.renderToString(node.value, {throwOnError:true,strict:'error',trust:false});
       }
       for (const child of node.children ?? []) visit(child);
     }
@@ -28,7 +32,7 @@ async function checkFile(relativePath) {
   if (!sourcePath.startsWith(root + path.sep)) throw new Error('Content path escapes root');
   const source = await readFile(sourcePath, 'utf8');
   try {
-    await compile({value: source, path: sourcePath}, {
+    await compile({value: normalizeDisplayMath(source), path: sourcePath}, {
       remarkPlugins: [remarkFrontmatter, remarkMath, staticLessonOnly],
       rehypePlugins: [[rehypeKatex, {strict: 'error', throwOnError: true}]],
     });

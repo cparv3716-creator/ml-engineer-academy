@@ -1,3 +1,15 @@
+# Current integration rule
+
+Do not rerun publication generators over specialist or Codex upgraded sources.
+The historical authoring procedure below records the original publication, not
+an instruction to overwrite the 226 source overlays. Natural topic-specific
+structures are now accepted; see [validation migration](NATURAL_LESSON_VALIDATION.md)
+and [reviewed imports](SPECIALIST_IMPORT.md). Fixed 29-section layouts remain
+compatible but are not required. Accepted edits must update the canonical source
+snapshot and execution registrations through the reviewed transaction workflow.
+
+---
+
 # Advanced publication authoring contract
 
 Branch `content/advanced-ai` starts at unified main `5d35571`, containing the prior

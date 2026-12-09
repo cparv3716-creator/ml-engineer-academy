@@ -1,3 +1,14 @@
+# Current integration rule
+
+Preserve `46e952a`; do not regenerate the 226 upgraded lessons. The commands in
+the historical procedure below describe their original authoring workflow.
+For incoming specialist edits use [reviewed imports](SPECIALIST_IMPORT.md).
+Natural teaching structures are supported by the [validator migration](NATURAL_LESSON_VALIDATION.md).
+Existing sidecars certify authored data, not browser success; current browser
+findings and provenance will be recorded separately from the legacy tracker.
+
+---
+
 # Interaction v1 authoring and educational review
 
 Sidecars live at `content/curriculum/interactions/<actual-lesson-id>.json` and use

@@ -12,7 +12,8 @@ Branch: `codex/curriculum-quality-integration`, preserved baseline `46e952a`.
 ## Features currently being developed
 
 - Production/browser acceptance of frontend snapshot `34a84a0` on isolated branch `codex/curriculum-engine-test`.
-- Natural lesson validation migration and source-bound quality/provenance tracking.
+- Source-bound quality/provenance tracking and browser evidence review.
+- Completed natural lesson validator migration; legacy headings remain compatible and no sources were rewritten.
 
 ## Pending features
 
@@ -28,9 +29,11 @@ Branch: `codex/curriculum-quality-integration`, preserved baseline `46e952a`.
 
 ## Tests executed
 
-- Initial importer suite: 31 passed (ZIP/path/ownership/sealing, rollback, actual static-MDX and invalid-math rejection). Additional prefix/bomb cases pending rerun.
+- Importer suite: 32 passed, including traversal, ownership, sealing, prefix collisions, compression bombs, drift-safe rollback, actual static-MDX and invalid-math rejection.
 - Opt-in real Docker test: 1 passed, two tiny trusted fixtures checked exact stdout and deliberate ValueError in nonroot containers, no network or mounts.
-- Frontend dependency install succeeded; first production build compiled and typechecked but failed at prerender as recorded above. No production success claimed.
+- Full Python suite at migration: 136 passed, one opt-in Docker test skipped and separately passed. Natural structure regression coverage subsequently expanded.
+- All 226 MDX sources and 557 sidecar equations compiled with direct strict KaTeX validation; 556 trusted core examples re-executed with exact stdout.
+- Frontend builds compile/typecheck but fail prerender: first on matrix-expression autolinks, then on linear-regression missing fence references caused by multiline math parsing. No production success claimed.
 
 ## Integration requirements and decisions
 

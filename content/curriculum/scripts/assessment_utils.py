@@ -1,5 +1,6 @@
 """Consistent machine-readable answer contracts for curated question banks."""
 import re
+from lesson_structure import objective_ids
 
 
 def add_choices(item, correct_letter):
@@ -17,8 +18,7 @@ def check_question(item, lesson_text):
         assert item.get(field), f'missing question field {field}'
     assert item['type'] in ('coding','mathematical','debugging','mcq','output-prediction'), 'unknown question type'
     assert item['difficulty'] in ('beginner','intermediate','advanced'), 'invalid difficulty'
-    objectives = lesson_text.split('## Learning objectives\n',1)[1].split('## Prerequisites\n',1)[0]
-    assert f"`{item['learningObjective']}`" in objectives, 'unknown learning objective'
+    assert item['learningObjective'] in objective_ids(lesson_text), 'unknown learning objective'
     if item['type'] == 'mcq':
         assert len(item.get('options',[])) >= 2, 'MCQ requires explicit options'
         assert len(set(item['options'])) == len(item['options']), 'duplicate MCQ options'

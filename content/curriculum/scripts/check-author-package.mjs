@@ -7,6 +7,7 @@ import remarkFrontmatter from 'remark-frontmatter';
 import rehypeKatex from 'rehype-katex';
 import katex from 'katex';
 import {createHash} from 'node:crypto';
+import {normalizeDisplayMath} from './static-content.mjs';
 const stage = path.resolve(process.argv[2] || '');
 if (!process.argv[2]) throw Error('Usage: node scripts/check-author-package.mjs ABSOLUTE_STAGE');
 const report = JSON.parse(await readFile(path.join(stage, 'report.json'), 'utf8'));
@@ -38,7 +39,7 @@ for (const lesson of bundle.lessons) {
   const source = await readFile(target);
   const sha256 = createHash('sha256').update(source).digest('hex');
   if (sha256 !== lesson.sha256) throw Error('Candidate changed; restage edited packages');
-  await compile({value: source.toString('utf8'), path: target}, {
+  await compile({value: normalizeDisplayMath(source.toString('utf8')), path: target}, {
     remarkPlugins: [remarkFrontmatter, remarkMath, staticOnly],
     rehypePlugins: [[rehypeKatex, {throwOnError: true, strict: 'error', trust: false}]],
   });

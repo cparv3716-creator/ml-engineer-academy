@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
 import { test, expect, type Page, type Locator } from "@playwright/test";
 import { openPage } from "./support";
 const route = "/lessons/deep-learning-backpropagation-and-chain-rule";
@@ -273,7 +275,19 @@ test("authored assessment browser selects real curriculum question IDs", async (
     .getByLabel("Assessment lesson")
     .selectOption("deep-learning-backpropagation-and-chain-rule");
   const quiz = page.locator('[data-question-id="backprop-quiz"]');
-  await quiz.getByLabel("no", { exact: true }).check();
+  const bankRoot = path.join(
+    process.env.CURRICULUM_TEST_ROOT || process.cwd(),
+    "content/curriculum/quizzes",
+  );
+  const question = readdirSync(bankRoot)
+    .filter((f) => f.endsWith(".json"))
+    .flatMap((f) => {
+      const data = JSON.parse(readFileSync(path.join(bankRoot, f), "utf8"));
+      return Array.isArray(data) ? data : [];
+    })
+    .find((q) => q.id === "backprop-quiz");
+  expect(question).toBeDefined();
+  await quiz.getByRole("radio").nth(question.correctOption).check();
   await quiz.getByRole("button", { name: "Check answer" }).click();
   await expect(quiz.getByRole("status")).toContainText("Correct.");
   await page.getByLabel("Assessment lesson").selectOption("python-variables");

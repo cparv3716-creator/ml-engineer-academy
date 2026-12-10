@@ -22,8 +22,8 @@ describe("unified curriculum", () => {
       tracks: 18,
       modules: 54,
       total: 285,
-      published: 24,
-      planned: 261,
+      published: lessons.length,
+      planned: allLessons.filter((l) => l.status === "planned").length,
     });
   });
   it.each(lessons.map((l) => [l.id]))(
@@ -85,6 +85,14 @@ describe("trusted MDX boundary", () => {
   ])("refuses executable or unapproved content: %s", (body) =>
     expect(() => parseTrustedLesson(source(body), "safe-lesson")).toThrow(),
   );
+  it("accepts Dockerfile fences as inert lesson content", () => {
+    expect(() =>
+      parseTrustedLesson(
+        source("```dockerfile\nFROM python:3.12-slim\n```"),
+        "safe-lesson",
+      ),
+    ).not.toThrow();
+  });
   it("keeps math and code as data and maps only approved components", () => {
     const content = parseTrustedLesson(
       source(

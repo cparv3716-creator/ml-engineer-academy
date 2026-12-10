@@ -16,10 +16,11 @@ async function initializeRuntime() {
   }
   throw lastError;
 }
-self.onmessage = async ({ data: { code, stdin } }) => {
+self.onmessage = async ({ data: { code, stdin, isolated } }) => {
   const start = performance.now();
   let stdout = "",
     stderr = "";
+  let globals;
   try {
     if (!runtime) {
       self.postMessage({ status: "loading" });
@@ -42,12 +43,15 @@ self.onmessage = async ({ data: { code, stdin } }) => {
     runtime.setStdin({
       stdin: () => (index < lines.length ? lines[index++] : null),
     });
-    await runtime.loadPackagesFromImports(code);
+    self.postMessage({status:'progress',message:'Resolving browser-compatible Python packages…'});
+    await runtime.loadPackagesFromImports(code,{messageCallback:message=>self.postMessage({status:'progress',message})});
     if (/matplotlib/.test(code))
       await runtime.runPythonAsync(
         'import matplotlib\nmatplotlib.use("Agg")\n',
       );
-    const value = await runtime.runPythonAsync(code);
+    if(isolated)globals=runtime.runPython("dict(__name__='__main__')");
+    self.postMessage({status:'progress',message:'Executing Python…'});
+    const value = await runtime.runPythonAsync(code,globals?{globals}:undefined);
     const artifacts = [];
     if (
       value &&
@@ -60,6 +64,10 @@ self.onmessage = async ({ data: { code, stdin } }) => {
         data: preview.to_json.callKwargs({ orient: "split" }),
       });
       preview.destroy();
+    } else if(value&&typeof value.tolist==='function'&&typeof value.shape!=='undefined'&&Number(value.size)<=400){
+      const values=value.tolist(),shape=value.shape;
+      artifacts.push({type:'array',data:JSON.stringify({shape:shape.toJs(),values:values.toJs?values.toJs():values},(_,v)=>typeof v==='bigint'?v.toString():typeof v==='number'&&!Number.isFinite(v)?String(v):v)});
+      values.destroy?.();shape.destroy?.();
     } else if (value !== undefined && value !== null) {
       stdout +=
         String(value).slice(0, Math.max(0, 1000000 - stdout.length)) + "\n";
@@ -93,5 +101,5 @@ self.onmessage = async ({ data: { code, stdin } }) => {
       execution_time_ms: performance.now() - start,
       artifacts: [],
     });
-  }
+  } finally {globals?.destroy();}
 };

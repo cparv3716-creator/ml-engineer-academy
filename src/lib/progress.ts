@@ -9,6 +9,7 @@ export interface Progress {
   goal: number;
   projects: Record<string, string[]>;
   revision: Record<string, string>;
+  sectionViews?: Record<string, string[]>;
 }
 export const emptyProgress: Progress = {
   version: 1,
@@ -57,6 +58,17 @@ export function parseProgress(raw: string | null): Progress {
     throw new Error("Saved progress has an unsupported format.");
   const record = (v: unknown): v is Record<string, unknown> =>
     !!v && typeof v === "object" && !Array.isArray(v);
+  if (
+    p.sectionViews !== undefined &&
+    (!record(p.sectionViews) ||
+      !Object.values(p.sectionViews).every(
+        (v) =>
+          Array.isArray(v) &&
+          v.length <= 100 &&
+          v.every((s) => typeof s === "string" && s.length <= 300),
+      ))
+  )
+    throw new Error("Saved section progress is malformed.");
   if (
     !record(p.notes) ||
     !record(p.scores) ||

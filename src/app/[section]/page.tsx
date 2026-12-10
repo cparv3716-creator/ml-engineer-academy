@@ -1,4 +1,6 @@
 import { notFound } from "next/navigation";
+import { publishedQuestionBank } from "@/lib/lesson-interactions.server";
+import { AssessmentBrowser } from "@/components/interactive/assessment-browser";
 import { Academies, Roadmap, Assessments } from "@/components/learning";
 import { Studio } from "@/components/studio";
 import { Notebook } from "@/components/notebook";
@@ -40,6 +42,8 @@ export default async function Page({
   searchParams: Promise<{ lab?: string }>;
 }) {
   const { section } = await params;
+  if (section === "assessments")
+    return <AssessmentBrowser questions={await publishedQuestionBank()} />;
   if (section === "visualizations") {
     const { lab } = await searchParams;
     return (

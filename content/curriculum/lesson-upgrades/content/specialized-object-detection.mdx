@@ -1,50 +1,193 @@
 ---
 id: specialized-object-detection
-title: "Object detection: boxes, overlap and matching rules"
+title: "Object detection"
 status: published
 ---
 
-# Object detection: boxes, overlap and matching rules
-
-## Introduction
-Object detection predicts object instances with class scores and spatial boxes. It adds localization, duplicate handling and matching rules beyond image classification. Small box calculations make the evaluation protocol understandable before using a detector framework.
-
-## Learning objectives
-- `specialized-object-detection-apply`: compute intersection-over-union, apply simple nonmaximum suppression and distinguish localization from class confidence.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `specialized-cnn-classification`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Object detection
 
-## Why the concept exists
-An image label cannot answer where multiple objects are located. Detection represents separate instances and supports tasks such as inventory counting, inspection and scene understanding.
+## 1. Predict instances and locations, not just image labels
 
-## Real-world motivation
-A warehouse camera may need to locate several packages. Missing a partially occluded package and drawing duplicate boxes around one package are different errors that a single image-level accuracy score cannot capture.
+A warehouse image contains three packages. A classifier saying “package” cannot tell the inventory system how many or where. An object detector predicts a set of instances, each usually with a class, confidence score and bounding box. Localization and duplicate handling are additional problems. A high score on a poorly placed box is not a correct detection.
 
-## Intuitive explanation
-A detector proposes rectangles and labels. Evaluation asks whether each rectangle matches an unmatched true object of the correct class closely enough. Duplicate proposals are not extra correct detections.
+You will understand box coordinate conventions and transforms, derive intersection over union (IoU), implement class-aware nonmaximum suppression (NMS) and one-to-one matching, and calculate a transparent AP example. Review CNN classification; the following experiments test mechanics on authored rectangles, not a trained detector or benchmark.
 
-### Guided teaching lab
+```text
+image -> feature backbone -> candidate locations / queries -> box & class heads
+       -> coordinate mapping and duplicate policy -> scored detections
+       -> class + IoU + one-to-one match to annotations -> precision / recall / AP
+```
 
-Detection predicts both identity and location. Box comparison needs a coordinate convention before overlap or matching can be meaningful.
+Two-stage detectors propose regions and then refine/classify them. One-stage detectors predict boxes and scores directly over feature locations or anchors. Set-prediction detectors use learned queries and matching-based training, and may not need ordinary NMS. A feature pyramid can help represent objects at several scales. Architectures differ in assignment, box parameterization and loss; common objectives combine class loss and localization loss (e.g., coordinate regression and IoU-family losses), with weighting and normalization defined by the training framework. Annotation quality, class definitions, ignored/crowd regions and occlusion policies matter. This lesson does not implement a complete training architecture.
 
-## Detailed theory
-State box coordinates explicitly: this lab uses continuous [x1,y1,x2,y2] with width x2-x1 and no inclusive-pixel plus one. IoU compares intersection area with union area. Nonmaximum suppression keeps a high-score box and removes sufficiently overlapping lower-score boxes, usually per class. It is a heuristic and can suppress nearby real objects. Detection evaluation matches predictions to ground truth under score order, class and overlap thresholds; AP summarizes a precision-recall curve and varies by benchmark interpolation and thresholds. One-stage and two-stage architectures differ in proposal/scoring organization, while newer set-prediction systems can use different duplicate handling.
+## 2. Coordinate contracts and IoU
 
-### Guided teaching lab
+Use continuous corner coordinates `[x1,y1,x2,y2]`, where x denotes horizontal position, y vertical position, and $x_2>x_1,y_2>y_1$. Width $w=x_2-x_1$, height $h=y_2-y_1$, area $wh$; no inclusive-pixel `+1`. Some datasets use `[x,y,width,height]`, normalized corners or center-size. To convert center coordinates $(c_x,c_y,w,h)$ to corners, subtract and add half widths/heights: $x_1=c_x-w/2$, $x_2=c_x+w/2$, similarly for y. Validate positive dimensions, finite coordinates and expected image bounds. If preprocessing scales x,y by $s_x,s_y$ and adds padding $p_x,p_y$, transform every corner by $x'=s_xx+p_x,y'=s_yy+p_y$; inverse by subtracting padding and dividing by positive scale. Crop may clip/remove objects; preserve label semantics.
 
-This fixture uses continuous corners x1,y1,x2,y2, with no inclusive-pixel plus one. IoU divides intersection by union. Class-aware score-ordered matching and NMS serve different purposes; NMS is a duplicate-suppression heuristic and can remove nearby genuine objects.
+For boxes A,B, intersection horizontal span is the smaller right endpoint minus larger left endpoint, clamped at zero:
 
-## Mathematical formulation
-$IoU(A,B)=|A\cap B|/(|A|+|B|-|A\cap B|)$. Intersection width is $\max(0,\min(x_{2A},x_{2B})-\max(x_{1A},x_{1B}))$, with the analogous height.
+$$w_I=\max(0,\min(x_{2A},x_{2B})-\max(x_{1A},x_{1B})).$$
 
-## Explanation of every symbol
-A,B are valid boxes, vertical bars denote geometric area and x1,x2 horizontal lower/upper coordinates. y coordinates define height similarly. IoU lies between zero and one for valid positive-area boxes; degenerate boxes require an explicit rejection or convention.
+Similarly $h_I$ using y. Intersection $I=w_Ih_I$, union $U=|A|+|B|-I$ because intersection otherwise counted twice. Then
 
-## Step-by-step derivation
+$$\operatorname{IoU}(A,B)=\frac{I}{U}.$$
+
+For positive-area valid boxes, $U>0$ and $0\le I\le U$, so IoU in [0,1]. Identical boxes give 1, disjoint or edge-touching give 0. Original fixture A=[0,0,2,2], B=[1,1,3,3]. Both areas 4; overlap width 1 and height 1; $I=1,U=4+4-1=7$, IoU=1/7≈0.142857. It fails an IoU≥0.5 match even if class is correct. Two area-four boxes overlapping by area two have IoU=2/6=1/3. Coordinate error and class confidence are different quantities.
+
+## 3. Suppression versus evaluation matching
+
+NMS sorts by descending score, selects the highest, suppresses lower-score boxes of the same class whose IoU with the selected box exceeds a threshold, and repeats. Define `>` versus `>=` and tie-breaking. It is a heuristic: two nearby real objects can overlap, so aggressive suppression may reduce recall; weak suppression may leave duplicates. Class-aware NMS does not suppress different-class boxes merely for overlap. Soft-NMS and set prediction use other duplicate policies. An NMS threshold is not the evaluation matching threshold.
+
+During evaluation at a specified class and IoU threshold, sort predictions by descending score across evaluated images (with deterministic ties). For each, find the best-IoU eligible unmatched annotation in that image and class; match if IoU meets threshold. A matched prediction is a true positive, otherwise false positive (including duplicate). A missed annotation is a false negative. Real benchmarks handle crowd, ignored/difficult labels, maximum detections, areas and tie policy in specific ways. Follow the official evaluator; the toy algorithm below assumes none of those complications.
+
+At rank k, cumulative true positives TP_k, false positives FP_k and total gold objects G yield
+
+$$P_k=\frac{TP_k}{TP_k+FP_k},\qquad R_k=\frac{TP_k}{G}.$$
+
+For two gold objects and ranked outcomes `[TP,FP,TP]`, precision sequence [1,1/2,2/3], recall [1/2,1/2,1]. A simple average-precision convention sums precision at each recall increase (noninterpolated step AP):
+
+$$AP=\sum_k(R_k-R_{k-1})P_k=\tfrac12\cdot1+\tfrac12\cdot\tfrac23=\tfrac56\approx0.8333.$$
+
+Interpolation and threshold averaging differ by benchmark. COCO AP averages over IoU thresholds .50,.55,...,.95 and applies its specified sampling/interpolation and ignored-region rules; the toy AP is not COCO AP. Report exact protocol and per-class AP; averaging classes requires a defined absent-class policy. Small/occluded object slices often reveal failures hidden in overall mean.
+
+## 4. Implement IoU, suppression and matching
+
+### Pure Python: exact overlap and class-aware NMS
+
+No dependencies. Validate finite positive-area boxes. Use deterministic score/index ties. Keep a candidate if no already selected same-class box overlaps above threshold. The original duplicate fixture has identical first two boxes and a disjoint third; an additional identical different-class box demonstrates class-aware behavior.
+
+```python
+import math
+def area(b):
+    if len(b)!=4 or not all(math.isfinite(x) for x in b) or b[2]<=b[0] or b[3]<=b[1]:raise ValueError('invalid box')
+    return (b[2]-b[0])*(b[3]-b[1])
+def iou(a,b):
+    aa,bb=area(a),area(b)
+    w=max(0,min(a[2],b[2])-max(a[0],b[0]));h=max(0,min(a[3],b[3])-max(a[1],b[1]));i=w*h
+    return i/(aa+bb-i)
+def nms(boxes,scores,classes,threshold):
+    if not(len(boxes)==len(scores)==len(classes)) or not 0<=threshold<=1:raise ValueError('invalid input')
+    keep=[]
+    for j in sorted(range(len(boxes)),key=lambda i:(-scores[i],i)):
+        area(boxes[j])
+        if all(classes[j]!=classes[i] or iou(boxes[j],boxes[i])<=threshold for i in keep):keep.append(j)
+    return keep
+print('original IoU',round(iou([0,0,2,2],[1,1,3,3]),6))
+boxes=[[0,0,2,2],[0,0,2,2],[3,3,4,4],[0,0,2,2]];s=[.9,.8,.7,.6];c=[0,0,0,1]
+print('same class',nms(boxes[:3],s[:3],c[:3],.5));print('class aware',nms(boxes,s,c,.5))
+assert nms(boxes,s,c,.5)==[0,2,3] and iou(boxes[0],boxes[2])==0
+try:iou([0,0,0,2],boxes[0])
+except ValueError as e:print('caught',e)
+```
+
+**Expected output (verified locally):**
+
+    original IoU 0.142857
+    same class [0, 2]
+    class aware [0, 2, 3]
+    caught invalid box
+
+The second duplicate is removed only within the same class. The different-class box remains. Finite positive-area checking rejects the deliberate degenerate input. Real NMS should also validate finite scores and label/threshold policies; this teaching fixture uses valid scores. Use optimized implementation for large workloads.
+
+### NumPy: greedy one-to-one matching and AP with a real diagram
+
+Requires NumPy and Matplotlib. One image, one class, two true rectangles. The ranked predictions include a high-confidence correct box, a duplicate, a second correct box and a disjoint false detection. We preserve original geometric convention; vectorized overlap computes one prediction against all annotations. Mark a truth object matched only once, then derive actual precision/recall and toy AP. Plot predicted boxes with index labels and the precision-recall points. No detector model is called.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+gold=np.array([[0.,0.,2.,2.],[3.,0.,5.,2.]])
+boxes=np.array([[0.,0.,2.,2.],[.1,.1,2.1,2.1],[3.,0.,5.,2.],[2.,3.,3.,4.]])
+scores=np.array([.95,.9,.8,.7]);order=np.argsort(-scores,kind='stable');matched=set();tp=[]
+def overlaps(b,g):
+    lo=np.maximum(b[:2],g[:,:2]);hi=np.minimum(b[2:],g[:,2:]);inter=np.prod(np.maximum(hi-lo,0),axis=1)
+    return inter/(np.prod(b[2:]-b[:2])+np.prod(g[:,2:]-g[:,:2],axis=1)-inter)
+for j in order:
+    v=overlaps(boxes[j],gold);eligible=[i for i in range(len(gold)) if i not in matched and v[i]>=.5]
+    if eligible:i=max(eligible,key=lambda i:(v[i],-i));matched.add(i);tp.append(1)
+    else:tp.append(0)
+    print('rank',len(tp),'IoUs',np.round(v,3).tolist(),'TP' if tp[-1] else 'FP')
+T=np.cumsum(tp);P=T/np.arange(1,len(tp)+1);R=T/len(gold);ap=float(np.sum(np.diff(np.r_[0,R])*P))
+print('precision',np.round(P,3).tolist(),'recall',R.tolist(),'step AP',round(ap,6))
+assert tp==[1,0,1,0] and abs(ap-5/6)<1e-12
+fig,ax=plt.subplots(1,2,figsize=(9,3.6))
+for x1,y1,x2,y2 in gold:ax[0].add_patch(Rectangle((x1,y1),x2-x1,y2-y1,fill=False,lw=3,color='black'))
+for i,(x1,y1,x2,y2) in enumerate(boxes):
+    ax[0].add_patch(Rectangle((x1,y1),x2-x1,y2-y1,fill=False,ls='--',lw=2,color='tab:blue' if tp[i] else 'tab:red'));ax[0].text(x1+.15,y1+.35+i*.15,str(i+1),color='tab:blue' if tp[i] else 'tab:red')
+ax[0].set_xlim(-.4,5.5);ax[0].set_ylim(-.4,4.5);ax[0].invert_yaxis();ax[0].set_aspect('equal');ax[0].set_title('black gold; dashed predictions')
+ax[1].plot(R,P,'o-');ax[1].set(xlim=(0,1.05),ylim=(0,1.05),xlabel='recall',ylabel='precision',title='ranked prediction points');fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    rank 1 IoUs [1.0, 0.0] TP
+    rank 2 IoUs [0.822, 0.0] FP
+    rank 3 IoUs [0.0, 1.0] TP
+    rank 4 IoUs [0.0, 0.0] FP
+    precision [1.0, 0.5, 0.667, 0.5] recall [0.5, 0.5, 1.0, 1.0] step AP 0.833333
+
+At rank two the duplicate has high overlap but the corresponding truth object was already matched, so it is false positive. Rank four adds no recall and no area under this step AP convention. For several images and classes, compute class-wise scores across images with eligible matches restricted to each image; use official benchmark evaluator for real reports. The plotted dashed boxes coincide in places with gold; labels and colors mark each prediction. The curve shows points, not a claimed benchmark interpolation.
+
+### Torchvision: independent optimized NMS and pairwise IoU
+
+Requires compatible native CPU PyTorch and Torchvision. The actual installed library is used, no weights or files downloaded. `nms` is ordinary single-class suppression; `batched_nms` groups by class. `box_iou` returns shape `(N,M)` for two sets.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torchvision.ops import nms,batched_nms,box_iou
+b=torch.tensor([[0.,0.,2.,2.],[0.,0.,2.,2.],[3.,3.,4.,4.],[0.,0.,2.,2.]])
+s=torch.tensor([.9,.8,.7,.6]);c=torch.tensor([0,0,0,1])
+print('NMS',nms(b[:3],s[:3],.5).tolist());print('class-aware',batched_nms(b,s,c,.5).tolist())
+v=box_iou(b[:1],torch.tensor([[1.,1.,3.,3.]]));print('pairwise IoU',round(v.item(),6),'shape',tuple(v.shape))
+assert batched_nms(b,s,c,.5).tolist()==[0,2,3]
+torch.testing.assert_close(v,torch.tensor([[1/7]]))
+```
+
+**Expected output (verified locally):**
+
+    NMS [0, 2]
+    class-aware [0, 2, 3]
+    pairwise IoU 0.142857 shape (1, 1)
+
+If library imports fail, check matching Torch/Torchvision wheels and device support; no API or pretrained weights needed here. Identical-score ties may vary by backend, so avoid claiming exact tie order without contract. Use a deliberate coordinate test before interpreting model AP.
+
+## 5. Exercises and application
+
+**1. Geometry.** A=[0,0,2,2], B=[1,0,3,2]. Intersection width 1,height2, area2; each area4; union6; IoU1/3. At threshold≥0.5 no match. Disjoint boxes IoU0, identical valid boxes 1.
+
+**2. Resize.** Scale a box [2,4,6,8] by .5 both axes then pad x=3,y=1: transformed [4,3,6,5]. Invert: subtract pads -> [1,2,3,4], divide by .5 -> original. Keep coordinate convention and clip only under intended crop rules.
+
+**3. Duplicate.** One true object and three overlapping same-class predictions. Under ordinary one-to-one matching, at most one TP, others FP. Precision after all three is 1/3 and recall 1 if one matches. NMS is pre-evaluation, not a license to count duplicates.
+
+**4. AP.** Three true objects, ranked outcomes [FP,TP,TP]. Precision [0,1/2,2/3], recall [0,1/3,2/3]. Toy step AP $(1/3)(1/2)+(1/3)(2/3)=7/18\approx0.3889$. The missed third truth prevents recall reaching one.
+
+**5. Debug.** A model AP drops after switching resize library. Inspect box transforms and inverse mapping, x/y axis order, inclusive vs continuous coordinates, scale/pad, class mapping, threshold and NMS grouping. Verify a known rectangle returns to original coordinates. Then inspect actual images and benchmark-specific matching.
+
+**6. Mini-project.** Extend the NumPy evaluation with multiple images, class labels and different IoU thresholds. Group truth and prediction IDs by image/class, rank scores consistently and track matched IDs separately. Report per-class PR/AP under declared toy protocol, compare NMS policies on nearby real-instance fixtures, and use the official evaluator for dataset scores. The included lab implements the core one-class matching and AP completely; no claimed detector accuracy.
+
+**Interview:** Why class-aware NMS? Different classes can genuinely overlap. Why does AP depend on threshold? A tighter IoU requirement changes TP assignments. How do detection and segmentation differ? Boxes versus precise pixel regions. **Revision:** define coordinates, verify IoU, apply duplicate policy, match one-to-one and report benchmark-specific metrics.
+
+## References
+
+- [Torchvision NMS](https://docs.pytorch.org/vision/stable/generated/torchvision.ops.nms.html)
+- [Torchvision box IoU](https://docs.pytorch.org/vision/stable/generated/torchvision.ops.box_iou.html)
+- [COCO detection evaluation](https://cocodataset.org/#detection-eval)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-object-detection-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Find the overlapping horizontal and vertical spans, clamp negative spans to zero and multiply to get intersection area. Add box areas and subtract intersection once to get union. Divide intersection by union. Then apply the chosen class-aware matching or suppression policy rather than treating overlap alone as a correct prediction.
 
 ### Guided mathematical steps
@@ -61,15 +204,21 @@ $$A_I=1\cdot1=1,\quad A_A=A_B=4$$
 
 $$\mathrm{IoU}=A_I/(A_A+A_B-A_I)=1/7$$
 
-## Solved numerical example
+### Solved numerical example
+
 Boxes [0,0,2,2] and [1,1,3,3] each have area four and intersect in area one. Union is seven and IoU=1/7. An IoU threshold of 0.5 would not match them even if their predicted classes agree.
 
 ### Guided teaching lab
 
 Boxes [0,0,2,2] and [1,1,3,3] each have area four. Shared width and height are one, intersection one, union four+four-one=seven, IoU 1/7. A 0.5 overlap threshold therefore does not match them. The independent NMS fixture removes its lower-score duplicate, retaining a disjoint box.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Boxes use the stated continuous coordinate convention and positive area. The duplicate fixture is one-class; actual benchmarks have additional matching rules.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def iou(a, b):
@@ -84,26 +233,6 @@ assert abs(iou([0, 0, 2, 2], [1, 1, 3, 3]) - 1 / 7) < 1e-12
 assert iou([0, 0, 2, 2], [0, 0, 2, 2]) == 1.0
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `iou(a, b)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Test `any((box[2] <= box[0] or box[3] <= box[1] for box in (a, b)))` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 3: Raise `ValueError('invalid box')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `w`. Call `max` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `h`. Call `max` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `inter`. This expression uses `multiply` on `w` and `h`; grouping and shapes determine the mathematical operation.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `area`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 8: Return `inter / (area(a) + area(b) - inter)` to the caller and stop this function call; later statements in this call do not run.
-- Line 9: Check the independently stated condition `abs(iou([0, 0, 2, 2], [1, 1, 3, 3]) - 1 / 7) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 10: Check the independently stated condition `iou([0, 0, 2, 2], [0, 0, 2, 2]) == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 # Identical first two boxes: keep the highest scored; third is disjoint.
 import numpy as np
@@ -114,101 +243,3 @@ assert order.tolist() == [0, 1, 2]
 kept = [0, 2]
 assert len(kept) == 2 and scores[kept[0]] == 0.9
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Author note: Identical first two boxes: keep the highest scored; third is disjoint.
-- Line 2: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `boxes`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `scores`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `order`. Call `np.argsort` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Check the independently stated condition `order.tolist() == [0, 1, 2]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `kept`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 8: Check the independently stated condition `len(kept) == 2 and scores[kept[0]] == 0.9`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Torchvision implements optimized NMS. It requires compatible PyTorch/Torchvision builds; class grouping is the caller's responsibility for ordinary nms.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-import torch
-from torchvision.ops import nms
-boxes=torch.tensor([[0.,0.,2.,2.],[0.,0.,2.,2.],[3.,3.,4.,4.]])
-scores=torch.tensor([.9,.8,.7])
-assert nms(boxes,scores,.5).tolist()==[0,2]
-```
-
-### Guided code walkthroughs
-
-**Optional framework example 1: read before executing.**
-
-- Line 1: Execute `import torch` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from torchvision.ops import nms` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `boxes`. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `scores`. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Check the independently stated condition `nms(boxes, scores, 0.5).tolist() == [0, 2]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-IoU verifies coordinate arithmetic. The NMS fixture illustrates duplicate suppression only, not a trained detector or AP measurement. The selected result assumes all supplied boxes belong to one class.
-
-## Visualization
-```text
-image -> instance proposals / set predictions -> box + class scores -> duplicate policy -> matched evaluation
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Keep resize and box transformations synchronized. Report benchmark definitions, per-class AP and small/occluded-object slices. Annotate difficult or ignored regions under a consistent policy.
-
-## Assumptions
-Boxes use the stated continuous coordinate convention and positive area. The duplicate fixture is one-class; actual benchmarks have additional matching rules.
-
-## Advantages
-Detection identifies and counts separate instances while providing inspectable spatial predictions.
-
-## Limitations
-Annotation is expensive and ambiguous under occlusion. Box overlap does not capture precise object shape, and suppression can merge nearby instances.
-
-## Common mistakes
-Mixing center-width and corner coordinates, adding an unexplained plus one, suppressing across classes and counting several predictions for one object as several true positives inflate errors or scores.
-
-### Guided teaching lab
-
-Do not add inclusive pixel units to these continuous box areas. AP depends on benchmark interpolation/thresholds. Compatible Torch/Torchvision binaries are required for the optional NMS code, which is not executed here.
-
-## Comparison with alternatives
-Classification labels the image, detection labels instances with boxes and segmentation assigns finer spatial masks. Choose labels and metrics according to the application.
-
-## Coding exercises
-Evaluate two disjoint unit boxes. Answer: intersection is zero and IoU is zero. Add a test for identical boxes and reject a zero-area box.
-
-### Guided teaching lab
-
-Test disjoint and identical boxes. Hint 1: clamp negative intersection widths/heights to zero. Hint 2: compute union separately. Worked solution: disjoint unit boxes give zero, identical nondegenerate boxes one; reject a zero-area box before division. Keep coordinate and class policies fixed when comparing metrics.
-
-## Mathematical exercises
-Two area-four boxes overlap by area two. What is IoU? Answer: 2/(4+4-2)=1/3, not overlap divided by one box area.
-
-## Quiz with answer explanations
-Can duplicate detections of the same true object all count as correct matches under ordinary one-to-one evaluation? A: yes; B: no. Answer B. After one match, extra detections are duplicates under the specified protocol.
-
-## Real-world mini-project
-Build a synthetic box-evaluation tool with ground-truth rectangles and scored predictions. Deliver coordinate validation, IoU, greedy one-to-one matching, duplicate tests and precision-recall points. A pretrained detector extension must label downloads and measured inference separately.
-
-## Interview questions
-Why class-aware NMS? Answer: overlapping boxes of different classes may represent different valid objects. Why report overlap thresholds? Answer: stricter localization changes which predictions match.
-
-## Revision summary
-Detection correctness depends on coordinates, overlap, class, duplicates and matching protocol. Verify small numerical cases before interpreting AP.
-
-## Further reading
-- [Torchvision NMS](https://docs.pytorch.org/vision/stable/generated/torchvision.ops.nms.html).
-- [COCO detection evaluation](https://cocodataset.org/#detection-eval).

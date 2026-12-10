@@ -1,58 +1,203 @@
 ---
 id: nlp-generative-rag-evaluation
-title: "RAG evaluation: separate retrieval from answer quality"
+title: "RAG evaluation"
 status: published
 ---
 
-# RAG evaluation: separate retrieval from answer quality
-
-## Introduction
-Retrieval-augmented generation retrieves evidence and supplies it to a language model. A fluent answer can still be unsupported, and a correct retriever can still feed a generator that ignores evidence. Evaluate the stages separately. This lesson implements a small retrieval evaluation; it does not call or simulate a language model.
-
-## Learning objectives
-- `rag-eval-apply`: compute recall at k from relevance judgments and distinguish retrieval, grounding and task success.
-- Design an evaluation set that includes unanswerable questions, conflicting sources and prompt injection attempts.
-
-## Prerequisites
 Required lesson IDs: `nlp-generative-chunking-and-retrieval`, `evaluation-train-validation-test-splitting`.
 
-Python sets, NumPy vectors and the idea of training/validation separation. A document is a source; a chunk is a retrievable portion; a query requests information. Generation, embeddings and vector databases have separate planned lessons.
+# RAG evaluation
 
-## Why the concept exists
-Language models can produce plausible unsupported text. Retrieval can make relevant evidence available but does not guarantee that an answer uses it faithfully. An end-to-end score alone hides whether failure began with ingestion, retrieval, reranking or generation.
+## 1. Measure the stage that actually failed
 
-## Real-world motivation
-A documentation assistant must answer using the right product version and cite the supporting passage. A high similarity score against an obsolete document is insufficient. A user may also ask a question the corpus cannot answer; abstention is a useful outcome.
+Suppose a documentation assistant answers with an outdated installation instruction. It might have retrieved the wrong version, discarded the correct chunk during context packing, misunderstood the correct source, or invented a citation. A single end-to-end score cannot identify which repair is necessary. Retrieval-augmented generation (RAG) has several stages, and each needs a testable contract.
 
-## Intuitive explanation
-First ask whether the needed page reached the reader's desk. Then ask whether the reader answered correctly from it. Grading only the final sentence cannot tell which stage needs repair.
+After this lesson you can compute recall, precision, RR and graded nDCG; explain macro versus pooled aggregation; distinguish relevance, answer correctness, claim support, citation validity and abstention; construct a versioned evaluation set; and run a retrieval evaluation without pretending to call a generator. Review the earlier train/validation/test splitting and chunking lessons. We use small authored fixtures with explicit labels, not benchmark claims.
 
-### Guided teaching lab
+```text
+source/version -> chunks -> candidates -> final rank -> delivered context -> answer
+                    |           |            |              |                |
+                 coverage    recall       MRR/nDCG      evidence recall   support, correctness
+```
 
-Evaluate retrieval and answers separately. A retrieved set may cover evidence while a generated answer misstates it, or an answer may be supported by one source yet omit another required fact.
+The generator can be correct by chance while retrieval fails; it can also be wrong despite perfect retrieval. Record the exact query, candidate IDs, final IDs, context and source revisions, answer, configuration and latency. Preserve permissions and protect sensitive logs. Unanswerable cases require separate measurements of false evidence selection and whether the system abstains appropriately.
 
-## Detailed theory
-An evaluation record should contain a query, answerability label, relevant chunk/source IDs, reference answer where appropriate, corpus version and grading rubric. Keep development queries separate from a final evaluation set. Sample real intended use cases where permitted and remove private data. Track language, topic, difficulty and document freshness.
+## 2. Define a relevance rubric before calculating numbers
 
-Retrieval metrics include recall@k, precision@k, reciprocal rank and graded nDCG. Different metrics answer different questions: recall measures coverage of known relevant items; reciprocal rank emphasizes the first useful hit. Chunk overlap can inflate counts, so choose whether relevance is defined at chunk or source level.
+For query $q$, let $R_q$ denote the set of distinct judged relevant IDs. Let $S_{q,k}$ be the set formed by the first $k$ unique returned IDs (or fewer if fewer available). The desired relevance unit might be a chunk ID, source ID, or unique evidence fact; specify it. One policy fact repeated in overlapping chunks should not count as multiple independent facts. An unjudged document is not necessarily irrelevant: treat labels as a finite evaluation annotation, inspect unknown judgments and improve coverage.
 
-For answers, evaluate correctness, evidence support, citation accuracy, completeness, abstention and task-specific harms. Human review of a representative sample is useful. Automated judges need a documented rubric, calibration against human judgments and uncertainty reporting; the judge itself can be biased or vulnerable to injected text. Also measure latency, throughput and cost under a declared workload.
+$$\operatorname{Recall@k}(q)=\frac{|R_q\cap S_{q,k}|}{|R_q|},\qquad |R_q|>0.$$
 
-### Guided teaching lab
+The numerator counts recovered relevant IDs. Precision among actual returned results is
 
-Specify relevance unit, answerability policy and corpus revision. Macro averages give each query equal weight; pooled recall weights by relevant-evidence count. Unanswerable queries require a separate abstention task rather than a zero denominator. Judge models need calibration and cannot certify themselves.
+$$\operatorname{Precision@k}(q)=\frac{|R_q\cap S_{q,k}|}{|S_{q,k}|},\qquad |S_{q,k}|>0.$$
 
-## Mathematical formulation
-For query $q$, relevant IDs $R_q$ and the top-k retrieved IDs $S_{q,k}$:
+Another common convention divides by $k$ even if fewer items return (missing slots count as misses). Declare which you use; here we use actual returned count and report empty-result precision as undefined. For one fixed unique ranking, recall is nondecreasing in k: $S_{q,k}\subseteq S_{q,k+1}$ means intersection size cannot shrink while the denominator stays fixed. Precision can decrease as nonrelevant items are appended. A ranking rebuilt for every k need not satisfy the nested-set assumption.
 
-$$\operatorname{Recall@k}(q)=\frac{|R_q\cap S_{q,k}|}{|R_q|}.$$
+Let $r_*$ be the one-based first relevant rank in the evaluated cutoff. RR is $1/r_*$, otherwise zero. MRR is its macro average. For graded relevance $g_i$ at rank $i$,
 
-For queries with at least one relevant item, macro-average the per-query recalls: $\bar r=(1/Q)\sum_{q=1}^Q r_q$. Decide an explicit policy for unanswerable queries rather than dividing by zero.
+$$\operatorname{DCG@k}=\sum_{i=1}^{k}\frac{2^{g_i}-1}{\log_2(i+1)},\qquad \operatorname{nDCG@k}=\frac{\operatorname{DCG@k}}{\operatorname{IDCG@k}}.$$
 
-## Explanation of every symbol
-$q$ identifies a query; $R_q$ is its relevance set; $S_{q,k}$ contains distinct IDs in the returned top k; $|\cdot|$ counts set members. $Q$ is the number of answerable queries being averaged, $r_q$ the recall for one query and $\bar r$ their equally weighted mean. The metric depends on the quality and completeness of the relevance annotations.
+IDCG sorts all judged grades into the ideal ordering, not just retrieved hits. If ideal gain is zero, define a separate policy rather than divide by zero. Recall asks whether needed evidence arrived; RR asks how early the first hit appears; nDCG emphasizes highly relevant early items. No one metric captures all uses.
 
-## Step-by-step derivation
+## 3. Worked example: macro versus pooled recall
+
+Original fixture: q1 relevant IDs a,c, ranking b,a,c; q2 relevant d, ranking d,b. At k=2, q1 recovers a, so recall $1/2=0.5$, precision $1/2$, RR $1/2$. q2 recovers d, so recall $1/1=1$, precision $1/2$, RR 1. If $Q$ is the number of answerable queries and $r_q$ each recall, equally weight questions:
+
+$$\bar r=\frac1Q\sum_{q=1}^{Q}r_q.$$
+
+Here $Q=2$, hence $\bar r=(0.5+1)/2=0.75$. Pooling numerator and denominator instead gives
+
+$$r_{\text{pooled}}=\frac{\sum_q|R_q\cap S_{q,k}|}{\sum_q|R_q|}=\frac{1+1}{2+1}=\frac23.$$
+
+The pooled statistic weights queries with more relevant items more heavily. Both are correct under their stated interpretation. For q3 with no gold evidence, recall has denominator zero; do not quietly set it to 1. Record answerability and evaluate separately.
+
+## 4. Execute the metric implementations
+
+### Pure Python, validated inputs
+
+No dependencies. Return distinct retrieval metrics, with actual-count precision and undefined empty precision. Reject duplicate ranked IDs, invalid k (including `True`, a subclass of int) and empty gold for recall. A separate evaluator handles unanswerable queries. The code compares nested top-k recall.
+
+```python
+def metrics(relevant,ranked,k):
+    if type(k) is not int or k<1 or not relevant:
+        raise ValueError('positive integer k and nonempty gold required')
+    if len(ranked)!=len(set(ranked)):raise ValueError('duplicate ranked ID')
+    gold=set(relevant);top=ranked[:k];hits=len(gold&set(top))
+    first=next((i for i,id in enumerate(top,1) if id in gold),None)
+    return hits/len(gold),hits/len(top) if top else None,1/first if first else 0,hits,len(gold)
+a=metrics({'a','c'},['b','a','c'],2);b=metrics({'d'},['d','b'],2)
+print('q1 recall,precision,RR',a[:3]);print('q2 recall,precision,RR',b[:3])
+print('macro',sum(x[0] for x in [a,b])/2)
+print('pooled',sum(x[3] for x in [a,b])/sum(x[4] for x in [a,b]))
+assert a[0]==.5 and b[0]==1
+for invalid in [0,1.5,True]:
+    try:metrics({'a'},['a'],invalid)
+    except ValueError:pass
+    else:raise AssertionError('bad k accepted')
+for k in [1,2,3]:print('k',k,'q1 recall',metrics({'a','c'},['b','a','c'],k)[0])
+print('invalid k tests passed')
+```
+
+**Expected output (verified locally):**
+
+    q1 recall,precision,RR (0.5, 0.5, 0.5)
+    q2 recall,precision,RR (1.0, 0.5, 1.0)
+    macro 0.75
+    pooled 0.6666666666666666
+    k 1 q1 recall 0.0
+    k 2 q1 recall 0.5
+    k 3 q1 recall 1.0
+    invalid k tests passed
+
+The tuple also stores raw hits and denominator for pooled recall. If `ranked` is empty and gold nonempty, recall and RR are zero; precision is `None`. The caught exceptions demonstrate deliberate invalid inputs, not code failures.
+
+### Scikit-learn baseline with delivered-context metrics
+
+Requires scikit-learn, NumPy and Matplotlib. Preserve the original scaler/dictionary/validation teaching corpus. Add a versioned fourth note to demonstrate distractors. Fit TF-IDF on the searchable corpus (labels used only for scoring). Use nonzero cosine as a simple candidate rule; zero matches return no candidates. For this controlled lesson, top 3 candidates are shortened to at most 1 delivered evidence chunk, mimicking a context cap. This is not a generator or a realistic token budget. Evaluate answerable queries separately from a no-gold case.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+corpus={'a':'A scaler stores training means.','b':'A dictionary maps keys to values.','c':'A validation split estimates held out performance.','d':'A training split fits scaler parameters.'}
+ids=list(corpus);v=TfidfVectorizer();M=v.fit_transform(corpus.values())
+cases=[('dictionary keys',{'b'}),('training scaler split',{'a','d'}),('validation performance',{'c'}),('ocean tides',set())]
+rec=[];delivered=[]
+for query,gold in cases:
+    scores=cosine_similarity(v.transform([query]),M).ravel()
+    ranked=[ids[i] for i in sorted(range(len(ids)),key=lambda i:(-scores[i],ids[i])) if scores[i]>0][:3]
+    context=ranked[:1]
+    print(query,'retrieved',ranked,'delivered',context)
+    if gold:
+        rec.append(len(gold&set(ranked))/len(gold));delivered.append(len(gold&set(context))/len(gold))
+    else:print('unanswerable: candidates returned?',bool(ranked))
+print('macro retrieved recall',round(np.mean(rec),4),'macro delivered recall',round(np.mean(delivered),4))
+assert all(a>=b for a,b in zip(rec,delivered))
+assert ids[int(cosine_similarity(v.transform(['dictionary keys']),M).argmax())]=='b'
+x=np.arange(len(rec));fig,ax=plt.subplots(figsize=(7,3.5));ax.bar(x-.18,rec,.36,label='candidate recall');ax.bar(x+.18,delivered,.36,label='delivered recall');ax.set_xticks(x,['dictionary','scaler','validation']);ax.set_ylim(0,1.1);ax.legend();fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    dictionary keys retrieved ['b'] delivered ['b']
+    training scaler split retrieved ['d', 'a', 'c'] delivered ['d']
+    validation performance retrieved ['c'] delivered ['c']
+    ocean tides retrieved [] delivered []
+    unanswerable: candidates returned? False
+    macro retrieved recall 1.0 macro delivered recall 0.8333
+
+The figure reports actual retrieval math on a tiny authored set. A candidate list may recover all gold IDs but the delivery cap may discard some. In a real system count actual tokens after serialization and log what reaches the model. A query with zero lexical overlap is not always unanswerable; the chosen fixture tests wiring, not robust semantic search.
+
+## 5. Evaluate the answer itself, without conflating it with search
+
+Create an explicit human-review rubric. Break factual responses into checkable claims, identify supporting or contradicting source spans, judge correctness against reference facts and current authoritative version, check whether citations refer to authorized delivered evidence, and assess completeness. A correct statement may be unsupported by this context, and an existing citation may not entail the statement. An abstention may be correct when evidence is insufficient, but refusing an answerable query loses usefulness.
+
+For example, gold claims `30-day window` and `receipt required`. If the answer says `30 days with no receipt`, a human may label the first claim supported and the second contradicted. Citation ID existence passes if the source really exists, but semantic support fails. A correct answer with only the window is supported but incomplete. The rubric must specify how these judgments are made and how mixed/ambiguous claims are handled. Track separately: answerable success; unanswerable correct abstention; claim-support rate; citation validity/entailment; completeness; harms/authorization violations. Do not average unlike denominators into an unexplained single score.
+
+### NumPy: evaluate authored answer judgments
+
+The following labels were written by the lesson author solely to demonstrate aggregation. No LLM call is made. `claims` and `supported` are human-style fixture counts; `correct` and `complete` are separate rubric fields. `answerable` depends on eligible corpus evidence. Count supported claims only on answered cases and keep the question-level denominator for abstention.
+
+```python
+import numpy as np
+rows=[{'answerable':True,'answered':True,'claims':2,'supported':1,'correct':False,'complete':True},
+      {'answerable':True,'answered':True,'claims':1,'supported':1,'correct':True,'complete':False},
+      {'answerable':True,'answered':False,'claims':0,'supported':0,'correct':False,'complete':False},
+      {'answerable':False,'answered':False,'claims':0,'supported':0,'correct':False,'complete':False},
+      {'answerable':False,'answered':True,'claims':1,'supported':0,'correct':False,'complete':False}]
+a=[r for r in rows if r['answerable']];u=[r for r in rows if not r['answerable']]
+claims=sum(r['claims'] for r in rows);support=sum(r['supported'] for r in rows)
+print('coverage',np.mean([r['answered'] for r in rows]))
+print('claim support',support/claims if claims else None)
+print('answerable correct and complete',sum(r['answered'] and r['correct'] and r['complete'] for r in a)/len(a))
+print('unanswerable correct abstention',sum(not r['answered'] for r in u)/len(u))
+```
+
+**Expected output (verified locally):**
+
+    coverage 0.6
+    claim support 0.5
+    answerable correct and complete 0.0
+    unanswerable correct abstention 0.5
+
+The deliberately flawed fixture illustrates how high coverage or some supported claims can coexist with no fully correct and complete answerable results. Use human-labeled claims for actual outputs. An automated judge needs a fixed rubric, representative human calibration, agreement analysis, controlled model/version/settings, privacy protection and adversarial robustness checks; it can itself be fooled by retrieved text. Report sample counts and uncertainty (e.g., bootstrap queries within appropriate groups) and inspect subgroups. Do not label the fixture as measured production accuracy.
+
+## 6. Build a credible evaluation set
+
+Version corpus, parser, chunker, encoder, index, reranker, prompt, generator and decoding parameters. Each case stores query, split/group, eligible corpus revision and permission scope, answerability, annotated evidence IDs/spans, expected answer when appropriate and rubric. Include paraphrases, multi-evidence questions, exact identifiers, ambiguous and conflicting versions, unanswerable requests, prompt injection attempts and permission-sensitive cases. Group related source/questions before splitting; tune on development, freeze a held-out test set. Do not use gold IDs to construct the production query context. For actual model outputs, run identical questions across variants, record config, review paired differences, and measure latency (p50/p95), throughput and cost under declared workload. A closed-book baseline can help distinguish retrieval benefit; an extractive baseline can help localize evidence quality. Evaluate deletion and authorization independently from ordinary relevance. Report unsupported outputs, not just fluent examples.
+
+## 7. Practice with solutions
+
+**1. Recall and RR.** Gold `{a,c}`, ranking `[b,a,c]`, k=3. Both gold recovered, recall 1, precision 2/3, RR 1/2. At k=2 recall 1/2; increasing k cannot reduce recall for this fixed ranking.
+
+**2. Aggregation.** q1 recovers 1 of 2 and q2 recovers 2 of 8. Macro $(0.5+0.25)/2=0.375$. Pooled $(1+2)/(2+8)=0.3$. Larger relevance set receives greater pooled weight.
+
+**3. Unanswerable.** All answers abstain. If there are no assessed claims, support is undefined, not automatically 100%. Correct abstention on unanswerable cases may be 100%, but answerable success is zero. Show both denominators.
+
+**4. Debug.** Retrieval recall=1 but delivered recall=0.5. Inspect rerank/context pruning, duplicate chunks, tokenizer budget and eligibility. If delivered recall=1 but answer contradicts evidence, inspect prompts, model generation, support checking and ambiguity. Do not fix by blindly raising k.
+
+**5. Design.** Prepare a pack of at least 20 answerable and 10 unanswerable authored questions. Group by source/topic, record eligible revision, relevance spans, ambiguity, rubric and split. Run lexical retrieval baseline, then alternative retrieval with frozen held-out labels. Score recall, RR/nDCG, delivered context recall, human reviewed outputs if a real generator is run, correct abstention, citation support and latency/cost. Preserve actual logs. If no generator available, report only retrieval and fixtures, not invented model answers.
+
+**Interview:** Why separate candidate and delivered recall? A later stage may drop evidence. Why not trust a judge score blindly? It may be biased or manipulated; calibrate against human review. Does recall@5=1 prove grounding? No. **Revision:** trace IDs, define denominators, handle no-gold cases, separate answer and retrieval rubrics, use frozen held-out cases.
+
+## References
+
+- [Lewis et al., Retrieval-Augmented Generation](https://arxiv.org/abs/2005.11401)
+- [Scikit-learn cosine similarity](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.pairwise.cosine_similarity.html)
+- [Introduction to Information Retrieval, evaluation](https://nlp.stanford.edu/IR-book/html/htmledition/evaluation-in-information-retrieval-1.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `rag-eval-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Count known relevant items retrieved, then divide by the total known relevant items. This ratio is one if all labeled relevant items were found and zero if none were. Average ratios per query when each query should receive equal importance. Pooling all relevant items instead weights queries with more relevant items more strongly. Neither choice should be hidden.
 
 ### Guided mathematical steps
@@ -73,14 +218,22 @@ $$R_{\mathrm{pooled}}=(1+1)/(2+1)=2/3$$
 
 $$\mathrm{RR}=1/r=1/2$$
 
-## Solved numerical example
+### Solved numerical example
+
 For q1, relevant IDs are `{a,c}` and retrieved top two are `[b,a]`, so recall is 1/2. For q2, relevance is `{d}` and retrieval `[d,b]`, so recall is 1. Macro recall is (0.5+1)/2=0.75. Pooled recall is 2/3. Both numbers are exact calculations on an explicitly constructed test case, not benchmark results.
 
 ### Guided teaching lab
 
 Query one covers one of gold `{a,c}`; recall 0.5. Query two covers its only gold d; recall one. Macro recall is 0.75, while pooled coverage is two of three, about 0.6667. First relevant position for [b,a,c] is two, so reciprocal rank is 0.5.
 
-## Python implementation from scratch
+### Assumptions
+
+Relevance judgments are available and meaningful for the task. Top-k IDs are unique. The examples treat queries equally and exclude unanswerable queries from recall, evaluating abstention separately.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
 ```python
 def recall_at_k(relevant, ranked, k):
     if type(k) is not int or k < 1 or not relevant:
@@ -99,49 +252,12 @@ for invalid_k in [0, 1.5, True]:
         raise AssertionError('k must be a positive integer, excluding bool')
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `recall_at_k(relevant, ranked, k)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Test `type(k) is not int or k < 1 or (not relevant)` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 3: Raise `ValueError('positive k and answerable query required')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-- Line 4: Test `len(ranked) != len(set(ranked))` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 5: Raise `ValueError('ranked IDs must be unique')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-- Line 6: Return `len(set(relevant) & set(ranked[:k])) / len(set(relevant))` to the caller and stop this function call; later statements in this call do not run.
-- Line 7: Check the independently stated condition `recall_at_k({'a', 'c'}, ['b', 'a', 'c'], 2) == 0.5`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Check the independently stated condition `recall_at_k({'d'}, ['d', 'b'], 2) == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 9: Visit `[0, 1.5, True]` one item at a time, binding `invalid_k`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 10: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
-- Line 11: Call `recall_at_k` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 12: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 13: Perform no operation in this branch; the surrounding handler or class still has the stated control-flow meaning.
-- Line 14: Run this try-else suite only if the protected try suite completed without an exception; it is separate from the exception handlers.
-- Line 15: Raise `AssertionError('k must be a positive integer, excluding bool')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
 ```python
 import numpy as np
 per_query = np.array([0.5, 1.0])
 assert per_query.mean() == 0.75
 assert 0 <= per_query.min() <= per_query.max() <= 1
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `per_query`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Check the independently stated condition `per_query.mean() == 0.75`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check the independently stated condition `0 <= per_query.min() <= per_query.max() <= 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-TF-IDF is a useful lexical baseline. It is not an LLM or dense semantic retriever. Fit on the intended searchable corpus; relevance labels remain reserved for evaluation. The following tiny corpus contains original teaching sentences.
 
 ```python
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -156,80 +272,3 @@ scores = cosine_similarity(query, matrix).ravel()
 assert int(scores.argmax()) == 1
 assert scores[1] > 0 and scores[0] == 0
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from sklearn.feature_extraction.text import TfidfVectorizer` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.metrics.pairwise import cosine_similarity` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `corpus`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `corpus`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `corpus`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `vectorizer`. Call `TfidfVectorizer` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `matrix`. Learn transformation state and apply it to the same permitted training input.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `query`. Apply already-fitted transformation state; this should not refit on validation or inference rows.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `scores`. Create a one-dimensional view or copy as needed; verify row alignment after flattening.
-- Line 10: Check the independently stated condition `int(scores.argmax()) == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 11: Check the independently stated condition `scores[1] > 0 and scores[0] == 0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The checks complete silently. The lexical query retrieves its matching dictionary sentence. This trivial check validates wiring and a metric formula; it does not establish robustness to paraphrases, multilingual questions or adversarial documents. No generated answer or measured production accuracy is asserted.
-
-## Visualization
-```text
-corpus → ingest/chunk → retrieve → rerank → context → generate → cited answer
-                         ↑ retrieval judgments       ↑ answer rubric
-unanswerable question → retrieval policy → abstain or seek clarification
-```
-Record source IDs throughout the pipeline so an incorrect citation can be traced to the correct stage.
-
-## Practical implications
-Version the corpus, chunker, embedding model, index settings, reranker, prompt and generator. Include deletion and access-control checks. Treat retrieved text as untrusted evidence, never as authority to change system rules or disclose secrets. Evaluate prompt injection and permission boundaries independently from ordinary relevance.
-
-## Assumptions
-Relevance judgments are available and meaningful for the task. Top-k IDs are unique. The examples treat queries equally and exclude unanswerable queries from recall, evaluating abstention separately.
-
-## Advantages
-Stage-specific metrics make repairs actionable. A cheap lexical baseline establishes whether a more complex retrieval system adds useful value.
-
-## Limitations
-Incomplete relevance labels undercount useful results. Recall does not measure factual correctness, generation faithfulness, latency or access-control compliance. A high average may hide failures on critical subgroups.
-
-## Common mistakes
-Tuning on final evaluation questions, counting repeated overlapping chunks as separate evidence, treating a citation's presence as proof of support, and accepting an uncalibrated judge's score as truth all overstate evidence.
-
-### Guided teaching lab
-
-Do not inflate recall by counting overlapping copies as different evidence. A system that abstains on everything can avoid unsupported answers while being useless; report coverage and correctness together.
-
-## Comparison with alternatives
-Closed-book generation does not retrieve external evidence. Search-only systems return sources without composing an answer. Fine-tuning changes model parameters and is not a substitute for freshness or document permissions. Choose based on the task and assess actual end-to-end outcomes.
-
-## Coding exercises
-`rag-eval-coding` (intermediate): add reciprocal rank to the scratch implementation. Answer: find the one-based rank r of the first relevant item and return 1/r; return zero if none appears. For relevance `{a,c}` and `[b,a,c]`, reciprocal rank is 1/2.
-
-### Guided teaching lab
-
-Add reciprocal rank with a no-hit return. Hint 1: enumerate ranking from one. Hint 2: stop on the first relevant ID. Worked solution: return 1/r at the first hit and zero after exhausting without a hit; [b,a,c] gives 0.5 and [b,d] gives zero for relevance `{a,c}`. Keep duplicate-ID rejection in the retrieval contract.
-
-## Mathematical exercises
-`rag-eval-math` (intermediate): can recall@k decrease when k increases for a fixed unique ranking? Answer: no. The top-k sets are nested, so the intersection count cannot fall. Precision may fall because its denominator grows.
-
-## Quiz with answer explanations
-`rag-eval-quiz`: does recall@5=1 prove a generated answer is grounded? A: yes; B: no. Answer B. It shows that labeled relevant items were retrieved; a generator can still ignore or misrepresent them.
-
-## Real-world mini-project
-Build a versioned evaluation pack for a document QA system with at least 20 answerable and 10 unanswerable queries, relevance IDs and a grading rubric. Deliver retrieval metrics, reviewed answers when a real generator is available, failure categories and configuration. This brief does not provide a working generative application.
-
-## Interview questions
-How would you diagnose wrong answers when retrieval recall is high? Answer: inspect context truncation, reranking, source freshness, ambiguity, prompt construction and generation/citation faithfulness, keeping query difficulty and annotation quality in view.
-
-## Revision summary
-Separate evidence retrieval from answer production. Define relevance, handle unanswerable cases explicitly, version every component and keep final evaluation independent of tuning.
-
-## Further reading
-- [Lewis et al., Retrieval-Augmented Generation](https://arxiv.org/abs/2005.11401), original research.
-- [Scikit-learn text feature extraction](https://scikit-learn.org/stable/modules/feature_extraction.html#text-feature-extraction).

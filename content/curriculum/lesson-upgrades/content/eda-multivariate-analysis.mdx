@@ -4,48 +4,205 @@ title: "Multivariate analysis"
 status: published
 ---
 
-# Multivariate analysis
-
-## Introduction
-Multivariate exploration examines several variables jointly to find confounding, redundancy and subgroup structure that pairwise summaries can conceal.
-
-## Learning objectives
-- `eda-multivariate-analysis-apply`: apply multivariate analysis to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `eda-data-types-and-dataset-understanding`, `eda-data-quality`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Multivariate analysis
 
-## Why the concept exists
-Write a multivariate audit with one pooled comparison, one stratified comparison and a redundancy check. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+Real datasets contain many variables, and their relationships need not be visible one pair at a time. Multivariate EDA studies patterns involving several measurements together. It helps identify group effects, redundant features, nonlinear interactions and conditions in which a seemingly simple pooled relationship is misleading.
 
-## Real-world motivation
-Write a multivariate audit with one pooled comparison, one stratified comparison and a redundancy check.
+## Learning objectives
 
-## Intuitive explanation
-A third variable can explain why two-variable patterns look different inside groups than they do after pooling.
+- Compare pooled and conditional relationships using stratified tables and plots.
+- Recognize confounding, interactions, sparse subgroups and pairwise limitations.
+- Inspect multicollinearity, matrix rank and deterministic feature redundancy.
+- Choose a manageable subset of multivariate views and respect prediction-time constraints.
 
-### Guided teaching lab
+Prerequisites: dataset quality, pandas, bivariate summaries and basic linear algebra. Examples use NumPy, pandas and Matplotlib. The datasets are deliberately constructed for reasoning rather than empirical claims.
 
-A pooled association can mix within-group behavior with differences between groups. Color the same scatter by a meaningful group before interpreting one overall trend.
+## 1. Pooled trends can reverse within groups
 
-## Detailed theory
-Start with a question and a small set of variables whose units and availability are understood. Stratify a numeric relationship by plausible grouping variables and compare subgroup sample sizes. An aggregate trend may reverse within strata when group membership and predictor values differ; this is a warning against simple causal interpretation, not a rule that every stratified estimate is causal. A correlation matrix summarizes only pairwise associations and may omit interactions, nonlinear relationships and missing-data selection effects. Highly dependent feature columns create rank deficiency and unstable coefficients in some models. Check constant columns, near duplicates and deterministic derived relationships before interpreting importance. Pair plots grow quadratically with the number of variables and can become unreadable; select meaningful views rather than plotting everything. Preserve prediction-time boundaries and avoid using outcomes or future-derived fields as exploratory predictors for a deployment claim.
+| Group | x | y |
+|---|---:|---:|
+| A | 1 | 101 |
+| A | 2 | 102 |
+| B | 3 | 3 |
+| B | 4 | 4 |
 
-### Guided teaching lab
+Within either group, increasing x by one increases y by one. A's baseline is 100 higher than B's: y=x+100 in A and y=x in B. Pooling hides group membership. The pooled means are $\bar x=2.5$ and $\bar y=52.5$. The centered x values are [-1.5,-0.5,0.5,1.5] and y values [48.5,49.5,-49.5,-48.5]. Their products are -72.75,-24.75,-24.75,-72.75, summing to -195. The sign of pooled Pearson r is negative even though each within-group r is +1. This is a form of aggregation reversal. It does not by itself establish which comparison is causal.
 
-In this fixture each group follows y=x plus a different baseline. Group membership is associated with both the observed x range and y level. Pairwise correlations cannot distinguish those processes or establish causality. Inspect subgroup counts and possible interactions without assuming stratification itself proves causal identification.
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: Within group A, increasing x from 1 to 2 increases y from 101 to 102. Moving from A to B changes the baseline by 100, so pooled differences are dominated by group composition.
+```python optional-runtime
+import pandas as pd
+import matplotlib.pyplot as plt
+df = pd.DataFrame({'group':['A','A','B','B'],'x':[1.,2.,3.,4.],'y':[101.,102.,3.,4.]})
+print(f'Pooled r: {df.x.corr(df.y):.3f}')
+for name,part in df.groupby('group'):
+    print(name,'n=',len(part),'r=',round(float(part.x.corr(part.y)),3))
+fig,ax = plt.subplots()
+for group,part in df.groupby('group'):
+    ax.plot(part.x,part.y,marker='o',label=group)
+ax.set(xlabel='x',ylabel='y',title='Positive within groups, negative when pooled')
+ax.legend(); plt.show()
+```
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+Expected output:
 
-## Step-by-step derivation
+```text
+Pooled r: -0.890
+A n= 2 r= 1.0
+B n= 2 r= 1.0
+```
+
+There are only two points per group, so the within-group correlations are algebraic examples, not reliable statistical estimates. Since x ranges do not overlap across groups, comparing groups at the same x requires extrapolation or additional assumptions. A useful stratified report contains sample sizes, support ranges and missingness. Stratifying on every possible variable can create sparse cells or conditioning biases; choose plausible variables using domain reasoning.
+
+## 2. Interaction and conditional means
+
+An interaction means the relationship between one variable and an outcome depends on another variable. Suppose the following are conditional means, with equal sample counts in every cell:
+
+| x | Group A | Group B |
+|---:|---:|---:|
+| 0 | 2 | 2 |
+| 1 | 4 | 8 |
+
+The change with x is 2 in A and 6 in B, a difference of differences of 4. Define indicator g=0 for A and 1 for B. A descriptive model is $y=2+2x+4xg$. For g=0 the slope is 2; for g=1 it is 2+4=6. The product term represents different slopes. This is a descriptive conditional pattern, not a causal effect without a defensible design.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'group':['A','A','B','B'],'x':[0,1,0,1],'y':[2,4,2,8]})
+tab = df.pivot(index='x',columns='group',values='y')
+change = tab.loc[1]-tab.loc[0]
+print('Changes:',change.to_dict())
+print('Difference of differences:',int(change['B']-change['A']))
+```
+
+Expected output:
+
+```text
+Changes: {'A': 2, 'B': 6}
+Difference of differences: 4
+```
+
+A pairwise correlation matrix only records pairwise linear associations. It does not encode all higher-order dependencies. For example, binary variables u and v can be individually unrelated to a binary target XOR that is exactly determined by them together.
+
+```python
+import pandas as pd
+f = pd.DataFrame({'u':[0,0,1,1],'v':[0,1,0,1]})
+f['target'] = f.u ^ f.v
+print(f.to_string(index=False))
+print('u-target r:',round(float(f.u.corr(f.target)),3))
+print('v-target r:',round(float(f.v.corr(f.target)),3))
+```
+
+Expected output:
+
+```text
+ u  v  target
+ 0  0       0
+ 0  1       1
+ 1  0       1
+ 1  1       0
+u-target r: 0.0
+v-target r: 0.0
+```
+
+This is why filtering every feature solely by marginal correlation may remove useful interactions. The example is balanced and noiseless; real feature selection requires held-out validation.
+
+## 3. Redundancy, rank and correlated columns
+
+The feature matrix X has n rows and d columns. If every column is a scalar multiple of one base column, its column space has dimension one: rank(X)=1. Consider
+
+$$X=\begin{bmatrix}1&2&3\\2&4&6\\3&6&9\end{bmatrix}.$$
+
+Column 2 is twice column 1, and column 3 is three times column 1. The three columns contain only one independent linear direction. If a linear model uses coefficients $w_1,w_2,w_3$, then $Xw=x_1(w_1+2w_2+3w_3)$. Many coefficient vectors produce identical predictions. For example [6,0,0] and [0,3,0] both yield [6,12,18]. The individual coefficients are not separately identified by these data.
+
+```python
+import numpy as np
+X = np.array([[1.,2.,3.],[2.,4.,6.],[3.,6.,9.]])
+print('Shape:',X.shape,'rank:',np.linalg.matrix_rank(X))
+print('Predictions 1:',(X @ np.array([6.,0.,0.])).tolist())
+print('Predictions 2:',(X @ np.array([0.,3.,0.])).tolist())
+print('Equal:',bool(np.allclose(X @ [6.,0.,0.],X @ [0.,3.,0.])))
+```
+
+Expected output:
+
+```text
+Shape: (3, 3) rank: 1
+Predictions 1: [6.0, 12.0, 18.0]
+Predictions 2: [6.0, 12.0, 18.0]
+Equal: True
+```
+
+Near-collinearity, even when rank is technically full, can make some estimates unstable. Inspect constant/duplicate columns, known transformations (e.g. total=price×quantity), singular values and domain relationships. Correlation is not rank in general. Regularization or dimension reduction can stabilize predictions but changes interpretation; fit all learned steps within training folds. A correlated pair might both be useful for different regimes or missingness patterns, so do not remove features mechanically.
+
+## 4. Choose views that answer questions
+
+A pair plot for d features has d(d-1)/2 unique unordered pairs; for d=20, 190 pairs. Large matrices can hide important structure. Select features based on semantic validity and a specific question, use color/marker or facets for relevant groups, annotate sample sizes and show distributions. Inspect missingness and pair counts alongside correlation matrices because each cell may use different rows. Compare groups with common scales and report where support does not overlap.
+
+```python
+import pandas as pd
+f = pd.DataFrame({'g':['A','A','B'],'value':[2.,4.,100.]})
+print(f.groupby('g').value.agg(['size','mean']).to_string())
+print(f'Pooled mean: {f.value.mean():.3f}')
+```
+
+Expected output:
+
+```text
+   size   mean
+g             
+A     2    3.0
+B     1  100.0
+Pooled mean: 35.333
+```
+
+The pooled mean weights rows; an unweighted group mean would be (3+100)/2=51.5. Neither is universally correct. Group B has only one observation and cannot describe a stable population distribution. Exploratory subgroup searches also invite multiple-comparison and selection concerns; validate interesting patterns independently.
+
+## 5. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Count distinct unordered pairs by excluding self-pairs and counting each pair only once. For the stratified report, compare each subgroup's sample size and predictor range before interpreting its slope.
+
+**Numerical.** If d=10, the number of unique unordered pairs is $10\cdot9/2=45$. A full matrix has 100 cells including diagonal and symmetric repetitions, which explains why plotting all pairs grows rapidly.
+
+**Conceptual.** Does a pairwise correlation matrix capture every interaction? No. XOR has zero marginal correlations with each input but is determined by their combination. Use domain-motivated interaction views and validation.
+
+**Debugging.** A team includes revenue, cost, and profit where profit=revenue-cost. These columns are linearly dependent (absent rounding or other accounting rules), so an unregularized coefficient interpretation can be unstable. Verify the definitions, feature availability and intended predictive goal. Consider retaining an appropriate subset or using regularization, and validate instead of assuming all three are independent signals.
+
+**Coding.** Count unique rows and group support ranges before stratifying.
+
+```python
+import pandas as pd
+f = pd.DataFrame({'g':['A','A','B','B'],'x':[1,2,3,4]})
+print(f.groupby('g').x.agg(['size','min','max']).to_dict('index'))
+```
+
+Expected output:
+
+```text
+{'A': {'size': 2, 'min': 1, 'max': 2}, 'B': {'size': 2, 'min': 3, 'max': 4}}
+```
+
+The supports are disjoint, so comparisons at equal x require more data or assumptions. Report this limitation explicitly.
+
+**Applied.** Analyze error by model, cohort and time. Start with a clearly defined held-out metric and event grain, report counts and missingness in each stratum, visualize conditional differences and support, then check model error interactions on an independent validation slice. Do not use final test results to select a feature or model. Treat subgroup findings as exploratory until confirmed; avoid equating adjustment with causation.
+
+**Interview.** How can a pooled trend reverse? If subgroup baselines differ and group membership is associated with x, the between-group pattern can dominate the within-group relationship. Investigate plausible grouping variables and causal structure; subgroup adjustment alone is not a causal design.
+
+## References
+
+[NIST EDA handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm), [NumPy matrix_rank](https://numpy.org/doc/stable/reference/generated/numpy.linalg.matrix_rank.html), [Pandas groupby](https://pandas.pydata.org/docs/user_guide/groupby.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `eda-multivariate-analysis-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Within group A, increasing x from 1 to 2 increases y from 101 to 102. Moving from A to B changes the baseline by 100, so pooled differences are dominated by group composition. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
 ### Guided mathematical steps
@@ -62,15 +219,21 @@ $$\widetilde x_i=x_i-\bar x_{g_i},\quad\widetilde y_i=y_i-\bar y_{g_i}$$
 
 $$\widetilde x=\widetilde y=(-0.5,0.5,-0.5,0.5)^T$$
 
-## Solved numerical example
+### Solved numerical example
+
 Within group A, increasing x from 1 to 2 increases y from 101 to 102. Moving from A to B changes the baseline by 100, so pooled differences are dominated by group composition.
 
 ### Guided teaching lab
 
 Within A, x goes one to two while y goes 101 to 102. Within B, x goes three to four while y goes three to four. Both slopes are positive one, but pooled x/y correlation is negative because the high-x group has the lower baseline. The group baseline offset is one hundred; not every individual cross-group difference is exactly one hundred.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import pandas as pd
@@ -81,25 +244,6 @@ assert within.loc[("A","x"),"y"] > 0.99
 assert within.loc[("B","x"),"y"] > 0.99
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import pandas as pd` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `data`. Construct a labeled table from the supplied records/columns; row and column labels matter.
-- Line 3: Check the independently stated condition `data['x'].corr(data['y']) < 0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `within`. Call `data.groupby('group')[['x', 'y']].corr` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Check the independently stated condition `within.loc[('A', 'x'), 'y'] > 0.99`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check the independently stated condition `within.loc[('B', 'x'), 'y'] > 0.99`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Pairwise summaries provide a starting view; stratification examines conditional patterns; fitted models introduce further assumptions and require separate validation. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 import numpy as np
 x = np.array([[1.,2.,3.],[2.,4.,6.],[3.,6.,9.]])
@@ -108,62 +252,6 @@ assert np.all(x[:,1] == 2*x[:,0])
 assert np.all(x[:,2] == 3*x[:,0])
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Check the independently stated condition `np.linalg.matrix_rank(x) == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check the independently stated condition `np.all(x[:, 1] == 2 * x[:, 0])`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `np.all(x[:, 2] == 3 * x[:, 0])`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The pooled x/y correlation is negative while each constructed group has a positive relationship. Three numeric feature columns contain only one independent direction.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-Within group A, increasing x from 1 to 2 increases y from 101 to 102. Moving from A to B changes the baseline by 100, so pooled differences are dominated by group composition. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Write a multivariate audit with one pooled comparison, one stratified comparison and a redundancy check. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A third variable can explain why two-variable patterns look different inside groups than they do after pooling. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Stratification can create very small cells, and exploratory comparisons invite multiple-testing and selection concerns. No causal effect is estimated here.
-
-## Common mistakes
-Do not equate subgroup adjustment with causal identification, hide sparse strata or interpret redundant feature columns as independent information.
-
-### Guided teaching lab
-
-Do not present every reversal as a mandate to condition on any available variable. Some conditioning choices can introduce bias. A correlation matrix also misses nonlinear and interaction structure.
-
-## Comparison with alternatives
-Pairwise summaries provide a starting view; stratification examines conditional patterns; fitted models introduce further assumptions and require separate validation.
-
-## Coding exercises
-Compare subgroup means with group counts rather than interpreting a pooled number alone.
-
-Answer: Report both mean and size per group and preserve the grouping variable in the analysis.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 import pandas as pd
 frame = pd.DataFrame({"g":["A","A","B"],"value":[2.,4.,100.]})
@@ -171,41 +259,3 @@ summary = frame.groupby("g")["value"].agg(["size","mean"])
 assert summary.loc["A","size"] == 2 and summary.loc["B","size"] == 1
 assert summary.loc["A","mean"] == 3
 ```
-
-### Guided teaching lab
-
-Subtract each group’s mean from x and y. Hint 1: use groupby transform. Hint 2: compare residuals within each original row. Worked solution: both centered vectors become [-0.5,0.5,-0.5,0.5], giving correlation one. This isolates a descriptive within-group pattern, not proof of an intervention effect.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import pandas as pd` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `frame`. Construct a labeled table from the supplied records/columns; row and column labels matter.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `summary`. Apply the named reductions and preserve their distinct denominator semantics.
-- Line 4: Check the independently stated condition `summary.loc['A', 'size'] == 2 and summary.loc['B', 'size'] == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `summary.loc['A', 'mean'] == 3`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: Within group A, increasing x from 1 to 2 increases y from 101 to 102. Moving from A to B changes the baseline by 100, so pooled differences are dominated by group composition.
-
-Answer: Within group A, increasing x from 1 to 2 increases y from 101 to 102. Moving from A to B changes the baseline by 100, so pooled differences are dominated by group composition. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Does a pairwise correlation matrix reveal every possible interaction? A: yes; B: no.
-
-Answer B. Pairwise summaries cannot encode all joint nonlinear or conditional relationships.
-
-## Real-world mini-project
-Write a multivariate audit with one pooled comparison, one stratified comparison and a redundancy check. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not equate subgroup adjustment with causal identification, hide sparse strata or interpret redundant feature columns as independent information. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Multivariate exploration examines several variables jointly to find confounding, redundancy and subgroup structure that pairwise summaries can conceal. Remember the checked outcome: The pooled x/y correlation is negative while each constructed group has a positive relationship. Three numeric feature columns contain only one independent direction. The main caution is: Stratification can create very small cells, and exploratory comparisons invite multiple-testing and selection concerns. No causal effect is estimated here.
-
-## Further reading
-- [NIST exploratory data analysis](https://www.itl.nist.gov/div898/handbook/eda/eda.htm).

@@ -1,50 +1,196 @@
 ---
 id: specialized-segmentation
-title: "Segmentation: pixel labels, overlap metrics and mask integrity"
+title: "Segmentation"
 status: published
 ---
 
-# Segmentation: pixel labels, overlap metrics and mask integrity
-
-## Introduction
-Segmentation predicts spatial labels more precisely than a bounding box. Semantic segmentation assigns classes to pixels; instance segmentation also separates individual objects. Mask geometry, ignored pixels and class imbalance define both training and evaluation.
-
-## Learning objectives
-- `specialized-segmentation-apply`: calculate binary IoU and Dice, preserve categorical masks through resizing and distinguish semantic from instance targets.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `specialized-cnn-classification`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Segmentation
 
-## Why the concept exists
-A coarse image class or rectangle cannot measure the exact region occupied by a defect or object. Pixel-level targets support area estimation and boundary-sensitive decisions.
+## 1. Predict a region instead of a rectangle
 
-## Real-world motivation
-A road-scene system may label drivable surface at each pixel. Small foreground regions can be overwhelmed by background accuracy, so overlap and per-class evaluation are more informative than overall pixel accuracy alone.
+Suppose an inspection camera must measure the area covered by a scratch. An image label only says a scratch exists; a box encloses it along with background. Segmentation assigns a class at each spatial location. **Semantic segmentation** labels pixels by class; two cars share the car label. **Instance segmentation** additionally distinguishes individual object IDs. **Panoptic segmentation** combines semantic regions and object identities under a specific task protocol. Do not evaluate them interchangeably.
 
-## Intuitive explanation
-Color every pixel according to its class. For instance segmentation, attach a different object identity to separate regions even when their class is the same. Evaluation compares predicted regions with reference regions under explicit rules.
+You will learn dense target shapes, mask interpolation and ignore handling, derive IoU and Dice, implement exact overlap metrics and a small trainable segmentation head, and inspect foreground and boundary errors. Review CNN classification and image processing. The lab uses synthetic rectangles; no real road or medical dataset or pretrained model is used.
 
-### Guided teaching lab
+```text
+image N,C,H,W -> encoder (local/context features) -> decoder (recover spatial grid)
+ -> per-pixel logits N,K,H,W -> loss with aligned targets N,H,W -> predicted mask
+ -> valid-region overlap + boundary / per-class review
+```
 
-Segmentation assigns a class to each pixel. Foreground overlap evaluates the region of interest without letting a huge easy background hide all mistakes.
+Encoder-decoder models downsample for context and upsample to output resolution. U-Net-style skip connections combine earlier higher-resolution features with decoder features, helping retain localization. Other architectures use dilated convolutions or attention. A 1x1 head maps feature channels to class logits at each location; it alone cannot recover information lost in coarse features. Our tiny model below preserves the grid, illustrating segmentation mechanics rather than a complete U-Net. Spatial alignment of image and mask is mandatory. Apply identical geometry (crop, flip, scale, pad) but nearest/discrete interpolation for categorical mask IDs; smooth interpolation of IDs may invent classes. Padding can use an ignore index instead of pretending padded pixels are background.
 
-## Detailed theory
-Semantic targets are categorical class IDs, not continuous intensities. Geometric augmentation must transform image and mask together; interpolating mask IDs bilinearly can create invalid labels. Per-pixel cross entropy uses logits per class, while binary masks can use logits-based BCE. Dice-style losses emphasize overlap but vary in smoothing and reduction conventions. Ignored pixels must be removed from both loss and metric denominators. Empty-ground-truth and empty-prediction cases need a stated convention. Boundary errors and minority classes may require separate metrics or slices, since one global overlap score can conceal important failures.
+## 2. Overlap math, with denominators that matter
 
-### Guided teaching lab
+Let A be predicted foreground positions and B reference foreground positions, both on a shared grid restricted to valid (nonignored) pixels. Set sizes count pixels. Define intersection $I=|A\cap B|$, predicted count $a=|A|$, gold count $b=|B|$ and union $U=a+b-I$. Then
 
-Masks contain class IDs, so image/mask geometry must transform together and labels cannot be bilinearly blended. Ignored pixels are excluded from both metric/loss denominators. IoU and Dice use related but distinct normalizations; empty-mask conventions must be stated.
+$$\operatorname{IoU}=\frac{I}{a+b-I},\qquad \operatorname{Dice}=\frac{2I}{a+b}.$$
 
-## Mathematical formulation
-For binary foreground sets A and B, $IoU=|A\cap B|/|A\cup B|$ and $Dice=2|A\cap B|/(|A|+|B|)$. With nonempty union, $Dice=2IoU/(1+IoU)$.
+Equivalently TP=I, FP=a-I, FN=b-I. So IoU=TP/(TP+FP+FN), Dice=2TP/(2TP+FP+FN). True negatives are absent from both denominators, which is why foreground overlap is more informative than background-dominated accuracy. When U>0, let j=IoU=I/U. Because a+b=U+I,
 
-## Explanation of every symbol
-A is predicted foreground, B reference foreground, intersection counts pixels in both and union counts pixels in either. Dice is also called an overlap F1 under binary set counting. Soft differentiable variants use probabilities and are not automatically identical to thresholded evaluation.
+$$\operatorname{Dice}=\frac{2I}{U+I}=\frac{2(I/U)}{1+I/U}=\frac{2j}{1+j}.$$
 
-## Step-by-step derivation
+This is a relation between hard binary set counts under the same valid-pixel and empty policy, not a universal equality of differently reduced soft losses. For original fixture `A={0,1,2}`, `B={1,2,3}`: a=b=3, I=2, U=4, IoU=0.5, Dice=4/6≈0.6667. For IoU=1/3, Dice=1/2. Identical nonempty masks both 1. If both are empty, union and sum are zero; this lesson returns undefined (`None`) and excludes that image-class pair from a macro overlap mean while counting empty cases separately. An empty prediction with nonempty reference gives 0. Other benchmarks may define empty-empty as 1 or aggregate counts globally. Declare the policy. If all pixels are ignored, there is no eligible metric denominator.
+
+In a 1000-pixel image with just 10 foreground pixels, an all-background prediction has accuracy 990/1000=.99 but foreground IoU and Dice zero. For multiclass semantic segmentation, compute a confusion matrix over valid pixels, per-class IoU and mean IoU over specified classes with defined absent-class handling. Pooling TP/FP/FN across images weights larger regions more than averaging image-level scores. Thin structures and boundaries may require tolerance-based boundary precision/recall or task-specific distance metrics. Overlap alone can hide important boundary errors or instance merges.
+
+## 3. Training objectives and tensor contracts
+
+For K exclusive classes, logits shape `(N,K,H,W)` and target `(N,H,W)` integer IDs, pixelwise softmax produces $p_{ikhw}$ for each class. Let V be the set of valid pixel indices $(i,h,w)$, and $y_{ihw}$ their labels. The mean categorical cross entropy is
+
+$$L_{CE}=-\frac1{|V|}\sum_{(i,h,w)\in V}\log p_{i,y_{ihw},h,w}.$$
+
+Use raw logits in `torch.nn.CrossEntropyLoss(ignore_index=255)` if dataset defines 255 as ignored. All-ignored batches require explicit handling to avoid undefined mean. For binary segmentation, one foreground logit per location with target float 0/1 and matching shape can use BCE-with-logits; compute unreduced loss then mask and normalize by valid count (do not pass ignore ID as BCE target). At inference sigmoid and chosen threshold yield hard region; choose threshold on validation, not test. Exclusive multiclass argmax chooses one class per pixel.
+
+One common differentiable Dice loss uses probabilities $p_j\in[0,1]$ and binary targets $y_j\in\{0,1\}$ over valid pixels j:
+
+$$L_D=1-\frac{2\sum_jp_jy_j+\epsilon}{\sum_jp_j+\sum_jy_j+\epsilon}.$$
+
+Here positive epsilon prevents a zero denominator and changes empty-mask behavior. Variants use squared probabilities, per-class or per-image averages, other smoothing or class weights. State conventions; do not apply a hard threshold before differentiable loss. Cross entropy gives local pixel supervision, Dice emphasizes region overlap; combining them may help but tune on validation. Both need aligned masks and ignore policy. Class imbalance may warrant weights/sampling, but evaluate small and rare foreground regions explicitly.
+
+## 4. Execute overlap and dense-learning experiments
+
+### Pure Python and NumPy: exact sets, valid pixels and empty cases
+
+Requires NumPy (first computations use ordinary sets). Original sets are reproduced. In the array fixture, 255 means ignored reference, regardless of prediction at that pixel. Restrict both masks to valid positions, not just gold. The metric function expects Boolean foreground arrays and valid mask of identical shape. Return undefined for empty union; test both empty and all-ignored. Print pixel accuracy separately.
+
+```python
+import numpy as np
+A={0,1,2};B={1,2,3};I=len(A&B);U=len(A|B)
+print('original IoU',I/U,'Dice',2*I/(len(A)+len(B)))
+def overlap(pred,ref,valid):
+    p=pred[valid];r=ref[valid];i=int((p&r).sum());a=int(p.sum());b=int(r.sum());u=a+b-i
+    return (i/u,2*i/(a+b)) if u else (None,None)
+p=np.array([[1,1],[1,0]],bool);r=np.array([[0,1],[1,1]],bool);v=np.ones_like(p)
+print('array overlap',overlap(p,r,v));assert overlap(p,r,v)==(.5,2/3)
+target=np.array([[0,1],[2,255]],np.uint8);valid=target!=255;pred=np.array([[0,1],[0,1]])
+print('valid classes',np.unique(target[valid]).tolist(),'class 1 overlap',overlap(pred==1,target==1,valid))
+empty=np.zeros((2,2),bool);print('empty-empty',overlap(empty,empty,v),'all ignored',overlap(p,r,empty))
+print('all-background accuracy',990/1000,'foreground IoU',0/10)
+assert overlap(p,p,v)==(1.,1.) and overlap(empty,empty,v)==(None,None)
+```
+
+**Expected output (verified locally):**
+
+    original IoU 0.5 Dice 0.6666666666666666
+    array overlap (0.5, 0.6666666666666666)
+    valid classes [0, 1, 2] class 1 overlap (1.0, 1.0)
+    empty-empty (None, None) all ignored (None, None)
+    all-background accuracy 0.99 foreground IoU 0.0
+
+The original set example and corresponding Boolean arrays agree. At the ignored bottom-right pixel, a predicted class 1 does not count as false positive because it is outside evaluation support. The all-ignored and empty-empty metrics have no valid foreground denominator; distinguish them in dataset reports.
+
+### PyTorch: train and evaluate a tiny dense model
+
+Requires native CPU PyTorch, NumPy and Matplotlib. Generate 80 independent 12x12 grayscale images: a bright rectangle on noisy background, mask marks rectangle. Ignore the top row (target 255) to show valid-pixel handling. Train/validation/test fixed before optimization, each image drawn independently. Build a grid-preserving two-convolution network with a 1x1 two-class head. Select best validation CE; evaluate test overlap once. The task is synthetic and intentionally easy. No claims about real segmentation performance. Plot image, true mask, predicted mask and disagreement; ignore row shown distinctly in true/pred/error panels.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+import numpy as np
+import matplotlib.pyplot as plt
+torch.manual_seed(31);rng=np.random.default_rng(31);images=[];targets=[]
+for i in range(80):
+    r,c=rng.integers(1,8,size=2);h,w=rng.integers(2,5,size=2)
+    mask=np.zeros((12,12),np.int64);mask[r:r+h,c:c+w]=1
+    img=np.clip(.15+.65*mask+rng.normal(0,.14,mask.shape),0,1);mask[0]=255
+    images.append(img);targets.append(mask)
+X=torch.tensor(np.array(images),dtype=torch.float32)[:,None];Y=torch.tensor(np.array(targets))
+model=nn.Sequential(nn.Conv2d(1,8,3,padding=1),nn.ReLU(),nn.Conv2d(8,8,3,padding=1),nn.ReLU(),nn.Conv2d(8,2,1))
+loss_fn=nn.CrossEntropyLoss(ignore_index=255);opt=torch.optim.Adam(model.parameters(),lr=.025);best=float('inf');state=None
+for epoch in range(15):
+    model.train()
+    for idx in torch.randperm(48).split(12):
+        opt.zero_grad();logits=model(X[idx]);loss=loss_fn(logits,Y[idx]);loss.backward();opt.step()
+    model.eval()
+    with torch.no_grad():vl=loss_fn(model(X[48:64]),Y[48:64]).item()
+    if vl<best:best=vl;chosen=epoch+1;state={k:v.detach().clone() for k,v in model.state_dict().items()}
+model.load_state_dict(state);model.eval()
+with torch.no_grad():z=model(X[64:]);pred=z.argmax(1)
+ref=Y[64:];valid=ref!=255;p=(pred==1)&valid;r=(ref==1)&valid
+I=int((p&r).sum());a=int(p.sum());b=int(r.sum());U=a+b-I
+print('logits',tuple(z.shape),'targets',tuple(ref.shape),'valid pixels',int(valid.sum()))
+print('selected epoch',chosen,'validation CE',round(best,4),'test IoU',round(I/U,4),'Dice',round(2*I/(a+b),4),'accuracy',round(float((pred[valid]==ref[valid]).float().mean()),4))
+assert z.shape==(16,2,12,12) and int(valid.sum())==16*11*12
+# ignored labels never contribute to CE, even when their logits change
+z2=z.clone();z2[:,:,0,:]+=torch.randn_like(z2[:,:,0,:])*100
+torch.testing.assert_close(loss_fn(z,ref),loss_fn(z2,ref))
+print('ignored-row loss invariance passed')
+fig,ax=plt.subplots(1,4,figsize=(9,2.8));show_ref=ref[0].numpy().copy();show_ref[~valid[0].numpy()]=2
+show_pred=pred[0].numpy().copy();show_pred[~valid[0].numpy()]=2
+err=(pred[0]!=ref[0]).numpy().astype(int);err[~valid[0].numpy()]=2
+for a0,v,t in zip(ax,[X[64,0],show_ref,show_pred,err],['image','reference','prediction','disagreement']):
+    a0.imshow(v,cmap='gray' if t=='image' else 'viridis',vmin=0,vmax=1 if t=='image' else 2,interpolation='nearest');a0.set_title(t);a0.axis('off')
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    logits (16, 2, 12, 12) targets (16, 12, 12) valid pixels 2112
+    selected epoch 15 validation CE 0.0041 test IoU 0.9745 Dice 0.9871 accuracy 0.9981
+    ignored-row loss invariance passed
+
+The loss receives raw `(N,2,H,W)` logits and categorical labels, not softmax probabilities. Selection uses validation only. The printed IoU and Dice pool valid foreground counts across held-out images; it is not mean per-image overlap. Changing ignored-row logits leaves CE unchanged, an independent mask test. The visual uses label 2 to display ignored areas only, not a trained semantic class. No meaningful production score is implied by synthetic bright rectangles. Add separately predeclared small/thin and shifted-noise fixtures and report boundary errors if studying robustness.
+
+### NumPy: overlap can conceal different boundary errors
+
+Requires NumPy and Matplotlib. Reference is a 4x4 square in an 8x8 grid. Compare a one-column shift and a mask with a four-pixel notch plus four false positives disconnected elsewhere. Both have equal intersection and predicted area, therefore equal IoU; their error geometry differs. Plot actual regions and errors.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+r=np.zeros((8,8),bool);r[2:6,2:6]=True
+shift=np.zeros_like(r);shift[2:6,3:7]=True
+notch=r.copy();notch[2:4,2:4]=False;notch[:2,6:8]=True
+for name,p in [('shift',shift),('notch+island',notch)]:
+    i=(p&r).sum();u=(p|r).sum();print(name,'I',i,'U',u,'IoU',i/u,'Dice',2*i/(p.sum()+r.sum()))
+assert (shift&r).sum()==(notch&r).sum()==12 and shift.sum()==notch.sum()==16
+fig,ax=plt.subplots(1,3,figsize=(7,2.8))
+for a,p,t in zip(ax,[r,shift,notch],['reference','shifted','notch + island']):a.imshow(p,cmap='gray',vmin=0,vmax=1,interpolation='nearest');a.set_title(t);a.axis('off')
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    shift I 12 U 20 IoU 0.6 Dice 0.75
+    notch+island I 12 U 20 IoU 0.6 Dice 0.75
+
+Both IoU=12/20=.6 and Dice=.75, but one is shifted while the other has a disconnected island. The example motivates separate boundary/topology metrics where task costs differ; it does not claim which error is universally worse.
+
+## 5. Practice and debugging
+
+**1. Convert overlap.** IoU=1/3. Dice=$2(1/3)/(1+1/3)=1/2$. For TP=20,FP=5,FN=15, IoU=20/40=.5 and Dice=40/60=.667.
+
+**2. Empty convention.** Predicted and gold empty on valid image: no foreground denominator; return undefined under this lesson's policy. One nonempty and one empty gives 0. All-ignored is separately ineligible. Include counts with macro score.
+
+**3. Shape and loss.** For N=6,K=4,H=64,W=80, categorical logits `(6,4,64,80)` and target `(6,64,80)` long IDs 0–3 or defined ignore. Use raw logits and CE. Binary one-logit task uses `(6,1,64,80)` matched float targets and masked BCE; do not treat 255 as a target probability.
+
+**4. Debug.** Resize created class ID 1 from labels 0 and 2. Replace bilinear mask resize with nearest-neighbor and verify same geometry as image. Assert allowed IDs and inspect aligned contours. Do not bilinearly blend integer labels.
+
+**5. Mini-project.** Extend synthetic masks to thin lines and varying foreground area, preserve paired transforms and ignore policy, select threshold/model on validation and evaluate held-out per-class overlap, empty case counts, accuracy and boundary tolerance metrics. The included native lab provides actual training and held-out overlap, and the notch/shift fixture shows why overlap alone is insufficient.
+
+**Interview:** Why can pixel accuracy be misleading? Background dominates. Why distinguish soft Dice loss and hard Dice? Different inputs, smoothing and reduction. Why skip connections? Retain high-resolution features for boundary localization. **Revision:** specify task/label geometry, valid pixels, loss and shape, compute overlap with explicit denominators, inspect class and boundary failures.
+
+## References
+
+- [U-Net paper](https://arxiv.org/abs/1505.04597)
+- [PyTorch CrossEntropyLoss](https://docs.pytorch.org/docs/stable/generated/torch.nn.CrossEntropyLoss.html)
+- [Torchvision semantic segmentation models](https://docs.pytorch.org/vision/stable/models.html#semantic-segmentation)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-segmentation-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Count foreground intersection, predicted area and reference area. Union equals both areas minus intersection. Divide to get IoU. For Dice, double intersection and divide by the sum of areas. Substitute union plus intersection for that sum to obtain the relation between the two metrics.
 
 ### Guided mathematical steps
@@ -65,15 +211,21 @@ $$\mathrm{Dice}=2I/(|P|+|G|)=4/6=2/3$$
 
 $$\mathrm{Dice}=2\mathrm{IoU}/(1+\mathrm{IoU})$$
 
-## Solved numerical example
+### Solved numerical example
+
 If a prediction contains three foreground pixels, the reference contains three and two overlap, union is four. IoU=2/4=0.5 and Dice=4/6, about 0.6667. A large correct background region does not enter these foreground overlap numerators.
 
 ### Guided teaching lab
 
 Prediction positions `{0,1,2}` and reference `{1,2,3}` each contain three positives, with two shared. Union four gives IoU 0.5; twice intersection over total foreground areas gives Dice 4/6=2/3. No background pixel enters these foreground counts.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The example uses binary foreground and a shared pixel grid. The ignored value 255 is a dataset convention stated explicitly, not an additional semantic class.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 pred = {0, 1, 2}
@@ -86,24 +238,6 @@ assert iou == 0.5 and abs(dice - 2 / 3) < 1e-12
 assert abs(dice - 2 * iou / (1 + iou)) < 1e-12
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `pred`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `gold`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `inter`. Count items in the supplied object; confirm this is the intended denominator or axis length.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `union`. Count items in the supplied object; confirm this is the intended denominator or axis length.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `iou`. This expression uses `divide` on `inter` and `union`; grouping and shapes determine the mathematical operation.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `dice`. This expression uses `divide` on `2 * inter` and `len(pred) + len(gold)`; grouping and shapes determine the mathematical operation.
-- Line 7: Check the independently stated condition `iou == 0.5 and abs(dice - 2 / 3) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Check the independently stated condition `abs(dice - 2 * iou / (1 + iou)) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 pred = np.array([[1, 1], [1, 0]], dtype=bool)
@@ -115,106 +249,3 @@ mask = np.array([[0, 1], [2, 255]], dtype=np.uint8)
 valid = mask != 255
 assert set(np.unique(mask[valid])) == {0, 1, 2}
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `pred`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `gold`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `inter`. Add the selected values. Its axis or generator determines which observations contribute.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `union`. Add the selected values. Its axis or generator determines which observations contribute.
-- Line 6: Check the independently stated condition `inter == 2 and union == 4`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `mask`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `valid`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 9: Check the independently stated condition `set(np.unique(mask[valid])) == {0, 1, 2}`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-A minimal PyTorch per-pixel head returns class logits on the same spatial grid. A real encoder-decoder or segmentation framework adds receptive field and resolution handling.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-import torch
-head = torch.nn.Conv2d(4, 3, kernel_size=1)
-features = torch.zeros(2, 4, 8, 8)
-targets = torch.zeros(2, 8, 8, dtype=torch.long)
-logits = head(features)
-loss = torch.nn.functional.cross_entropy(logits, targets)
-assert logits.shape == (2, 3, 8, 8) and torch.isfinite(loss)
-```
-
-### Guided code walkthroughs
-
-**Optional framework example 1: read before executing.**
-
-- Line 1: Execute `import torch` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `head`. Call `torch.nn.Conv2d` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `features`. Allocate zeros with the specified shape; these initialize state rather than representing missing measurements.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `targets`. Allocate zeros with the specified shape; these initialize state rather than representing missing measurements.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `logits`. Call `head` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `loss`. Call `torch.nn.functional.cross_entropy` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Check the independently stated condition `logits.shape == (2, 3, 8, 8) and torch.isfinite(loss)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The exact sets and array masks agree on overlap. The ignored-label fixture demonstrates denominator eligibility; it does not claim the code has trained a segmentation model.
-
-## Visualization
-```text
-image + aligned categorical mask -> dense logits -> pixel decisions -> valid-region overlap / boundary checks
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Validate class IDs before and after augmentation. Record resolution, threshold and empty-mask policy. Report per-class metrics and examine boundaries and small regions visually.
-
-## Assumptions
-The example uses binary foreground and a shared pixel grid. The ignored value 255 is a dataset convention stated explicitly, not an additional semantic class.
-
-## Advantages
-Dense predictions support area and shape analysis. Overlap metrics focus on the target region instead of being dominated by correct background pixels.
-
-## Limitations
-Pixel annotation is costly and boundaries can be ambiguous. Overlap metrics may underrepresent thin-structure or boundary-specific mistakes.
-
-## Common mistakes
-Interpolating class IDs as intensities, misaligning image/mask crops, including ignored pixels in metrics and reporting only background-dominated accuracy lead to misleading results.
-
-### Guided teaching lab
-
-Do not treat class-mask IDs as continuous grayscale values during resize. Global overlap can conceal minority-class or boundary failures. Dice smoothing and batch reductions differ across implementations.
-
-## Comparison with alternatives
-Detection supplies boxes per object; semantic segmentation supplies classes per pixel; instance segmentation adds object identities. Panoptic evaluation combines semantic and instance requirements under its own protocol.
-
-## Coding exercises
-Make prediction and reference identical nonempty masks. Answer: intersection equals both areas, so IoU and Dice are one. Add a separate empty-empty test with a documented convention.
-
-### Guided teaching lab
-
-Compare identical nonempty masks and empty/empty masks. Hint 1: the first has intersection equal to both sets. Hint 2: the empty case has zero denominators. Worked solution: identical nonempty overlap scores are one; empty/empty needs a stated score/undefined policy rather than an accidental 0/0.
-
-## Mathematical exercises
-If IoU is one third, what is Dice? Answer: 2*(1/3)/(1+1/3)=1/2. The metrics are related but not numerically interchangeable.
-
-## Quiz with answer explanations
-Is bilinear interpolation generally appropriate for categorical class-ID masks? A: yes; B: no. Answer B. It can create nonexistent intermediate labels; use a categorical-preserving transformation.
-
-## Real-world mini-project
-Create synthetic geometric masks with known areas and perturb their boundaries. Deliver metric code, ignored/empty cases, paired image-mask transformations and a report showing when global overlap misses thin-region errors.
-
-## Interview questions
-Why can pixel accuracy be deceptive? Answer: background may dominate. Why specify a threshold for binary masks? Answer: soft probabilities and hard evaluation regions are different outputs.
-
-## Revision summary
-Segmentation requires aligned categorical targets and explicit valid-pixel rules. IoU, Dice and boundary checks describe different aspects of spatial quality.
-
-## Further reading
-- [PyTorch segmentation models](https://docs.pytorch.org/vision/stable/models.html#semantic-segmentation).
-- [U-Net paper](https://arxiv.org/abs/1505.04597).

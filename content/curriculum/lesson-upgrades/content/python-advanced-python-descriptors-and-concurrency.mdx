@@ -4,59 +4,293 @@ title: "Advanced Python, descriptors and concurrency"
 status: published
 ---
 
-# Advanced Python, descriptors and concurrency
-
-## Introduction
-Descriptors control attribute access; concurrency coordinates overlapping work. Learn both mechanisms through small independent examples, and distinguish scheduling from guaranteed speedup.
-
-## Learning objectives
-- `python-advanced-python-descriptors-and-concurrency-apply`: apply advanced python descriptors and concurrency to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `python-generators`, `python-decorators`, `python-unit-testing`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Advanced Python, descriptors and concurrency
 
-## Why the concept exists
-Reuse configuration validation and coordinate independent I/O-oriented preprocessing tasks with explicit failure handling. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+## Two advanced tools, two distinct problems
 
-## Real-world motivation
-Reuse configuration validation and coordinate independent I/O-oriented preprocessing tasks with explicit failure handling.
+A model configuration should never accept a nonpositive batch size. A data loader may need to coordinate many independent tasks without blocking unnecessarily. Descriptors and concurrency solve different problems: descriptors customize attribute access; concurrency organizes overlapping work. Both hide mechanisms behind simple interfaces, so understanding their contracts prevents subtle bugs.
 
-## Intuitive explanation
-A descriptor acts as a reusable attribute rule. A task executor is a manager that schedules independent calls and returns their eventual results.
+Prerequisites: functions, classes, properties, iterators, exceptions and testing. The numerical examples are small so you can inspect the behavior. You will write a reusable attribute validator, understand lookup precedence, choose among threads, processes and async tasks, and handle task results and failures explicitly.
 
-### Guided teaching lab
+## Part I: Descriptors
 
-A descriptor is a reusable attribute gate installed on a class. A future is a receipt for scheduled work whose success or failure is learned when retrieving its result.
+A descriptor is an object stored as a class attribute that implements one or more of the methods `__get__`, `__set__`, or `__delete__`. The attribute protocol invokes these methods during lookup or assignment. A property is a familiar descriptor. A descriptor defining `__set__` or `__delete__` is a data descriptor; one defining only `__get__` is a non-data descriptor. Functions stored on a class implement descriptor behavior that binds a method to an instance.
 
-## Detailed theory
-An object implementing __get__ participates in descriptor lookup. A data descriptor also implements __set__ or __delete__ and takes precedence over a same-named instance dictionary entry. Properties are a familiar descriptor use. __set_name__ can record the attribute name when the owner class is created, allowing one reusable validator to store values under per-attribute names. Descriptors should handle class access, where instance is None. For concurrency, ThreadPoolExecutor schedules callables on threads. Threads can overlap waiting, but pure Python CPU loops in conventional CPython 3.12 do not generally gain parallel bytecode execution because of the GIL. Process-based executors can parallelize CPU work but require serializable arguments/results and an import-safe entry point. Shared mutable state still needs synchronization. executor.map returns results in input order; that does not prove completion order. Bound task submission and clean up the executor with a context manager. Asyncio is cooperative I/O scheduling, not a replacement for CPU parallelism.
+For ordinary instance attribute lookup using the default `__getattribute__`, a data descriptor found on the class hierarchy takes precedence over the instance dictionary. Then the instance dictionary is considered, then non-data descriptors and ordinary class attributes. A custom attribute hook can change the behavior. `__getattr__` may provide a fallback when regular lookup raises AttributeError. On class access such as `Config.batch_size`, `__get__` receives `instance=None`; the descriptor should define a useful policy for that case.
 
-### Guided teaching lab
+```text
+c.batch_size
+    |
+    v
+class lookup -> Positive descriptor -> __get__(c, Config)
+                                          |
+                                          v
+                                c._batch_size (per instance)
 
-Positive records its assigned attribute name during class creation. Instance access reads the stored backing field; class access returns the descriptor itself. Validation precedes mutation. In the independent executor example, submission and result retrieval are separate: a task can fail even though scheduling succeeded.
+c.batch_size = 8 -> __set__(c, 8) -> validate -> store on c
+```
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: With tasks taking 2, 2 and 2 time units, a perfectly balanced two-worker schedule has an idealized lower bound of at least 4 units for indivisible tasks, before overhead. Three tasks are not six units of guaranteed real elapsed time.
+`__set_name__` receives the owner class and attribute name when a class is created. The descriptor can choose a distinct backing name. Do not store each instance's value in one shared attribute on the descriptor itself: it lives on the class and would mix the values of different instances. Also avoid assigning back to the descriptor's public name from its setter, which can recursively call the setter.
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+## Worked descriptor: positive integer configurations
 
-## Step-by-step derivation
+### A reusable descriptor with per-instance values
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+class PositiveInteger:
+    def __set_name__(self, owner, name):
+        self.storage = "_" + name
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self
+        return getattr(instance, self.storage)
+
+    def __set__(self, instance, value):
+        if type(value) is not int or value <= 0:
+            raise ValueError("positive integer required")
+        setattr(instance, self.storage, value)
+
+class Config:
+    batch_size = PositiveInteger()
+    workers = PositiveInteger()
+
+    def __init__(self, batch_size, workers):
+        self.batch_size = batch_size
+        self.workers = workers
+
+left = Config(8, 2)
+right = Config(16, 4)
+try:
+    left.batch_size = 0
+except ValueError as error:
+    print(error)
+print(left.batch_size, left.workers, right.batch_size, right.workers)
+print(isinstance(Config.batch_size, PositiveInteger))
+left.__dict__["batch_size"] = 100
+print("data descriptor wins:", left.batch_size)
+```
+
+**Expected stdout:**
+
+```text
+positive integer required
+8 2 16 4
+True
+data descriptor wins: 8
+```
+
+The class creates two descriptor objects; each remembers its backing attribute name. Assignment validates before changing the instance. The type check deliberately rejects bool and floating values. A failed assignment leaves the old value intact. Access on the class returns the descriptor; an inserted same-name instance dictionary entry does not override this data descriptor. Direct modification of private backing fields can still bypass the policy: this is an API invariant, not a security boundary.
+
+Use a simple property for one class-specific attribute. A descriptor makes sense when many attributes or classes share the same access policy. Use clear names and tests, because invisible behavior on access can be surprising. A descriptor assigned dynamically after class creation does not automatically receive the usual class-creation `__set_name__` call.
+
+## Part II: concurrency, parallelism and work
+
+Concurrency means organizing multiple tasks that can make progress over overlapping time intervals. Parallelism means performing work simultaneously on different execution resources. A single event loop may manage many concurrent waiting tasks without executing Python code for all of them at the same instant. A multicore machine can run processes in parallel. Neither automatically makes a workload faster.
+
+| Approach | Useful when | Key caution |
+|---|---|---|
+| Thread pool | Blocking I/O, operations that release the GIL | Shared memory and synchronization; Python CPU loops may not scale |
+| Process pool | Independent CPU-intensive work | Startup, pickling, data copies and memory cost |
+| asyncio | Many cooperative asynchronous I/O operations | Blocking synchronous code blocks the event loop |
+| Sequential | Small work, strict ordering, simple debugging | May leave resources idle during waits |
+
+Conventional CPython builds have a global interpreter lock (GIL) restricting simultaneous execution of Python bytecode by threads within one interpreter. Native numerical libraries may release it; free-threaded builds have different behavior. Do not assume every Python implementation or build has the same threading semantics. Check your runtime and measure the actual workload before selecting a design.
+
+### Scheduling lower bound
+
+Let $t_i$ be the duration of independent task i, W the number of identical workers, and $T$ the elapsed time for all tasks to finish (makespan). Ignoring overhead, the total work is $S=\sum_i t_i$. No worker can do more than T units of work during an interval T, so
+
+$$
+T\geq S/W,\qquad T\geq \max_i t_i.
+$$
+
+For three indivisible tasks of duration 2 and two workers, S=6 and S/W=3. The longest task has duration 2. But at least one worker must execute two of the three tasks, so its load is at least 4. The optimal ideal schedule here is achievable:
+
+```text
+Time          0       2       4
+Worker A      [job 1 ][job 3 ]
+Worker B      [job 2 ][ idle ]
+```
+
+Thus T=4 for this idealized schedule, compared with sequential time 6. Ideal speedup is 6/4=1.5, not 2. Real task durations, startup, synchronization, serialization and scheduling can change the result. This is a bound and a schedule, not a benchmark.
+
+## Threads and futures
+
+The executor interface separates submitting work from obtaining its result. A Future represents a pending or completed operation. `executor.map` yields results in the input order, not completion order. `submit` returns a Future; `future.result()` waits when necessary and re-raises task exceptions. Use a context manager so resources are shut down. Bound the number of submitted tasks and the input data in production; a huge queue can consume memory.
+
+### Map independent tasks and observe a failure
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython threading support. Not browser-verified; no timing assertion.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+def square(value):
+    return value * value
+
+def inverse(value):
+    return 1 / value
+
+with ThreadPoolExecutor(max_workers=2) as executor:
+    print(list(executor.map(square, [3, 1, 2])))
+    future = executor.submit(inverse, 0)
+    try:
+        future.result()
+    except ZeroDivisionError:
+        print("task failure reached caller")
+```
+
+**Expected stdout:**
+
+```text
+[9, 1, 4]
+task failure reached caller
+```
+
+Map keeps input order even if execution finishes in another order. The deliberate division error is stored on the Future and delivered to the caller through result(). This example demonstrates the interface, not improved throughput. The failure is not replaced by a numeric zero.
+
+### Shared state and locks
+
+A shared read-modify-write operation is not a sound concurrency contract unless access is coordinated. Prefer each task to return a result and combine results in the caller. When shared mutation is truly required, protect the invariant with a lock around the entire critical section. Do not hold a lock across unrelated blocking operations. Deadlocks can occur when tasks wait cyclically for locks or futures, so keep ownership and dependencies simple.
+
+## Processes for independent CPU work
+
+A process worker has its own interpreter and memory. Arguments and results must be transferable (commonly serialized using pickle in Python's executor). A callable should be importable at module level. Protect the entry point so spawn-based platforms do not start new pools on import. Never unpickle untrusted input. Large arrays can be expensive to send to every worker; vectorization, batching, memory mapping or a different architecture may be more appropriate.
+
+### Process pool with an import-safe entry point
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython, process creation permitted by the OS. Run as a saved script, not a notebook cell or browser sandbox.
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+
+def square(value):
+    return value * value
+
+def main():
+    with ProcessPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(square, [1, 2, 3, 4]))
+    print(results)
+
+if __name__ == "__main__":
+    main()
+```
+
+**Expected stdout:**
+
+```text
+[1, 4, 9, 16]
+```
+
+Run the source as a real .py file. The top-level callable can be located by worker processes. The guarded entry point avoids recursively creating pools when a worker imports the module. The example is tiny and likely slower than a sequential loop; it illustrates a safe structure rather than a performance claim.
+
+## Async I/O is cooperative
+
+An async function returns a coroutine when called. `await` can suspend it at an asynchronous operation, allowing the event loop to run other tasks. `asyncio.gather` coordinates multiple awaitables and returns results in argument order. A blocking call such as `time.sleep` inside a coroutine blocks the event loop; use a genuine asynchronous library, or explicitly offload blocking work where appropriate. `asyncio.run` creates and manages an event loop for a standalone program; it cannot simply be nested inside an already running loop.
+
+### Coordinate two toy asynchronous tasks
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Standalone CPython event loop; no external service. Browser event loop not tested.
+
+Runtime boundary: Optional external network/model/service or installation environment. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import asyncio
+
+async def fetch_mock(value):
+    await asyncio.sleep(0)
+    return value * 2
+
+async def main():
+    outputs = await asyncio.gather(fetch_mock(3), fetch_mock(5))
+    print(outputs)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+**Expected stdout:**
+
+```text
+[6, 10]
+```
+
+The zero-duration sleep yields control without performing real network I/O. The result order matches the gather arguments. This does not prove a throughput improvement or contact a service. In an async-capable notebook use its supported await pattern instead of nesting asyncio.run.
+
+## Practice with complete solutions
+
+### 1. Protect two independent attributes
+
+If `batch_size` and `workers` share a single descriptor object whose backing name is overwritten at class creation, why is this dangerous?
+
+**Solution.** The same object's storage name would refer to whichever attribute was named last. The two public names could alias the same private storage. Declare two separate `PositiveInteger()` objects, as in the worked lab; test changing one attribute without changing the other. The descriptor instances are class-level policies; the values belong to individual Config instances.
+
+### 2. Design a schedule
+
+Four equal independent two-unit tasks are available, two identical workers, no overhead, no splitting. What is the ideal makespan and speedup?
+
+**Solution.** Total work is 8; the load bound is 8/2=4. Put two tasks on each worker; each takes 4, so the bound is attainable. Sequential time is 8, ideal speedup 8/4=2. With unequal or dependent tasks, a load bound may not be attainable.
+
+### 3. Preserve ordering and failures
+
+A thread pool processes feature rows. It must preserve input order and fail when a worker encounters a malformed row. How should the caller collect results?
+
+**Solution.** Use ordered `executor.map` and consume it within the context manager, or preserve original indices when collecting Futures through completion order. Do not swallow exceptions or emit zero for a failed row. The earlier thread example gives an executable failure check. In production specify whether to fail the whole batch or return explicit per-row statuses, and bound in-flight work. A partial batch must not appear to be complete.
+
+### 4. Choose a concurrency model for an ML job
+
+A pipeline downloads allowed objects and computes heavy pure-Python feature transformations. Propose a plan.
+
+**Solution.** Keep download operations bounded and use an appropriate asynchronous client or a limited thread pool for blocking I/O. For substantial independent CPU-bound Python work, evaluate processes with transferable, small work units; keep worker code importable. Prefer a vectorized library if it meets the task and measure before adding concurrency. Preserve row IDs across stages and track failures explicitly. Set memory and connection limits. Avoid sending secrets in worker arguments or logs. Test deterministic results against the sequential version before profiling representative data.
+
+## Interview and revision
+
+- Why is a property a descriptor? Attribute access invokes its protocol methods.
+- What distinguishes data from non-data descriptors? A data descriptor has a setter or deleter protocol method; it takes priority over an instance dictionary for default lookup.
+- Why does a thread pool not guarantee speedup? Workload, interpreter, waiting, scheduling and overhead determine actual behavior.
+- Why guard a process-pool entry point? On spawn/import-based workers, unguarded top-level pool creation can recur.
+- Does map output order imply completion order? No; it is an API ordering guarantee.
+
+References: [Descriptor HOWTO](https://docs.python.org/3/howto/descriptor.html), [concurrent.futures](https://docs.python.org/3/library/concurrent.futures.html), [asyncio](https://docs.python.org/3/library/asyncio.html), [threading](https://docs.python.org/3/library/threading.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-advanced-python-descriptors-and-concurrency-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 With tasks taking 2, 2 and 2 time units, a perfectly balanced two-worker schedule has an idealized lower bound of at least 4 units for indivisible tasks, before overhead. Three tasks are not six units of guaranteed real elapsed time. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 With tasks taking 2, 2 and 2 time units, a perfectly balanced two-worker schedule has an idealized lower bound of at least 4 units for indivisible tasks, before overhead. Three tasks are not six units of guaranteed real elapsed time.
 
 ### Guided teaching lab
 
 Installing batch_size chooses storage name _batch_size. Assigning eight passes validation and writes it. Assigning zero raises before the write, so the later read still gives eight. The inverse task computes 1/0 in its worker; future.result propagates ZeroDivisionError to the caller.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 class Positive:
@@ -86,40 +320,6 @@ except ValueError:
 assert c.batch_size == 8
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define class `Positive` and its attribute/method behavior; constructing an object is a later operation.
-- Line 3: Define `__set_name__(self, owner, name)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 4: Evaluate the right-hand side, then assign it to `self.storage`. This attribute/item assignment can mutate an existing object visible through other references. This expression uses `add` on `'_'` and `name`; grouping and shapes determine the mathematical operation.
-- Line 6: Define `__get__(self, instance, owner)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 7: Test `instance is None` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 8: Return `self` to the caller and stop this function call; later statements in this call do not run.
-- Line 9: Return `getattr(instance, self.storage)` to the caller and stop this function call; later statements in this call do not run.
-- Line 11: Define `__set__(self, instance, value)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 12: Test `value <= 0` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 13: Raise `ValueError('positive value required')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-- Line 14: Call `setattr` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 16: Define class `Config` and its attribute/method behavior; constructing an object is a later operation.
-- Line 17: Evaluate the right-hand side and assign it to the shown name(s) `batch_size`. Call `Positive` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 18: Evaluate the right-hand side and assign it to the shown name(s) `c`. Call `Config` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 19: Evaluate the right-hand side, then assign it to `c.batch_size`. This attribute/item assignment can mutate an existing object visible through other references. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 20: Check the independently stated condition `c.batch_size == 8 and isinstance(Config.batch_size, Positive)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 21: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
-- Line 22: Evaluate the right-hand side, then assign it to `c.batch_size`. This attribute/item assignment can mutate an existing object visible through other references. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 23: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 24: Perform no operation in this branch; the surrounding handler or class still has the stated control-flow meaning.
-- Line 25: Check the independently stated condition `c.batch_size == 8`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Use a property for one attribute, a descriptor for reusable access rules, threads for suitable waiting-heavy work and processes for appropriately sized CPU tasks. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 from concurrent.futures import ThreadPoolExecutor
 def square(value): return value*value
@@ -127,62 +327,6 @@ with ThreadPoolExecutor(max_workers=2) as executor:
     values = list(executor.map(square, [3, 1, 2]))
 assert values == [9, 1, 4]
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from concurrent.futures import ThreadPoolExecutor` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Define `square(value)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 3: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `values`. Call `list` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Check the independently stated condition `values == [9, 1, 4]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The descriptor rejects zero and preserves batch size 8. The executor returns [9,1,4] in input order; this example deliberately makes no speed claim.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-With tasks taking 2, 2 and 2 time units, a perfectly balanced two-worker schedule has an idealized lower bound of at least 4 units for indivisible tasks, before overhead. Three tasks are not six units of guaranteed real elapsed time. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Reuse configuration validation and coordinate independent I/O-oriented preprocessing tasks with explicit failure handling. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A descriptor acts as a reusable attribute rule. A task executor is a manager that schedules independent calls and returns their eventual results. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-The examples run trusted local functions, not untrusted code. Processes add serialization and startup costs. Interpreter builds differ; do not extrapolate CPython 3.12 GIL behavior to every Python implementation.
-
-## Common mistakes
-Do not use threads as an automatic CPU speedup. Avoid unbounded task lists, descriptors storing all instances’ data on themselves, and process executors launched from import side effects.
-
-### Guided teaching lab
-
-Do not conclude that input-ordered executor.map results imply input-ordered completion. Protect shared mutations and distinguish overlapping I/O waits from CPU parallelism; the lesson’s GIL statement is specifically about conventional CPython 3.12.
-
-## Comparison with alternatives
-Use a property for one attribute, a descriptor for reusable access rules, threads for suitable waiting-heavy work and processes for appropriately sized CPU tasks.
-
-## Coding exercises
-Propagate an executor task failure rather than silently replacing it with zero.
-
-Answer: Call future.result and handle the specific exception at the caller boundary.
-
-Run this worked solution and then change one boundary input:
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
@@ -193,44 +337,3 @@ with ThreadPoolExecutor(max_workers=1) as executor:
     except ZeroDivisionError: pass
     else: raise AssertionError("task failure hidden")
 ```
-
-### Guided teaching lab
-
-Test two independent Config objects. Hint 1: the descriptor is shared but storage is on each instance. Hint 2: assign different values. Worked solution: first.batch_size=4 and second.batch_size=8 remain four and eight respectively. Rejecting zero for first must not alter either stored value. Then test future.result rather than only successful submit.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from concurrent.futures import ThreadPoolExecutor` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Define `inverse(value)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 3: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `future`. Call `executor.submit` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Call `future.result` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 7: Raise `AssertionError('task failure hidden')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: With tasks taking 2, 2 and 2 time units, a perfectly balanced two-worker schedule has an idealized lower bound of at least 4 units for indivisible tasks, before overhead. Three tasks are not six units of guaranteed real elapsed time.
-
-Answer: With tasks taking 2, 2 and 2 time units, a perfectly balanced two-worker schedule has an idealized lower bound of at least 4 units for indivisible tasks, before overhead. Three tasks are not six units of guaranteed real elapsed time. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Does executor.map returning input-ordered results establish that tasks completed in that order? A: yes; B: no.
-
-Answer B. Result presentation and completion scheduling are separate properties.
-
-## Real-world mini-project
-Reuse configuration validation and coordinate independent I/O-oriented preprocessing tasks with explicit failure handling. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not use threads as an automatic CPU speedup. Avoid unbounded task lists, descriptors storing all instances’ data on themselves, and process executors launched from import side effects. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Descriptors control attribute access; concurrency coordinates overlapping work. Learn both mechanisms through small independent examples, and distinguish scheduling from guaranteed speedup. Remember the checked outcome: The descriptor rejects zero and preserves batch size 8. The executor returns [9,1,4] in input order; this example deliberately makes no speed claim. The main caution is: The examples run trusted local functions, not untrusted code. Processes add serialization and startup costs. Interpreter builds differ; do not extrapolate CPython 3.12 GIL behavior to every Python implementation.
-
-## Further reading
-- [Descriptor HOWTO](https://docs.python.org/3.12/howto/descriptor.html).
-- [concurrent.futures](https://docs.python.org/3.12/library/concurrent.futures.html).

@@ -4,47 +4,239 @@ title: "Z-score and IQR outlier handling"
 status: published
 ---
 
-# Z-score and IQR outlier handling
-
-## Introduction
-Outlier rules identify unusual observations relative to a reference distribution. They do not decide whether an unusual measurement is wrong, important or a distinct valid subgroup.
-
-## Learning objectives
-- `preprocessing-z-score-and-iqr-outlier-handling-apply`: derive z-score and IQR fences and demonstrate masking by an extreme value
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `eda-outliers-and-distribution-analysis`, `mathematics-expected-value-and-variance`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Z-score and IQR outlier handling
 
-## Why the concept exists
-A rare error can distort an estimate, but deleting valid rare cases can also damage a model. Separate detection, investigation and treatment.
+An unusually large value can be a measurement error, an important rare event or a sign that the chosen model is too simple. Outlier **handling** is the decision to flag, correct, cap, transform or retain such a value; it is not the same as discovering it. This lesson compares two numerical rules, then learns cutoffs on training data and applies them without deleting hard evaluation cases.
 
-## Real-world motivation
-A flower length far from the training range may be a unit error, a measurement fault or a legitimate unfamiliar case. The operational response should depend on that distinction.
+## Learning objectives
 
-## Intuitive explanation
-A z-score measures distance in standard deviations; IQR fences compare against the central half of the data. If the extreme point itself moves the reference center and scale, it can partly hide its own extremeness.
+- Calculate z-scores and Tukey IQR fences with explicit scale conventions.
+- Explain masking, zero scale and skewed-distribution limitations.
+- Distinguish flagging, clipping/winsorization, trimming and robust scaling.
+- Implement a fitted, auditable clipping rule without test leakage.
 
-### Guided teaching lab
+**Prerequisites:** Outliers and distribution analysis; expected value and variance. Recall that variance is mean squared deviation (for the empirical population convention), and the interquartile range is the central-half width.
 
-Different outlier rules compare a value with different reference summaries. An extreme can inflate its own mean and standard deviation enough to avoid a z-score cutoff.
+## Two different reference questions
 
-## Detailed theory
-Z-score rules depend on mean and standard deviation, which are sensitive to outliers. IQR fences use quartiles and are more resistant but not distribution-free truth detectors. Winsorization clips values; trimming removes observations. Neither is neutral: both alter the target population or measurement representation. Fit thresholds on training data and specify handling of zero scale.
+Let $x_1,\ldots,x_n$ be observed training values. Define $\mu=\frac1n\sum_i x_i$ and $\sigma=\sqrt{\frac1n\sum_i(x_i-\mu)^2}$ for a population-style scale (`ddof=0`). For a measurement $x$, the standardized score is
 
-### Guided teaching lab
+$$z=\frac{x-\mu}{\sigma},\qquad \sigma>0.$$
 
-Z-score divides a centered value by a chosen standard deviation. IQR fences use quartile spread. Trimming removes records; winsorization changes recorded values. Neither action follows automatically from being flagged, and learned thresholds must respect training boundaries.
+A common rule flags $|z|>3$. For a normally distributed variable with known population parameters, about 0.27% of draws lie outside three standard deviations. This probability is not a universal outlier rate for estimated z-scores, skewed data, heavy tails or dependent rows. Extreme observations can inflate both mean and standard deviation, **masking** themselves or other points.
 
-## Mathematical formulation
-$z_i=(x_i-\mu)/s$. IQR is $Q_3-Q_1$, with fences $Q_1-c\,IQR$ and $Q_3+c\,IQR$, often c equal to 1.5. These conventional cutoffs are configurable policies, not universal error probabilities.
+For the IQR rule, define $Q_1$ and $Q_3$ as the training 25th and 75th percentiles, and $IQR=Q_3-Q_1$. Tukey's common inner fences are
 
-## Explanation of every symbol
-$x_i$ is an observed value, $\mu$ reference mean, s reference standard deviation, $Q_1,Q_3$ lower and upper quartiles, IQR their gap and c a chosen fence multiplier.
+$$L=Q_1-1.5IQR,\qquad U=Q_3+1.5IQR.$$
 
-## Step-by-step derivation
+Flag values strictly outside $[L,U]$. The multiplier is a convention, not a proof of corruption. Quantile algorithms differ across software for small samples, so state the method. Here NumPy's linear interpolation is used. For a sorted sample $a_0,\ldots,a_{n-1}$, index $h=(n-1)p$, integer part $k=\lfloor h\rfloor$, fraction $t=h-k$; interpolate $Q(p)=(1-t)a_k+t a_{k+1}$ when $t>0$, otherwise use $a_k$. At $p=1$ use the last item. When IQR is zero, a conventional fence may collapse and flag many valid discrete measurements; do not interpret this as a stable continuous scale. When $\sigma=0$, z-scores are undefined. Define policies for these cases.
+
+## Numerical example: masking by an extreme value
+
+Training values $[1,2,3,4,100]$ have mean $110/5=22$. Deviations from mean are $-21,-20,-19,-18,78$. Square and sum:
+
+$$441+400+361+324+6084=7610.$$
+
+$$\sigma^2=7610/5=1522,\qquad \sigma=\sqrt{1522}\approx39.013.$$
+
+$$z(100)=78/39.013\approx1.999.$$
+
+So the extreme is not flagged by $|z|>3$. The same sample gives $Q_1=2,Q_3=4$ by the linear method; $IQR=2$; fences $L=2-3=-1, U=4+3=7$. The IQR rule flags 100. This difference is caused by the reference scale, not a bug in either calculation.
+
+For this example, clipping 100 to 7 changes the average to $(1+2+3+4+7)/5=3.4$. Trimming it instead yields four values, mean $10/4=2.5$. Neither estimate is a magically recovered population mean. If 100 is a valid fraud transaction or critical peak demand, capping/removing it could destroy the very signal the model needs.
+
+### Pure Python: show the arithmetic
+
+```python
+from math import sqrt
+x = [1, 2, 3, 4, 100]
+mu = sum(x) / len(x)
+ss = sum((v - mu) ** 2 for v in x)
+sigma = sqrt(ss / len(x))
+print('Mean:', mu, 'sum of squares:', ss)
+print('Scale:', round(sigma, 3), 'z(100):', round((100 - mu) / sigma, 3))
+print('Flagged by z:', [v for v in x if abs((v - mu) / sigma) > 3])
+```
+
+Expected output:
+
+```text
+Mean: 22.0 sum of squares: 7610.0
+Scale: 39.013 z(100): 1.999
+Flagged by z: []
+```
+
+The denominator matches the population-style empirical variance, not the sample unbiased variance. The flag condition would fail by division by zero on a constant list; detect zero scale before dividing in reusable code.
+
+### NumPy: quantiles, flags and clipping
+
+```python
+import numpy as np
+x = np.array([1., 2., 3., 4., 100.])
+q1, q3 = np.quantile(x, [0.25, 0.75])
+iqr = q3 - q1
+lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+flag = (x < lo) | (x > hi)
+clipped = np.clip(x, lo, hi)
+print('Quartiles:', float(q1), float(q3), 'fences:', float(lo), float(hi))
+print('Flag:', flag.tolist())
+print('Clipped:', clipped.tolist(), 'mean:', float(clipped.mean()))
+print('Trimmed:', x[~flag].tolist(), 'mean:', float(x[~flag].mean()))
+```
+
+Expected output:
+
+```text
+Quartiles: 2.0 4.0 fences: -1.0 7.0
+Flag: [False, False, False, False, True]
+Clipped: [1.0, 2.0, 3.0, 4.0, 7.0] mean: 3.4
+Trimmed: [1.0, 2.0, 3.0, 4.0] mean: 2.5
+```
+
+`|` applies elementwise Boolean OR; parentheses are required. `np.clip` changes only values outside the bounds and retains shape; filtering changes the number of rows. Classical winsorization often uses chosen tail quantiles; fence clipping is a related capping operation but the cutoff policy is different. Keep raw values and any flag for auditing.
+
+## Train-only clipping transformer
+
+The following example builds a small Scikit-learn-compatible transformer for finite numeric features. It deliberately leaves constant-IQR columns unchanged (and flags that policy in a stored attribute); domain-specific bounds could be more suitable. It refuses missing inputs, so a pipeline must first handle missing values. It preserves rows and column order.
+
+```python
+import numpy as np
+from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.utils.validation import check_is_fitted
+class IQRClipper(BaseEstimator, TransformerMixin):
+    def __init__(self, multiplier=1.5):
+        self.multiplier = multiplier
+    def fit(self, X, y=None):
+        X = np.asarray(X, dtype=float)
+        if X.ndim != 2 or not len(X) or not np.isfinite(X).all() or self.multiplier < 0:
+            raise ValueError('Expected nonempty finite matrix and nonnegative multiplier')
+        self.n_features_in_ = X.shape[1]
+        q1, q3 = np.quantile(X, [0.25, 0.75], axis=0)
+        spread = q3 - q1
+        self.zero_iqr_ = spread == 0
+        self.lower_ = np.where(self.zero_iqr_, -np.inf, q1 - self.multiplier * spread)
+        self.upper_ = np.where(self.zero_iqr_, np.inf, q3 + self.multiplier * spread)
+        return self
+    def transform(self, X):
+        check_is_fitted(self, ['lower_', 'upper_'])
+        X = np.asarray(X, dtype=float)
+        if X.ndim != 2 or X.shape[1] != self.n_features_in_ or not np.isfinite(X).all():
+            raise ValueError('Invalid feature matrix')
+        return np.clip(X, self.lower_, self.upper_)
+train = [[1, 10], [2, 10], [3, 10], [4, 10], [100, 10]]
+clipper = IQRClipper().fit(train)
+print('Zero IQR:', clipper.zero_iqr_.tolist())
+print('Held-out:', clipper.transform([[200, 20], [2, 10]]).tolist())
+```
+
+Expected output:
+
+```text
+Zero IQR: [False, True]
+Held-out: [[7.0, 20.0], [2.0, 10.0]]
+```
+
+`fit` estimates cutoffs from the training columns, with broadcasting applying them across rows. `transform` never recalculates quantiles from test cases. The second column's training spread is zero, so no clipping occurs there; a future value of 20 should be monitored or investigated rather than silently clipped by an unsupported rule. This minimal transformer demonstrates the estimator pattern, not a fully production-tested schema validator; in a real pipeline verify feature names/order and parameter types and use comprehensive estimator tests. Keep the target separate. Row-dropping transforms cannot generally be inserted into ordinary sklearn feature pipelines because they desynchronize $X$ and $y$.
+
+## Robust scaling does not clip outliers
+
+`RobustScaler` subtracts a median and divides by a quantile range (default IQR). It reduces scale contamination from large values but leaves extreme values large in transformed units. Unlike clipping, it is an affine transformation for each nondegenerate feature.
+
+```python
+from sklearn.preprocessing import RobustScaler
+train = [[1.], [2.], [3.], [4.], [100.]]
+scale = RobustScaler().fit(train)
+print('Center:', scale.center_.tolist(), 'scale:', scale.scale_.tolist())
+print('Train transformed:', scale.transform(train).ravel().tolist())
+print('New extreme:', scale.transform([[200.]]).ravel().tolist())
+```
+
+Expected output:
+
+```text
+Center: [3.0] scale: [2.0]
+Train transformed: [-1.0, -0.5, 0.0, 0.5, 48.5]
+New extreme: [98.5]
+```
+
+It uses 3 and 2 learned from the five training values. The 100 becomes 48.5, not a value within a bounded interval. Robust scaling can aid distance-based models while preserving magnitude differences; tree models often do not need affine scaling. Consider robust losses or log transformations for valid large values, or domain-based correction when units/provenance prove an error.
+
+## Visual compare original and clipped values
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import matplotlib.pyplot as plt
+values = [1, 2, 3, 4, 100]
+clipped = [1, 2, 3, 4, 7]
+fig, ax = plt.subplots(figsize=(6, 3.4))
+ax.scatter(values, [0] * 5, label='Raw', marker='o')
+ax.scatter(clipped, [1] * 5, label='Clipped', marker='s')
+ax.axvline(7, linestyle='--', label='Training upper fence')
+ax.set(xlabel='Value (same units)', yticks=[0, 1], yticklabels=['Raw', 'Clipped'],
+       ylim=(-0.4, 1.4), title='Clipping alters the recorded magnitude')
+ax.legend()
+fig.tight_layout()
+print('Changed values:', sum(a != b for a, b in zip(values, clipped)))
+plt.show()
+```
+
+Expected output:
+
+```text
+Changed values: 1
+```
+
+A large marker at 100 has moved to 7. The raw data still exists; the model representation has changed. For a highly skewed legitimate feature, fixed IQR rules can flag many valid observations. Univariate rules miss joint anomalies (e.g. a normal height/weight combination that is unusual jointly). Inspect error rates by subgroup and date, use domain constraints, and report how many values were altered. Never remove extreme validation/test records simply to inflate the metric; evaluate the same deployment policy and population.
+
+## Exercises and worked solutions
+
+**Hints before checking the worked solutions:** Find IQR from the training quartiles and use the stated strict inequalities at the fences. In the z-score function, check the fitted scale before dividing, and distinguish undefined scores from genuinely zero scores.
+
+**Calculation.** Training quartiles 10 and 14. Solution: IQR 4, lower 4, upper 20. 20 is exactly on the fence and not flagged by strict inequality; 21 is flagged. A negative lower fence does not imply physically negative quantities are valid.
+
+**Coding.** Implement a safe z-score for a constant series and return an explicit undefined indicator rather than inventing zeros.
+
+```python
+import numpy as np
+x = np.array([5., 5., 5.])
+sigma = x.std()
+z = None if sigma == 0 else ((x - x.mean()) / sigma).tolist()
+print('Undefined:', z is None)
+```
+
+Expected output:
+
+```text
+Undefined: True
+```
+
+**Debugging.** A notebook calls `np.quantile(test,...)` to cap the test set. Those caps learn from the held-out distribution, and scoring then depends on other test rows. Store training bounds and apply them identically at inference.
+
+**Application.** A sensor reports 9999 as a documented missing sentinel. Treat it as missing under the source contract, not as a legitimate extreme or as an IQR decision. Retain a quality flag, estimate any imputation from training and validate on the intended observation process.
+
+**Interview.** Why can a z-score fail to flag the largest value in a tiny dataset? The extreme inflates the estimated standard deviation, while also pulling the mean toward itself. IQR is often more resistant, but neither rule is ground truth.
+
+## Revision and references
+
+Z-scores express distance from mean in standard deviations; IQR fences use quantiles. Different scales produce different flags. Treat flags as questions about provenance and domain, not deletion orders. Fit any learned limits on training only and retain the raw values and evaluation rows.
+
+- [NIST exploratory data analysis handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm).
+- [NumPy quantile](https://numpy.org/doc/stable/reference/generated/numpy.quantile.html).
+- [Scikit-learn RobustScaler](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.RobustScaler.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `preprocessing-z-score-and-iqr-outlier-handling-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Standardization subtracts location and divides by a positive scale, expressing deviation in reference-standard-deviation units. IQR fences extend a multiple of the central spread beyond each quartile. For $(1,2,3,4,100)$ using linear sample quantiles, the quartiles are 2 and 4, giving IQR 2 and fences -1 and 7. The extreme value barely changes those quartiles but greatly enlarges the mean and standard deviation.
 
 ### Guided mathematical steps
@@ -65,15 +257,21 @@ $$\mathrm{IQR}=4-2=2,\quad\mathrm{upper}=4+1.5(2)=7$$
 
 $$\bar x_{\mathrm{clipped}}=(1+2+3+4+7)/5=3.4$$
 
-## Solved numerical example
+### Solved numerical example
+
 The five-value mean is 22. Squared deviations sum to 7610, so population-style variance is 1522 and standard deviation about 39.013. The z-score of 100 is only about 1.999, below a three-standard-deviation cutoff; the IQR rule flags it. Different rules answer different reference questions.
 
 ### Guided teaching lab
 
 For [1,2,3,4,100], mean twenty-two and squared-deviation sum 7610 give population variance 1522. The largest z-score is about 1.999, below three. IQR fences [-1,7] still flag one hundred. Clipping it to seven changes the sum to seventeen and mean to 3.4.
 
-## Python implementation from scratch
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+### Assumptions
+
+The numerical quartiles use NumPy’s default linear convention. Z-score interpretation depends on the reference population and distribution; a three-sigma rule is not a general false-positive guarantee.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -86,27 +284,6 @@ np.testing.assert_allclose([q1, q3, lo, hi], [2., 4., -1., 7.])
 np.testing.assert_array_equal((x<lo)|(x>hi), [False, False, False, False, True])
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `z`. This expression uses `divide` on `x - x.mean()` and `x.std(ddof=0)`; grouping and shapes determine the mathematical operation.
-- Line 4: Check the independently stated condition `np.max(np.abs(z)) < 3.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `(q1, q3)`. Call `np.quantile` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `(lo, hi)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 7: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 8: Require the stated exact elementwise values and shape; this is a behavioral check.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
-
-## Professional library implementation
-The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -117,78 +294,3 @@ np.testing.assert_allclose(scaler.center_, np.median(X[:100], axis=0))
 out = scaler.transform(X[100:])
 assert out.shape == (50, 4) and np.isfinite(out).all()
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.datasets import load_iris` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from sklearn.preprocessing import RobustScaler` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `X`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `scaler`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `out`. Apply already-fitted transformation state; this should not refit on validation or inference rows.
-- Line 8: Check the independently stated condition `out.shape == (50, 4) and np.isfinite(out).all()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
-
-## Visualization
-Draw a boxplot with quartiles and fences, then annotate every flagged point as investigate rather than delete. On a second panel show how adding one extreme observation moves mean and standard deviation.
-
-## Practical implications
-Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
-
-## Assumptions
-The numerical quartiles use NumPy’s default linear convention. Z-score interpretation depends on the reference population and distribution; a three-sigma rule is not a general false-positive guarantee.
-
-## Advantages
-Both rules are simple and inspectable. Mean/scale computation is $O(n)$; exact quartiles can use selection or sorting. Robust summaries resist some contamination.
-
-## Limitations
-Skewed valid distributions can produce many flags. Multivariate anomalies can have ordinary univariate values. Zero IQR requires special treatment, not automatic division or blanket deletion.
-
-## Common mistakes
-Do not call every flagged record erroneous. Do not delete test cases to improve evaluation scores. Do not use a reference estimated from a different unit convention.
-
-### Guided teaching lab
-
-Do not call disagreement between rules a code error. Handle zero scale explicitly. A valid rare case may be important to deployment, especially for anomaly detection.
-
-## Comparison with alternatives
-Robust losses reduce influence during fitting; transformations change scale; multivariate anomaly detectors consider joint structure. Data-quality correction requires provenance, not only a statistical cutoff.
-
-## Coding exercises
-Winsorize the worked values at the displayed fences. Answer: 100 becomes 7 and the others stay unchanged; the new mean is 3.4. Document that the measurement was changed.
-
-### Guided teaching lab
-
-Compare flagging, trimming and clipping. Hint 1: keep count and sum for each result. Hint 2: only trimming changes row count. Worked solution: flagging retains five values and mean twenty-two; trimming yields four values and mean 2.5; clipping yields five values and mean 3.4. State which question each altered dataset answers.
-
-## Mathematical exercises
-If both quartiles are 5, what is IQR? Answer: zero. Fences coincide at 5; this alone does not prove all other values are invalid.
-
-## Quiz with answer explanations
-Does an IQR flag prove a measurement error?
-
-A: Yes
-
-B: No
-
-Answer: B. The rule detects unusual position relative to a chosen reference, not provenance or physical validity.
-
-## Real-world mini-project
-Audit Iris feature flags by species and units before considering any treatment. Compare descriptive summaries under no treatment, clipping and robust scaling, without deleting evaluation rows based on their error contribution.
-
-## Interview questions
-What is masking? Answer: unusual observations distort reference statistics enough to hide themselves or one another. Why separate a scaler from an outlier remover? Answer: scaling changes representation while removal changes the sample.
-
-## Revision summary
-Define reference and cutoff, investigate flags, preserve provenance and evaluate treatment as a modeling choice rather than a cosmetic cleanup.
-
-## Further reading
-- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
-- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

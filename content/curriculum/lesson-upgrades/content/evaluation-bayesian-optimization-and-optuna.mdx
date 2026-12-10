@@ -1,0 +1,337 @@
+---
+id: evaluation-bayesian-optimization-and-optuna
+title: "Bayesian Optimization and Optuna"
+status: published
+---
+
+# Bayesian Optimization and Optuna
+
+## Introduction
+Bayesian optimization uses past objective evaluations to choose informative next candidates. Optuna is a tuning framework; its sampler may use TPE, random search or another strategy rather than necessarily a Gaussian process.
+
+## Learning objectives
+- `evaluation-bayesian-optimization-and-optuna-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `evaluation-grid-search-and-random-search`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+A surrogate is a model of the tuning objective, not the deployed predictor.
+
+## Real-world motivation
+Run a fixed small Optuna budget on Iris development folds, logging parameters, score direction, failures and seeds. Compare with equal-budget random search inside an outer evaluation; three trials are only an API demonstration.
+
+## Intuitive explanation
+Spend the next expensive evaluation where a surrogate predicts a useful tradeoff between low loss and uncertainty.
+
+Random search tries settings without learning from past trials. Adaptive optimization uses the history of measured settings and losses to decide where to search next. Imagine exploring an unknown landscape: a low predicted loss suggests exploitation, while uncertain areas might contain a better solution. A surrogate predicts the objective across settings, not the original ML labels.
+
+## Detailed theory
+A surrogate is a model of the tuning objective, not the deployed predictor. Expected improvement under a Gaussian predictive distribution integrates the positive gain below the current best loss. TPE instead models densities of parameter values associated with good and other trials. Repeated adaptive evaluations still require an independent outer assessment.
+
+Gaussian-process Bayesian optimization places a probabilistic model over an expensive objective, updates it using observed trials, and maximizes an acquisition such as expected improvement. The acquisition trades predicted quality against uncertainty. If loss is noisy, repeated evaluations or a noise model may be needed. The numerical EI below assumes a Gaussian predictive distribution and a fixed incumbent; it does not imply a particular next observation improves.
+
+Optuna is an optimization framework with multiple samplers. TPE (Tree-structured Parzen Estimator) models distributions of parameter values associated with relatively good versus other observed objectives. It is not the Gaussian EI formula. TPE may run random startup trials before adapting; the source's three-trial example is therefore an API smoke check, not evidence of adaptive advantage. Seeded samplers and serial execution improve repeatability but do not remove selection bias. Use a fixed objective and CV splitter, minimize positive loss (or maximize its negative, not both), report failed/pruned trials and budget fairly. Conditional parameters may be inactive in some trials. Outer assessment must wrap the entire adaptive procedure if estimating selection performance.
+
+## Mathematical formulation
+$EI(x)=E[\max(f_{best}-F(x),0)]=(f_{best}-\mu)\Phi(z)+\sigma\phi(z)$, $z=(f_{best}-\mu)/\sigma$ for positive sigma.
+
+## Explanation of every symbol
+f best current minimum observed loss, F surrogate random loss, mu predictive mean, sigma predictive standard deviation, Phi normal CDF and phi normal density. Deterministic zero variance uses the positive part directly.
+
+## Step-by-step derivation
+1. Write improvement as an integral over $F<f_{best}$.
+
+2. Standardize $u=(F-\mu)/\sigma$, placing the upper limit at z.
+
+3. Split the integral into $(f_{best}-\mu)\int\phi(u)du-\sigma\int u\phi(u)du$.
+
+4. Use normal CDF for the first integral and derivative $\phi\prime(u)=-u\phi(u)$ for the second, obtaining EI. Choose the next feasible candidate, evaluate it, update the surrogate and repeat.
+
+### Integrate Gaussian expected improvement
+
+**Step 1.** For minimization, f_* is incumbent best loss, mu and sigma surrogate predictive mean and positive standard deviation; phi is standard normal density. Gains are positive only below f_*.
+
+$$
+EI(x)=\int_{-\infty}^{f_*}(f_*-f)\frac1\sigma\phi\left(\frac{f-\mu}{\sigma}\right)df
+$$
+
+**Step 2.** Substitute f=mu+sigma*u and df=sigma du; the upper integration limit becomes z.
+
+$$
+u=(f-\mu)/\sigma,\quad z=(f_*-\mu)/\sigma
+$$
+
+**Step 3.** Split the integral into constant and linear terms.
+
+$$
+EI=(f_*-\mu)\int_{-\infty}^z\phi(u)du-\sigma\int_{-\infty}^z u\phi(u)du
+$$
+
+**Step 4.** Use the normal density derivative and its zero limit at negative infinity.
+
+$$
+\phi^\prime(u)=-u\phi(u),\quad \int_{-\infty}^z u\phi(u)du=-\phi(z)
+$$
+
+**Step 5.** Phi denotes standard normal CDF. For sigma=0 use max(f_*-mu,0), avoiding division by zero.
+
+$$
+EI=(f_*-\mu)\Phi(z)+\sigma\phi(z)
+$$
+
+**Step 6.** Substitute z=.5, CDF≈.6915 and density≈.3521. This is predicted expected gain, not a measured CV improvement.
+
+$$
+f_*=.25,\ \mu=.20,\ \sigma=.10\implies EI=.05\Phi(.5)+.10\phi(.5)\approx.0698
+$$
+
+## Solved numerical example
+With best loss 0.25, predictive mean 0.2 and standard deviation 0.1, z=0.5. EI is approximately $0.05(0.6915)+0.1(0.3521)=0.06978$. This is an acquisition expectation under a stated surrogate, not observed model improvement.
+
+If incumbent=.25 and mean=.30 with sigma=0, gain is zero. With sigma=.10, z=-.5; EI=-.05×.3085+.1×.3521≈.0198. A worse mean can still have positive expected gain because the predictive distribution has a lower tail. Increasing sigma does not certify model uncertainty or acquisition accuracy.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+from math import erf, exp, pi, sqrt
+best, mu, sigma = .25, .2, .1
+z = (best-mu)/sigma
+cdf = .5*(1+erf(z/sqrt(2)))
+pdf = exp(-z*z/2)/sqrt(2*pi)
+ei = (best-mu)*cdf+sigma*pdf
+assert .069 < ei < .070
+assert max(best-.3, 0.) == 0.
+```
+
+**Code walkthrough.** The scalar surrogate parameters are explicitly hypothetical. Standardizing produces z; erf computes the normal CDF and the exponential computes its density. Combining them implements the derived acquisition. The final positive-part example handles a deterministic loss without dividing by zero variance.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Set hypothetical incumbent, mean and standard deviation; standardize the gain.
+- Lines 5–7: Evaluate normal CDF and PDF and assemble EI.
+- Lines 8–9: Check expected range and deterministic zero-gain case.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The source calculation is scalar. A candidate grid with arrays of mu and sigma can use vectorized CDF/density on positive-sigma positions, using the deterministic positive part on zero-sigma positions. Avoid evaluating a division by zero even inside an unmasked array operation.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+Runtime boundary: Optional native/framework environment: optuna. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import optuna
+from sklearn.datasets import load_iris
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score
+X, y = load_iris(return_X_y=True)
+def objective(trial):
+    C = trial.suggest_float('C', .01, 10., log=True)
+    model = make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=1000))
+    return -cross_val_score(model, X, y, cv=3, scoring='neg_log_loss').mean()
+study = optuna.create_study(direction='minimize', sampler=optuna.samplers.TPESampler(seed=7))
+study.optimize(objective, n_trials=3, n_jobs=1)
+assert len(study.trials) == 3 and np.isfinite(study.best_value)
+```
+
+**Runtime.** numpy, optuna, scikit-learn. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–8: Load Iris and Optuna, with a scaled logistic pipeline.
+- Lines 9–12: Sample positive log-scale C and minimize cross-validated positive log loss.
+- Lines 13–15: Run three serial TPE trials and verify finite best value. This is a startup/API demonstration.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Verify EI and compare equal-budget Optuna samplers
+
+This native CPU lab uses SciPy quadrature to check the EI formula independently. Then eight serial TPE trials (three random startup) and eight random trials optimize the same fixed development objective. No deployment, account or external data.
+
+**Runtime.** matplotlib, numpy, optuna, scikit-learn, scipy. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+Runtime boundary: Optional native/framework environment: optuna. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.stats import norm
+from scipy.integrate import quad
+import optuna
+from sklearn.datasets import load_iris
+from sklearn.model_selection import StratifiedKFold,cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+best=.25
+def ei(mu,sigma):
+    if sigma==0:return max(best-mu,0.)
+    z=(best-mu)/sigma
+    return (best-mu)*norm.cdf(z)+sigma*norm.pdf(z)
+for mu in [.2,.3]:
+    numeric=quad(lambda u:max(best-mu-.1*u,0)*norm.pdf(u),-12,12,points=[(best-mu)/.1])[0]
+    assert np.isclose(ei(mu,.1),numeric,atol=1e-10)
+    print(f'mu={mu:.2f}, EI={ei(mu,.1):.5f}')
+assert ei(.3,0)==0
+X,y=load_iris(return_X_y=True)
+cv=list(StratifiedKFold(3,shuffle=True,random_state=7).split(X,y))
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+def objective(trial):
+    C=trial.suggest_float('C',.01,10.,log=True)
+    m=make_pipeline(StandardScaler(),LogisticRegression(C=C,max_iter=1000))
+    return -cross_val_score(m,X,y,cv=cv,scoring='neg_log_loss',error_score='raise').mean()
+fig,ax=plt.subplots(figsize=(6.7,3.6))
+for name,sampler in [('TPE',optuna.samplers.TPESampler(seed=7,n_startup_trials=3)),('Random',optuna.samplers.RandomSampler(seed=7))]:
+    study=optuna.create_study(direction='minimize',sampler=sampler)
+    study.optimize(objective,n_trials=8,n_jobs=1)
+    values=[t.value for t in study.trials]
+    assert len(values)==8 and np.isfinite(values).all()
+    trace=np.minimum.accumulate(values)
+    print(f'{name}: best loss={study.best_value:.4f}, C={study.best_params["C"]:.4f}')
+    ax.plot(np.arange(1,9),trace,marker='o',label=name)
+ax.set(xlabel='Completed trial count',ylabel='Best development CV log loss',title='Same eight-trial budget (native Optuna)');ax.legend();fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–20: Define EI including zero variance, compare analytic result to numerical integration and verify the hypothetical cases.
+- Lines 21–27: Freeze development folds and objective; each trial fits a complete pipeline and minimizes positive log loss.
+- Lines 28–36: Run two serial samplers under equal budgets, verify finite losses, and plot cumulative minimum.
+- Lines 37–37: Label trial count and development loss; do not conflate with an outer test.
+
+**Observed output in the recorded environment.**
+
+```text
+mu=0.20, EI=0.06978
+mu=0.30, EI=0.01978
+TPE: best loss=0.0825, C=6.9265
+Random: best loss=0.0783, C=8.5895
+```
+
+The quadrature agrees with the closed form. The observed trial traces are development-search histories, not a statistically established ranking of optimizers. TPE starts randomly for three trials here. Optuna is a native dependency not guaranteed in the browser.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Run a fixed small Optuna budget on Iris development folds, logging parameters, score direction, failures and seeds. Compare with equal-budget random search inside an outer evaluation; three trials are only an API demonstration.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+The surrogate and search space must match parameter types and objective direction. Acquisition uncertainty is not uncertainty of deployed predictions.
+
+## Advantages
+Adaptive sampling can use expensive evaluations efficiently.
+
+## Limitations
+Adaptive sampling can use expensive evaluations efficiently; it adds surrogate assumptions, selection bias and sequential overhead. Random search is simpler and parallelizes naturally.
+
+## Common mistakes
+Do not confuse surrogate uncertainty with model confidence, Gaussian EI with TPE, or trial-best development loss with test performance. Avoid changing objectives mid-study, mixing scoring signs, concealing failed trials or comparing unequal budgets.
+
+## Comparison with alternatives
+Adaptive sampling can use expensive evaluations efficiently; it adds surrogate assumptions, selection bias and sequential overhead. Random search is simpler and parallelizes naturally. **Computational cost:** Predictor fits usually dominate; a dense exact Gaussian-process surrogate can cost cubic time in trial count, while TPE has a different density-estimation cost.
+
+## Coding exercises
+Evaluate deterministic expected improvement for mean 0.1 and best 0.25. Hint: Set sigma to zero and use the positive part. Answer: Improvement is 0.15; do not insert zero sigma into z.
+
+## Mathematical exercises
+Why can high surrogate uncertainty increase EI? Hint: The positive tail of possible improvement contributes even at an unpromising mean. Answer: EI integrates only gains, so uncertainty can add probability mass below the best observed loss; it does not guarantee the next evaluation improves.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: zero-variance EI
+
+**Hint 1.** Use positive part.
+
+**Hint 2.** Incumbent .25, predicted .10.
+
+**Worked solution.** EI=max(.25−.10,0)=.15. Predicted .30 instead gives zero.
+
+### 2. Calculation: mean equals incumbent
+
+**Hint 1.** Then z=0.
+
+**Hint 2.** CDF=.5, normal density≈.39894.
+
+**Worked solution.** EI=sigma×.39894. For sigma=.2, EI≈.07979. Uncertainty contributes positive expected gain even at equal mean.
+
+### 3. Engineering: objective overfitting
+
+**Hint 1.** Treat tuning as part of selection.
+
+**Hint 2.** An outer fold cannot inform sampler choices.
+
+**Worked solution.** Freeze search budget, candidate ranges, objective and splits. Inside each outer training set create a fresh study, evaluate its trials on inner folds, refit best complete pipeline on outer train, score outer holdout once. Record failed trials and compare budget with random baseline.
+
+## Quiz with answer explanations
+Does using Optuna imply Gaussian-process Bayesian optimization?
+
+A: Yes
+
+B: No
+
+Answer: B. Optuna supports different samplers; the example explicitly uses TPE.
+
+## Real-world mini-project
+Run a fixed small Optuna budget on Iris development folds, logging parameters, score direction, failures and seeds. Compare with equal-budget random search inside an outer evaluation; three trials are only an API demonstration. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does using Optuna imply Gaussian-process Bayesian optimization? Answer: Optuna supports different samplers; the example explicitly uses TPE. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Bayesian optimization uses past objective evaluations to choose informative next candidates. Optuna is a tuning framework; its sampler may use TPE, random search or another strategy rather than necessarily a Gaussian process. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Adaptive search learns about a tuning objective. Define acquisition and direction, record all trials, control budget and evaluate the selection procedure on independent data.
+
+## Further reading
+- [Primary documentation](https://optuna.readthedocs.io/en/stable/tutorial/index.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Runtime boundary: Optional native/framework environment: optuna. Retained as a labelled optional demonstration, not a portable core execution claim.
+
+```python optional-runtime
+import numpy as np
+import optuna
+from sklearn.datasets import load_iris
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score
+X, y = load_iris(return_X_y=True)
+def objective(trial):
+    C = trial.suggest_float('C', .01, 10., log=True)
+    model = make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=1000))
+    return -cross_val_score(model, X, y, cv=3, scoring='neg_log_loss').mean()
+study = optuna.create_study(direction='minimize', sampler=optuna.samplers.TPESampler(seed=7))
+study.optimize(objective, n_trials=3, n_jobs=1)
+assert len(study.trials) == 3 and np.isfinite(study.best_value)
+```

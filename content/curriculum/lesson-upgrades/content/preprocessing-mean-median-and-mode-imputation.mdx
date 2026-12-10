@@ -4,47 +4,259 @@ title: "Mean, median and mode imputation"
 status: published
 ---
 
-# Mean, median and mode imputation
-
-## Introduction
-Simple imputation replaces an absent value with a fitted summary. Mean, median and mode correspond to different loss criteria and preserve different aspects of the observed distribution.
-
-## Learning objectives
-- `preprocessing-mean-median-and-mode-imputation-apply`: derive optimal constant imputations and test training-only transformations
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `eda-missing-data`, `evaluation-train-validation-test-splitting`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Mean, median and mode imputation
 
-## Why the concept exists
-Many estimators require finite inputs. A transparent baseline imputer is useful, but deterministic filling changes variance and dependence and must not be mistaken for observing the missing values.
+Imagine training a delivery-duration predictor from a table in which several distances are missing. Many estimators require finite inputs. Filling with a typical observed value can produce a usable matrix while preserving the number of rows. But a filled cell is a **guess**, not a recovered measurement, and replacing missing values can change the distribution, associations and model behavior. We will derive why mean, median and mode are reasonable constant choices for different loss functions and build a leakage-safe workflow.
 
-## Real-world motivation
-A missing length can be filled with a training median while a missing category can use a training mode. The choice should respect feature semantics and the downstream model, not just remove an exception.
+## Learning objectives
 
-## Intuitive explanation
-Replace an unknown with a representative value chosen from observed training rows. The representative is a guess under a loss function, not a recovery of the unseen measurement.
+- Calculate and justify mean, median and mode as constant fill rules.
+- Measure how imputation changes variance and discuss loss of uncertainty.
+- Implement numerical and categorical fills, ties and all-missing-column policies.
+- Learn imputation statistics only from training records; transform held-out data unchanged.
 
-### Guided teaching lab
+**Prerequisites:** Missing data; train, validation and test splitting. Review the distinction between missing and zero, and between the arithmetic mean and the middle ordered value. Here all examples are independently runnable.
 
-A constant imputation value is a fitted guess under a loss and policy, not a recovered observation. It can change spread even when it preserves the observed mean.
+## Choose a statistic based on a loss and domain
 
-## Detailed theory
-The mean minimizes observed squared deviations; any median minimizes absolute deviations; a mode minimizes zero-one error for a constant category prediction. Missing indicators can preserve information about absence. All-missing columns have no observed mean or median and need an explicit keep/drop/fallback policy. Fitting on all data leaks evaluation information even when targets are unused.
+| Strategy | Typical use | Important limitation |
+|---|---|---|
+| Mean | Approximately symmetric quantitative feature | Sensitive to extreme observed values |
+| Median | Skewed numerical feature | Ignores relationships to other columns |
+| Mode | Nominal category or discrete values | Ties and majority-category bias |
+| Constant + indicator | Explicit unknown category or justified numeric fallback | Sentinel may collide with real values |
 
-### Guided teaching lab
+The goal is not necessarily to minimize the missing feature's own error; downstream prediction performance and stability matter. A numerical mean of a nominal category code has no meaningful interpretation. For an ordinal scale, a category that is a valid level may be required rather than a fractional median. For all-missing columns, no empirical mean, median or mode exists. Use a documented constant, a domain estimate or remove the column as part of a training-fitted schema; preserve output feature alignment. Never assume a library's empty-column behavior without checking its version.
 
-Mean minimizes squared observed deviations; median minimizes absolute deviations; mode minimizes constant-category zero-one loss. Each is learned from training observations. All-missing columns need a separate policy because no observed summary exists.
+## Mathematical derivation
 
-## Mathematical formulation
-$c_{MSE}=\arg\min_c\sum_i(x_i-c)^2=\bar x$. Absolute-loss minimizers are medians. A mode maximizes category count. For observed fraction r, mean-filled empirical variance can shrink to r times the observed empirical variance when centered at the fitted observed mean.
+Let $x_1,\ldots,x_n$ be the **observed training** values, $n>0$, and $c$ the constant fill. Under squared error, choose $c$ to minimize
 
-## Explanation of every symbol
-$x_i$ are observed values only, c a candidate fill, $\bar x$ observed mean, MSE squared-loss criterion and r observed count divided by total count. The variance statement uses division by total count and treats every filled value as equal to the observed mean.
+$$L_2(c)=\sum_{i=1}^n(x_i-c)^2.$$
 
-## Step-by-step derivation
+Expand the square and differentiate:
+
+$$L_2(c)=\sum x_i^2-2c\sum x_i+nc^2,$$
+
+$$\frac{dL_2}{dc}=-2\sum x_i+2nc.$$
+
+At a stationary point,
+
+$$2nc=2\sum x_i,\qquad c=\frac{1}{n}\sum x_i=\bar x.$$
+
+The second derivative is $2n>0$, so the mean is the unique minimizer. This proof concerns the observed sample loss; it does not prove unbiased missing-value estimation under selective absence.
+
+For absolute error, $L_1(c)=\sum|x_i-c|$. Between distinct sample values, moving $c$ slightly right increases loss by one unit of slope for each observation below $c$, and decreases it by one for each observation above $c$. Therefore the slope is the count below minus the count above. At a median the two sides balance (or the one-sided slopes straddle zero). Any point between the two central values minimizes absolute loss when the count is even. The conventional numerical median averages those two values.
+
+For a constant categorical prediction, zero-one loss $L_0(c)=\sum \mathbf{1}(x_i\ne c)=n-n_c$, where $n_c$ is the count of category $c$. Minimize the loss by maximizing $n_c$. Thus any most frequent category is optimal; choose a deterministic tie policy.
+
+## Worked example: variance shrinkage
+
+Observed values are 1, 2, 9. Mean $(1+2+9)/3=4$; median 2. Squared deviations at the mean are $9,4,25$, sum 38. At 2 they are $1,0,49$, sum 50. Absolute deviations at 4 sum 10; at 2 sum 8. Neither is always superior: the criterion determines which wins.
+
+Suppose one blank is filled by mean 4. Let $n=3$, $m=1$ filled cell. The new mean remains 4 because the total changes from $n\bar x$ to $(n+m)\bar x$. The added squared deviation is zero, so the **population-style empirical** variance changes from $38/3$ to $38/4$.
+
+$$v_{filled}=\frac{n}{n+m}v_{observed}.$$
+
+For a sample variance using denominator $n-1$, the analogous factor is $(n-1)/(n+m-1)$ when defined. Filled rows do not provide independent evidence that the uncertainty fell.
+
+### Pure Python: separate fit from transform
+
+```python
+from statistics import mean, median
+train = [1., 2., 9., None]
+observed = [v for v in train if v is not None]
+mean_fill = mean(observed)
+median_fill = median(observed)
+heldout = [100., None, 0.]
+filled = [median_fill if v is None else v for v in heldout]
+print('Training mean/median:', mean_fill, median_fill)
+print('Transformed held-out:', filled)
+```
+
+Expected output:
+
+```text
+Training mean/median: 4.0 2.0
+Transformed held-out: [100.0, 2.0, 0.0]
+```
+
+The statistic comes only from the observed training records. Test value 100 is retained and never used to determine the replacement. Zero is retained. `statistics.mean` raises on empty input, which is preferable to inventing a statistic silently.
+
+### NumPy: inspect changes to the distribution
+
+```python
+import numpy as np
+train = np.array([1., 2., 9., np.nan])
+observed = train[~np.isnan(train)]
+mu = observed.mean()
+filled = np.where(np.isnan(train), mu, train)
+print('Before:', observed.tolist())
+print('After:', filled.tolist())
+print('Empirical variance:', round(float(observed.var()), 3), round(float(filled.var()), 3))
+print('Squared deviation sum:', float(((observed - mu) ** 2).sum()))
+```
+
+Expected output:
+
+```text
+Before: [1.0, 2.0, 9.0]
+After: [1.0, 2.0, 9.0, 4.0]
+Empirical variance: 12.667 9.5
+Squared deviation sum: 38.0
+```
+
+`np.where` selects the mean only where the mask is true. `var` defaults to `ddof=0` here. A frequent mistake is using `x == np.nan`; NaN is not equal to itself. Missingness and infinity are different issues; reject or handle invalid infinite values separately.
+
+### Categorical mode and ties
+
+```python
+from collections import Counter
+train = ['bus', 'rail', 'bus', 'rail', None]
+counts = Counter(v for v in train if v is not None)
+mode = min(counts, key=lambda v: (-counts[v], v))
+print('Counts:', dict(counts))
+print('Tie-breaking fill:', mode)
+print('Held-out:', [mode if v is None else v for v in ['rail', None, 'walk']])
+```
+
+Expected output:
+
+```text
+Counts: {'bus': 2, 'rail': 2}
+Tie-breaking fill: bus
+Held-out: ['rail', 'bus', 'walk']
+```
+
+The key sorts by descending frequency (negative count), then alphabetically. The unseen but observed category `walk` is not missing; the encoder later handles novelty. If no categories are observed, branch to a declared fallback or raise a meaningful error.
+
+## Scikit-learn: a fitted imputer with a missing indicator
+
+```python
+import numpy as np
+from sklearn.impute import SimpleImputer
+train = np.array([[1., 10.], [2., np.nan], [9., 30.]])
+test = np.array([[np.nan, 100.], [100., np.nan]])
+imp = SimpleImputer(strategy='median', add_indicator=True).fit(train)
+print('Medians:', imp.statistics_.tolist())
+print('Output:', imp.transform(test).tolist())
+print('Features with indicators:', imp.indicator_.features_.tolist())
+```
+
+Expected output:
+
+```text
+Medians: [2.0, 20.0]
+Output: [[2.0, 100.0, 0.0], [100.0, 20.0, 1.0]]
+Features with indicators: [1]
+```
+
+`fit` stores statistics; `transform` reuses them. `add_indicator=True` adds flags only for features missing at fit time, so a new blank in feature 0 does not add a new output column. If every feature requires a flag, explicitly compose a `MissingIndicator(features='all')` with the numeric transform. A categorical branch can use `SimpleImputer(strategy='most_frequent', missing_values=None)` for a consistent object array with `None`; avoid mixing sentinels without normalization. Use a `ColumnTransformer` to separate incompatible types.
+
+### All-missing feature: explicit schema policy
+
+```python
+import numpy as np
+from sklearn.impute import SimpleImputer
+train = np.array([[1., np.nan], [2., np.nan]])
+# Domain decision: retain the second feature with a sentinel zero and use a flag.
+imp = SimpleImputer(strategy='constant', fill_value=0., add_indicator=True, keep_empty_features=True).fit(train)
+print('Statistics:', imp.statistics_.tolist())
+print('Output:', imp.transform([[np.nan, np.nan]]).tolist())
+```
+
+Expected output:
+
+```text
+Statistics: [0.0, 0.0]
+Output: [[0.0, 0.0, 1.0]]
+```
+
+Constant fill here is chosen only to demonstrate a shape-preserving policy. Zero is not necessarily plausible for either feature; its semantic meaning and indicators require domain review. The explicit `keep_empty_features=True` retains the entirely missing feature in supported sklearn versions (1.2 or newer). Version behavior has changed, so test the exact trained schema before deployment.
+
+## Visualize what a fill does
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import matplotlib.pyplot as plt
+observed = [1, 2, 9]
+filled = [1, 2, 9, 4]
+fig, ax = plt.subplots(figsize=(6, 3.2))
+ax.scatter(observed, [0] * 3, label='Observed', marker='o')
+ax.scatter([4], [1], label='Mean-filled blank', marker='D')
+ax.set(yticks=[0, 1], yticklabels=['Measured', 'Imputed'], xlabel='Feature value',
+       title='A filled cell is not a new measurement')
+ax.set_ylim(-0.4, 1.4)
+ax.legend()
+fig.tight_layout()
+print('Measured:', len(observed), 'filled:', len(filled) - len(observed))
+plt.show()
+```
+
+Expected output:
+
+```text
+Measured: 3 filled: 1
+```
+
+This plot distinguishes measured and imputed values; a pooled histogram alone would hide provenance. Mean imputation can increase a central spike, shrink variance, change covariance and bias coefficient estimates. A missingness flag may help prediction if recording behavior is informative and stable, but it does not restore true variation. Validate alternative policies inside cross-validation folds, with metrics appropriate to the task and groups/time represented in deployment. Do not impute the target and treat guesses as observed ground truth.
+
+## Exercises with complete solutions
+
+**Calculation.** For observed values 1, 3, 11 and two blanks, calculate mean, median and filled population variance under mean fill. Hint: use the unchanged mean. Solution: mean $15/3=5$, median 3; squared deviations $16+4+36=56$, observed variance $56/3$, filled variance $56/5=11.2$. The median reduces absolute observed loss: at 5 it is 12, at 3 it is 10.
+
+**Coding.** Write a safe training median and refuse empty observed values. Test both paths.
+
+```python
+from statistics import median
+def fit_median(values):
+    observed = [v for v in values if v is not None]
+    if not observed:
+        raise ValueError('No observed training values')
+    return median(observed)
+print(fit_median([1, None, 5]))
+try:
+    fit_median([None, None])
+except ValueError as exc:
+    print(str(exc))
+```
+
+Expected output:
+
+```text
+3.0
+No observed training values
+```
+
+The exception is intentional and caught. In production record the decision to fail, drop or use a constant in the persisted preprocessing configuration.
+
+**Debugging.** `SimpleImputer().fit_transform(test)` looks plausible but learns the test distribution. Replace with `.fit(train)` followed by `.transform(test)`, or a pipeline fitted only inside training folds.
+
+**Application.** A missing income predicts a loan outcome. Should the mean be calculated separately by future default label? No: that label is not known when predicting. Consider accessible features for a conditional imputer, evaluate group impacts and document missingness separately.
+
+**Interview.** Why do imputed mean values shrink variance? Added cells have zero residual from the existing mean while the denominator increases. It is not proof of reduced uncertainty.
+
+## Revision and references
+
+Mean, median and mode minimize different constant losses on observed data. Learn statistics on training only, treat empty features and ties deliberately, preserve measured-vs-filled provenance, and compare policies by valid downstream evaluation.
+
+- [Scikit-learn SimpleImputer](https://scikit-learn.org/stable/modules/generated/sklearn.impute.SimpleImputer.html).
+- [Imputation guide](https://scikit-learn.org/stable/modules/impute.html).
+- [Python statistics](https://docs.python.org/3/library/statistics.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `preprocessing-mean-median-and-mode-imputation-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Differentiate squared deviations to obtain twice the observed count times c minus twice the observed sum. Zero gives the mean. For absolute deviations, the slope between observations is the number below c minus the number above; it changes sign at a median. For a categorical constant, correct predictions equal its count, so a maximum-count mode minimizes errors. Mean-filled residuals are all zero, so they add no squared deviations while increasing the variance denominator.
 
 ### Guided mathematical steps
@@ -65,15 +277,21 @@ $$\sum_i|x_i-2|=1+0+7=8$$
 
 $$v_{\mathrm{before}}=38/3,\quad v_{\mathrm{after\ mean\ fill}}=38/4$$
 
-## Solved numerical example
+### Solved numerical example
+
 Observed values $(1,2,9)$ have mean 4 and median 2. Mean squared-deviation sum is $9+4+25=38$; at median 2 it is $1+0+49=50$. Absolute-deviation sums are 10 at mean 4 and 8 at median 2. Adding one mean-filled row changes empirical variance from $38/3$ to $38/4$.
 
 ### Guided teaching lab
 
 Observed [1,2,9] has mean four and median two. Squared sums at four/two are thirty-eight/fifty; absolute sums ten/eight. Filling a fourth row with the mean adds a zero centered deviation while increasing count, reducing population-style empirical variance from 38/3 to 38/4.
 
-## Python implementation from scratch
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+### Assumptions
+
+The baseline requires observed training support for its statistic. Inference after single imputation does not automatically preserve uncertainty or unbiasedness under MAR or MNAR.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -87,28 +305,6 @@ assert np.sum((observed-mean)**2) == 38.
 np.testing.assert_allclose(np.var(filled), 38/4)
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `train`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `observed`. Select the indicated key/index/slice; label, position and view/copy semantics follow the source object's API.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `(mean, median)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Check the independently stated condition `mean == 4.0 and median == 2.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `filled`. Call `np.where` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 8: Check the independently stated condition `np.sum((observed - mean) ** 2) == 38.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 9: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
-
-## Professional library implementation
-The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -121,80 +317,3 @@ np.testing.assert_allclose(imputer.statistics_, np.nanmedian(train, axis=0))
 out = imputer.transform(X[100:])
 assert out.shape == (50, 5) and np.isfinite(out).all()
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.datasets import load_iris` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from sklearn.impute import SimpleImputer` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `X`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `train`. Create an explicit copy under this object's copy semantics; nested objects or buffers may need further care.
-- Line 6: Evaluate the right-hand side, then assign it to `train[::7, 0]`. This attribute/item assignment can mutate an existing object visible through other references. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `imputer`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 8: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `out`. Apply already-fitted transformation state; this should not refit on validation or inference rows.
-- Line 10: Check the independently stated condition `out.shape == (50, 5) and np.isfinite(out).all()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
-
-## Visualization
-Plot observed points and show fill values stacked at the mean or median. Mark the artificial spike and contrast it with the original spread; an imputed histogram is not an untouched measurement distribution.
-
-## Practical implications
-Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
-
-## Assumptions
-The baseline requires observed training support for its statistic. Inference after single imputation does not automatically preserve uncertainty or unbiasedness under MAR or MNAR.
-
-## Advantages
-Simple imputers are fast, explainable and strong baselines. Mean/mode aggregation is linear in observations; median selection can be linear on average while sorting is $O(n\log n)$.
-
-## Limitations
-Univariate fills ignore feature relationships and alter correlations. Mean is sensitive to extremes; mode can erase rare categories. A single fill understates missing-value uncertainty.
-
-## Common mistakes
-Do not fit a separate median on the test batch. Do not use class-specific fill statistics when the class is unavailable at inference. Specify tie-breaking for modes and treatment of empty columns.
-
-### Guided teaching lab
-
-Do not fit an imputer on held-out rows or report variance shrinkage as recovered certainty. An all-missing column has no observed mean/median. Imputation strategy depends on context, not a universal default.
-
-## Comparison with alternatives
-KNN uses nearby observed patterns; iterative imputation models conditional relationships. Added complexity is justified by honest predictive validation or inference requirements, not by looking more realistic.
-
-## Coding exercises
-Fill the missing row with median 2 and compare absolute deviations on observed rows. Answer: the observed absolute sum is 8; the missing row is a guess and cannot be counted as evidence of zero error.
-
-### Guided teaching lab
-
-Fill with the median and report what is known. Hint 1: the observed absolute deviation sum is eight. Hint 2: the missing row’s true value is still unavailable. Worked solution: filled values [1,2,9,2]; the new row’s zero deviation from the fill is not evidence of a correct prediction. Keep a missingness indicator if its meaning is useful and stable.
-
-## Mathematical exercises
-What happens to mean-fill variance when half the final rows are fills? Answer: under the stated denominator convention, it is half the observed-data empirical variance.
-
-## Quiz with answer explanations
-Are imputed cells additional observed evidence?
-
-A: Yes
-
-B: No
-
-Answer: B. The fill reuses fitted information and does not supply a newly measured value.
-
-## Real-world mini-project
-Compare training-only mean and median pipelines on an explicitly masked Iris task. Report mask generation, retained dimensions and missing indicators; keep original test measurements only for an honest reconstruction audit.
-
-## Interview questions
-Why is median robust? Answer: its location depends on ordering rather than extreme magnitudes. Why add an indicator? Answer: absence can carry predictive information but may also encode unstable collection practices.
-
-## Revision summary
-Simple fills optimize different constant-prediction losses. Fit on training data, specify edge cases and do not confuse a completed array with complete information.
-
-## Further reading
-- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
-- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

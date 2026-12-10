@@ -1,50 +1,185 @@
 ---
 id: specialized-image-processing-pixels-and-channels
-title: "Image processing: pixels, channels and measurement contracts"
+title: "Image processing, pixels and channels"
 status: published
 ---
 
-# Image processing: pixels, channels and measurement contracts
-
-## Introduction
-An image is a sampled spatial signal stored in an array. Pixel values are measurements under a color encoding, not automatically physical light intensity. Correct image learning begins with dtype, range, channel order, geometry and acquisition context.
-
-## Learning objectives
-- `specialized-image-processing-pixels-and-channels-apply`: inspect image shape and range, convert numeric types safely and preserve channel and spatial semantics.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `data-tools-array-creation-dimensions-and-shape`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Image processing, pixels and channels
 
-## Why the concept exists
-Image files hide decoding, orientation and color details behind a convenient display. A model sees the resulting numbers, so a visually plausible picture can still be represented incorrectly for its preprocessing contract.
+## 1. An image is a measurement array, not just a picture
 
-## Real-world motivation
-A camera-inspection model may receive RGB photos at training time and BGR frames or different exposure at inference. Those changes can alter predictions even when the application calls both arrays images.
+A camera inspection system may receive the same object as a JPEG, a grayscale frame or a color array from a video library. A model cannot see the filename or displayed thumbnail; it receives numbers. A red object encoded as RGB can be interpreted as blue if a program assumes BGR. Unsigned subtraction can make a dark pixel appear bright. A resize can destroy the small defect the model is meant to find.
 
-## Intuitive explanation
-A pixel is a location with one or more channel measurements. An array shape tells you how locations and channels are arranged, while metadata tells you how those values should be interpreted.
+You will learn to inspect shapes, channel and color conventions, numeric ranges, dtype, geometry and source orientation; convert values safely; and distinguish continuous images from categorical masks. Review NumPy array creation and shape. Examples use authored synthetic arrays and local CPU only, not a real camera dataset.
 
-### Guided teaching lab
+## 2. Pixel geometry and array layouts
 
-An image is sampled numbers plus a geometry/color contract. Array shape, dtype and channel meaning determine how every later operation interprets those numbers.
+A pixel is a sample at a spatial position. For height H and width W, an image with C channel values per pixel commonly uses shape `(H,W,C)` (HWC); one-channel grayscale may use `(H,W)`. The top-left index is row 0, column 0. Width counts columns and height counts rows. In Python `image[row,col,channel]` gives one scalar; a single pixel is `image[row,col,:]`. Channels may represent red/green/blue, opacity (alpha), spectral bands, or other measurements. Do not assume every three-channel array is RGB or every 8-bit value represents the same physical intensity.
 
-## Detailed theory
-Grayscale commonly uses height-by-width; color arrays often use height-by-width-by-channels, while neural frameworks may expect channel-first batches. Unsigned eight-bit data wrap on overflow, so convert before arithmetic. Scaling by 255 maps ordinary eight-bit codes into a numerical unit range but does not linearize sRGB light response. Resizing interpolates samples and changes geometry; categorical masks require nearest-neighbor-style handling rather than smooth class blending. EXIF orientation and alpha channels need explicit policies. Split images by subject, scene or acquisition session where near-duplicates would otherwise leak across sets.
+Many PyTorch convolutional models use batch-first channel-first shape `(N,C,H,W)`. A channels-last batch is `(N,H,W,C)`. To change HWC to CHW, transpose axes `(2,0,1)`; to reverse, `(1,2,0)`. Transposing changes index interpretation; reshaping to the same dimensions merely repacks the existing order and is not generally equivalent. Add a batch axis for one image rather than using height as batch. Pillow `size` returns `(W,H)`, whereas NumPy shape starts `(H,W)`.
 
-### Guided teaching lab
+```text
+HWC shape (2,3,3)           CHW shape (3,2,3)
+row 0: [RGB] [RGB] [RGB]    channel R: 2 rows x 3 cols
+row 1: [RGB] [RGB] [RGB]    channel G: 2 rows x 3 cols
+                            channel B: 2 rows x 3 cols
+```
 
-Height,width,channels and batch/channel-first layouts differ. Convert unsigned bytes before arithmetic to avoid wraparound. Dividing sRGB codes by 255 changes numeric scale but does not convert them into linear light. Class-mask resizing must preserve categorical labels instead of interpolating fractional IDs.
+For an ordinary 32-by-32 RGB image, count scalar codes as $HWC=32\cdot32\cdot3=3072$. Float32 takes four bytes per scalar, hence $12288$ bytes = 12 KiB of contiguous data, excluding metadata or overhead. An N=16 batch takes sixteen times as much. Compression on disk and actual tensor memory differ.
 
-## Mathematical formulation
-For an eight-bit channel code v, numerical scaling is $u=v/255$. A simplified linear channel combination is $g=\sum_c a_cu_c$ with weights summing to one. This is an arithmetic demonstration, not a claim that arbitrary encoded RGB averages equal physical luminance.
+## 3. Dtype, range and color math
 
-## Explanation of every symbol
-v is an integer channel code from zero through 255, u a floating scaled value, c a channel index, a_c a selected mixing weight and g the resulting scalar. H,W,C denote height, width and channel count; batch size adds another axis.
+For an ordinary 8-bit unsigned channel code $v\in\{0,\dots,255\}$, a unit-range numeric conversion is
 
-## Step-by-step derivation
+$$u=\frac{v}{255}.$$
+
+The endpoints 0 and 255 map to 0 and 1. For RGB pixel `[255,128,0]`, the normalized triple is `[1,128/255,0]` or approximately `[1,0.502,0]`. A simple equal-weight mixture is
+
+$$g=\sum_{c=1}^{3}a_cu_c,\qquad \sum_ca_c=1,$$
+
+with $u_c$ channel value, $a_c$ selected coefficient, and $g$ output scalar. Choosing all coefficients $1/3$ gives
+
+$$g=\frac{1+128/255+0}{3}=\frac{383}{765}\approx0.50065.$$
+
+This is not a physical luminance conversion. sRGB codes are nonlinearly encoded; numerical scaling alone does not linearize light. For an encoded unit sRGB component u, a standard piecewise linear-light decoding is
+
+$$l=\begin{cases}u/12.92,&u\le0.04045\\((u+0.055)/1.055)^{2.4},&u>0.04045.\end{cases}$$
+
+For encoded u=0.5, $l\approx0.21404$. Thus code halfway through the range does not represent half linear light. Under the sRGB primaries and D65 convention, relative linear luminance can be approximated by $0.2126l_R+0.7152l_G+0.0722l_B$. The weighted encoded components are a different measurement; always use the model's documented preprocessing, not an arbitrary conversion. Other color spaces, sensor calibrations, HDR and medical image intensity require different rules. Alpha may represent opacity, not a color channel; convert/composite according to task policy, with an explicit background and color convention.
+
+Unsigned 8-bit addition can wrap modulo 256: $250+10=260$, but $260\bmod256=4$ if stored by wrapping in uint8. Subtraction can wrap too. Convert to a wider signed/float dtype before arithmetic. Clip only when the intended output encoding requires it; clipping before a filter can destroy signed responses. A model may also standardize per channel, $z_c=(u_c-\mu_c)/\sigma_c$, with positive standard deviation $\sigma_c$ and means fitted on training data or specified by a pretrained checkpoint. Unit-range scaling and standardization are different operations; avoid applying either twice.
+
+## 4. Geometry and alignment
+
+A resize estimates new samples. Nearest-neighbor copies the closest sample; bilinear interpolation uses a weighted average of four neighbors. For normalized fractional location $(a,b)$ inside a cell with corner values $v_{00},v_{01},v_{10},v_{11}$ (row fraction a and column fraction b),
+
+$$v=(1-a)(1-b)v_{00}+(1-a)bv_{01}+a(1-b)v_{10}+abv_{11}.$$
+
+At the midpoint $a=b=0.5$, corners 0,10,20,30 give 15. The weights are nonnegative and sum to 1. Actual libraries differ in pixel-center/border conventions and antialiasing. For a categorical mask with class IDs 0 and 2, averaging can produce 1, a different class. Resize categorical labels with nearest-neighbor (or another task-defined discrete label policy), and use the identical spatial transformation parameters as for the image. Boxes and keypoints also need coordinate transformations. A crop may remove the object and change its label. Resize with aspect ratio and padding policy; record scale and padding for inverse mapping. Apply EXIF orientation consistently before shape-based transformations. Inspect before/after samples, especially small objects.
+
+## 5. Execute the image-contract labs
+
+### Standard library: original pixel and interpolation fixtures
+
+No external dependencies. Calculate range, mean, wrap and linear-light decoding. The code makes explicit which arithmetic represents encoded values versus linear values.
+
+```python
+pixel=[255,128,0];scaled=[v/255 for v in pixel]
+print('scaled',[round(v,6) for v in scaled]);print('encoded mean',round(sum(scaled)/3,6))
+assert abs(sum(scaled)/3-383/765)<1e-12
+print('wrapped',(250+10)%256,'wide arithmetic',250+10)
+def srgb_to_linear(u):
+    if not 0<=u<=1:raise ValueError('unit encoded value required')
+    return u/12.92 if u<=.04045 else ((u+.055)/1.055)**2.4
+print('linear light for encoded .5',round(srgb_to_linear(.5),6))
+def bilinear(corners,a,b):
+    v00,v01,v10,v11=corners
+    return (1-a)*(1-b)*v00+(1-a)*b*v01+a*(1-b)*v10+a*b*v11
+print('midpoint',bilinear([0,10,20,30],.5,.5))
+assert bilinear([0,10,20,30],.5,.5)==15
+```
+
+**Expected output (verified locally):**
+
+    scaled [1.0, 0.501961, 0.0]
+    encoded mean 0.500654
+    wrapped 4 wide arithmetic 260
+    linear light for encoded .5 0.214041
+    midpoint 15.0
+
+The wrap computation models modular storage; actual NumPy array behavior is checked below. Bilinear interpolation is a weighted average of continuous measurements, not a valid class-ID transformation.
+
+### NumPy: exact transpose, dtype and channel visualization
+
+Requires NumPy and Matplotlib. The original two-pixel fixture is extended to a colored 2x3 grid. Print layout/range and test round-trip. Use a uint8 array plus another uint8 array to demonstrate wrapping without relying on scalar overflow warnings. Then convert before adding. Plot RGB, reversed channel order displayed as RGB, and each channel separately (fixed color scale).
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+image=np.array([[[255,128,0],[0,0,255],[255,0,0]],[[0,255,0],[128,128,128],[255,255,255]]],dtype=np.uint8)
+u=image.astype(np.float32)/255
+chw=u.transpose(2,0,1);batch=chw[None,...]
+print('HWC',image.shape,'CHW',chw.shape,'batch',batch.shape,'dtype',u.dtype,'range',(float(u.min()),float(u.max())))
+assert np.array_equal(chw.transpose(1,2,0),u)
+assert not np.array_equal(u.reshape(3,2,3),chw)
+x=np.array([250],np.uint8);inc=np.array([10],np.uint8)
+print('uint8 sum',int((x+inc)[0]),'float sum',float((x.astype(float)+10)[0]))
+assert int((x+inc)[0])==4
+fig,ax=plt.subplots(1,5,figsize=(10,2.5));ax[0].imshow(u);ax[0].set_title('RGB');ax[1].imshow(u[...,::-1]);ax[1].set_title('BGR shown as RGB')
+for j,name in enumerate(['R','G','B']):ax[j+2].imshow(chw[j],cmap='gray',vmin=0,vmax=1);ax[j+2].set_title(name+' values')
+for a in ax:a.set_xticks([]);a.set_yticks([])
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    HWC (2, 3, 3) CHW (3, 2, 3) batch (1, 3, 2, 3) dtype float32 range (0.0, 1.0)
+    uint8 sum 4 float sum 260.0
+
+The red and blue fields swap in the second image. Per-channel grayscale panels show scalar values, not actual colored pixels. The transpose round-trip checks shape and values. `reshape` may produce a plausible shape but scrambles channel semantics.
+
+### Pillow: explicit modes and mask resizing
+
+Requires Pillow, NumPy and Matplotlib (native Python package). No input file needed: construct synthetic RGB and grayscale label images. Demonstrate Pillow width-height versus NumPy shape, and resize a continuous grayscale image with bilinear vs categorical labels with nearest. `Image.Resampling` is the documented current Pillow enum. Both masks and corresponding images should use the same geometry, but interpolation choices differ.
+
+```python
+from PIL import Image
+import numpy as np
+import matplotlib.pyplot as plt
+rgb=Image.fromarray(np.array([[[255,0,0],[0,255,0]]],dtype=np.uint8))
+print('Pillow size',rgb.size,'mode',rgb.mode,'NumPy shape',np.asarray(rgb).shape)
+mask=Image.fromarray(np.array([[0,2],[2,0]],dtype=np.uint8))
+nearest=np.asarray(mask.resize((7,7),Image.Resampling.NEAREST))
+smooth=np.asarray(mask.resize((7,7),Image.Resampling.BILINEAR))
+print('nearest class IDs',np.unique(nearest).tolist(),'bilinear class IDs',np.unique(smooth).tolist())
+assert set(np.unique(nearest))=={0,2} and 1 in np.unique(smooth)
+fig,ax=plt.subplots(1,3,figsize=(8,2.8));
+for a,v,t in zip(ax,[np.asarray(mask),nearest,smooth],['original labels','nearest labels','bilinear invalid ID']):
+    a.imshow(v,vmin=0,vmax=2,cmap='viridis',interpolation='nearest');a.set_title(t);a.axis('off')
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    Pillow size (2, 1) mode RGB NumPy shape (1, 2, 3)
+    nearest class IDs [0, 2] bilinear class IDs [0, 1, 2]
+
+The original mask has only classes 0 and 2; the smoothed result invents class 1. This is why a visually smoother mask can be wrong. For real file ingestion, check file size/type and decode errors, apply orientation (e.g., Pillow ImageOps.exif_transpose), explicit mode/color/alpha policy, safe limits and metadata provenance. We do not perform file or camera access here.
+
+## 6. Engineering checklist and practice
+
+Record original shape/range/dtype, channel order, color encoding, orientation, scale, crop/padding, interpolation, normalization statistics and model layout. Test grayscale, RGB, alpha, invalid sizes and boundary values. Group splits by subject, scene or acquisition session to avoid near-duplicate leakage. Use only training observations to fit preprocessing; deterministic validation/inference transforms must match the model contract. Check changes in acquisition distributions and sample after transformations. Numeric normalization does not remove sensor/domain shift.
+
+**1. Shape.** An RGB image 64 high and 32 wide has HWC `(64,32,3)`; CHW `(3,64,32)`; batch of eight `(8,3,64,32)`. Float32 bytes for that batch are $8\cdot3\cdot64\cdot32\cdot4=196608$. Hint: multiply scalar count by dtype bytes.
+
+**2. Pixel arithmetic.** uint8 10 minus 20 wraps to 246 under modular arithmetic; signed/float subtraction is -10. Convert before subtracting; do not clip signed filter responses without a reason.
+
+**3. Normalization.** Encoded channel 128, training mean 0.5 and std 0.25. Unit code $128/255=0.50196$, z-score $(0.50196-0.5)/0.25\approx0.00784$. This does not imply physical linear luminance.
+
+**4. Debug.** A BGR frame passed to an RGB-trained model gives color-dependent failures. Construct a synthetic pure red pixel under the library's documented layout, reverse channels exactly once if needed, verify output and rerun preprocessing tests. Do not fix by retraining without diagnosing layout.
+
+**5. Geometry.** A segmentation mask contains labels 0 and 2; bilinear resizing creates 1. Use nearest-neighbor for discrete labels, preserve transform alignment, and assert output IDs subset of original allowed classes. The Pillow cell is the complete reproducible counterexample.
+
+**Interview:** Why dtype conversion before arithmetic? Unsigned wrap. Why group data splits? Near-duplicate images can inflate test accuracy. Why not use one universal color normalization? Sensors, color spaces and pretrained model contracts differ. **Revision:** verify pixel semantics, range, channel axes and geometry before model training; inspect synthetic controls and real representative samples.
+
+## References
+
+- [Pillow image concepts](https://pillow.readthedocs.io/en/stable/handbook/concepts.html)
+- [NumPy data types](https://numpy.org/doc/stable/user/basics.types.html)
+- [W3C sRGB relative luminance](https://www.w3.org/TR/WCAG21/#dfn-relative-luminance)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-image-processing-pixels-and-channels-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Decode the file, apply orientation policy, inspect channels and dtype, convert to floating point, then scale according to the model specification. For a channel mixture, multiply each channel by its coefficient and sum only over the channel axis. Keep spatial axes unchanged unless an explicit geometric transformation is applied.
 
 ### Guided mathematical steps
@@ -61,15 +196,21 @@ $$\widetilde p=(1,128/255,0)$$
 
 $$\mathrm{mean}_{\mathrm{channels}}=(255+128+0)/(3\cdot255)=383/765$$
 
-## Solved numerical example
+### Solved numerical example
+
 An RGB pixel [255,128,0] scales to [1,128/255,0]. Its simple channel mean is 383/765, about 0.5007. In uint8 arithmetic, 250+10 wraps to four; after floating conversion it correctly gives 260.
 
 ### Guided teaching lab
 
 RGB [255,128,0] scales to [1,128/255,0]. Its simple channel mean is 383/765 about 0.500654, not a calibrated luminance estimate. Eight-bit modular addition 250+10 wraps to four, while converting to float before addition produces 260.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The core values are ordinary eight-bit RGB codes with no alpha. Real medical, satellite or high-dynamic-range images require different range and calibration rules.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 pixel=[255,128,0]
@@ -78,21 +219,6 @@ assert scaled[0]==1. and scaled[2]==0.
 assert abs(sum(scaled)/3-383/765)<1e-12
 assert ((250+10)%256)==4
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `pixel`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `scaled`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 3: Check the independently stated condition `scaled[0] == 1.0 and scaled[2] == 0.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check the independently stated condition `abs(sum(scaled) / 3 - 383 / 765) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `(250 + 10) % 256 == 4`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
@@ -104,99 +230,3 @@ channel_first=np.transpose(floating,(2,0,1))
 assert channel_first.shape==(3,1,2)
 assert (np.array([250],dtype=np.uint8).astype(float)+10)[0]==260.
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `image`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `floating`. This expression uses `divide` on `image.astype(np.float32)` and `255.0`; grouping and shapes determine the mathematical operation.
-- Line 4: Check the independently stated condition `image.shape == (1, 2, 3) and floating.dtype == np.float32`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `0 <= floating.min() <= floating.max() <= 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `channel_first`. Call `np.transpose` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Check the independently stated condition `channel_first.shape == (3, 1, 2)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Check the independently stated condition `(np.array([250], dtype=np.uint8).astype(float) + 10)[0] == 260.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Pillow decodes and constructs images; convert channels explicitly. File loading additionally needs orientation and malformed-input handling.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-from PIL import Image
-import numpy as np
-image=Image.fromarray(np.array([[[255,0,0],[0,255,0]]],dtype=np.uint8),mode='RGB')
-assert image.size==(2,1) and np.asarray(image).shape==(1,2,3)
-```
-
-### Guided code walkthroughs
-
-**Optional framework example 1: read before executing.**
-
-- Line 1: Execute `from PIL import Image` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `image`. Call `Image.fromarray` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Check the independently stated condition `image.size == (2, 1) and np.asarray(image).shape == (1, 2, 3)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The checks validate numeric range, channel layout and conversion order on synthetic pixels. They do not evaluate a camera model or establish a physically accurate color conversion.
-
-## Visualization
-```text
-file + metadata -> decode / orient -> channel policy -> float / scale -> geometry -> model tensor
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Store resize, color, normalization and orientation rules with the model. Compare acquisition distributions and inspect images after transformation. Keep masks aligned with image geometry.
-
-## Assumptions
-The core values are ordinary eight-bit RGB codes with no alpha. Real medical, satellite or high-dynamic-range images require different range and calibration rules.
-
-## Advantages
-Explicit array contracts make image bugs reproducible. Small pixel tests catch channel and overflow errors before training.
-
-## Limitations
-Numerical normalization cannot remove lighting, sensor or domain differences. Resizing may discard small objects or introduce artifacts.
-
-## Common mistakes
-Doing subtraction in unsigned integers, swapping RGB and BGR, silently dropping alpha and interpolating class masks as continuous images change data meaning.
-
-### Guided teaching lab
-
-Do not assume image.size width/height order equals NumPy height/width order. Alpha/orientation require explicit handling. Group near-duplicate subjects/scenes across evaluation splits appropriately.
-
-## Comparison with alternatives
-Display-oriented image processing emphasizes appearance; model preprocessing must preserve the exact training/inference contract and task-relevant geometry.
-
-## Coding exercises
-Transpose an H-by-W-by-C array to C-by-H-by-W and back. Answer: use axis orders (2,0,1) and (1,2,0), then assert exact equality of values and shape.
-
-### Guided teaching lab
-
-Transpose an H,W,C fixture to C,H,W and back. Hint 1: write which old axis goes in each new position. Hint 2: invert the permutation. Worked solution: transpose(2,0,1), then transpose(1,2,0), giving identical values and shape. Use a nonsquare image with distinct channels so a wrong permutation cannot hide.
-
-## Mathematical exercises
-How many scalar channel values are in a 32-by-32 RGB image? Answer: 32*32*3=3072. Float32 storage takes 12288 bytes before container or batch overhead.
-
-## Quiz with answer explanations
-Does dividing sRGB codes by 255 convert them to physical linear light intensity? A: yes; B: no. Answer B. It rescales codes; transfer-function decoding is a separate operation.
-
-## Real-world mini-project
-Build an image-inspection CLI for local licensed images. Deliver shape/range reports, channel and orientation policies, before/after thumbnails and tests for grayscale, RGB and alpha inputs. Keep synthetic arrays as reproducible smoke fixtures.
-
-## Interview questions
-Why convert dtype before subtraction? Answer: unsigned arithmetic can wrap. Why group image splits? Answer: near-duplicate scenes can make random row splits overly optimistic.
-
-## Revision summary
-Pixels need range, dtype, channel, color and geometry definitions. Preserve those definitions across ingestion, training and inference.
-
-## Further reading
-- [Pillow image concepts](https://pillow.readthedocs.io/en/stable/handbook/concepts.html).
-- [NumPy data types](https://numpy.org/doc/stable/user/basics.types.html).

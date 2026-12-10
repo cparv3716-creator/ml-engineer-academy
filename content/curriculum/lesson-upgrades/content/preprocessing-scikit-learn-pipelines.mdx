@@ -4,47 +4,301 @@ title: "Scikit-learn pipelines"
 status: published
 ---
 
-# Scikit-learn pipelines
-
-## Introduction
-A pipeline packages fitted transformations and an estimator into one learning procedure. Its main statistical value is that validation can refit every data-dependent step on the correct training rows.
-
-## Learning objectives
-- `preprocessing-scikit-learn-pipelines-apply`: derive training-only transformation flow and verify fold-specific fitted statistics
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `preprocessing-mean-median-and-mode-imputation`, `preprocessing-label-ordinal-and-one-hot-encoding`, `data-tools-scikit-learn`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Scikit-learn pipelines
 
-## Why the concept exists
-Correct preprocessing code can still leak if run before a split. A pipeline makes its fit boundary explicit and supports consistent inference with frozen fitted state.
+A real prediction workflow rarely consists of one model call. Numerical columns may need imputation and scaling, categorical columns encoding, and selected features a learned transformation. If you implement these as unrelated notebook steps, the transformation used at deployment can differ from training, and validation data can leak into fitted statistics. Scikit-learn pipelines make preprocessing and prediction one composable estimator, so the same ordered operations run at fit time and prediction time.
 
-## Real-world motivation
-An Iris classifier can impute, scale, select features and fit a predictor within each fold. Target encoding needs its own inner cross-fitting, while the outer pipeline must still exclude outer validation labels.
+## Learning objectives
 
-## Intuitive explanation
-Treat preprocessing as part of the model rather than a spreadsheet cleanup done once for everybody. Each validation experiment receives a fresh copy of the entire fitting recipe.
+- Trace the fit/transform/predict contract and derive a leakage counterexample.
+- Build a mixed-type preprocessing graph with `ColumnTransformer` and `Pipeline`.
+- Run cross-validation and hyperparameter tuning on the entire pipeline, verifying fold-specific state.
+- Persist and inspect the fitted workflow safely, checking schema, feature names and prediction-time availability.
 
-### Guided teaching lab
+**Prerequisites:** Mean, median and mode imputation; label, ordinal and one-hot encoding; Scikit-learn. Review train/validation/test splitting and basic regression/classification. Use a recent Scikit-learn version; the local evidence records exact package versions.
 
-A pipeline packages the fitted transformation rule with the predictor so inference can repeat the same procedure. Cross-validation must train that complete package separately in each fold.
+## Fitting and transforming are different operations
 
-## Detailed theory
-During fit, intermediate steps learn on training data and transform it before the final estimator fits. During prediction, fitted transforms apply without refitting. Cross-validation clones and fits the complete pipeline for each fold. Parameters use step-name namespaces for tuning. A pipeline cannot repair a leak already present in a raw feature or an inappropriate row split.
+An estimator's `fit(X,y)` learns state. A transformer's `fit(X,y=None)` learns state if needed; `transform(X)` applies that state. Some supervised transformers need y during fit, such as supervised feature selection and target encoding. `fit_transform` fits then transforms the training rows, and can have special training-only semantics (e.g. TargetEncoder's internal cross-fitting). A pipeline of transforms $T_1,\ldots,T_k$ and predictor $f$ is composed in order:
 
-### Guided teaching lab
+$$\widehat y=f_{\theta_f}(T_{k,\theta_k}(\cdots T_{1,\theta_1}(X)\cdots)).$$
 
-During fit, each intermediate transform learns only from its training input before producing the next step’s features. During prediction, transform reuses that state. Pipeline cloning in cross-validation isolates fold states; it cannot undo leakage already embedded in raw columns or a wrong split design.
+Each $\theta_i$ represents learned training state such as median, scale, vocabulary or selected mask; $\theta_f$ represents model parameters. At fit time, each intermediate learns using the current training representation and transforms it before the next step fits. At prediction time no fitted state is relearned. The final estimator's interface determines which methods the pipeline offers (`predict`, `predict_proba`, `transform`, etc.). A preprocessing-only pipeline can end with a transformer. Ordinary row-wise feature transforms must preserve alignment with y; row-deleting/resampling operations need a framework that manages both together.
 
-## Mathematical formulation
-For training indices T, fit $\hat\phi_T=\operatorname{fitTransform}(X_T)$ and $\hat\theta_T=\operatorname{fit}(\hat\phi_T(X_T),y_T)$. Predict held-out V with $f_{\hat\theta_T}(\hat\phi_T(X_V))$, never a transformation fitted on V.
+```text
+FIT on training rows, with training targets where needed:
+  raw X_train -> fit/transform imputer -> fit/transform scaler -> fit predictor
+                     stored state            stored state          stored model
+PREDICT on validation/test/new rows:
+  raw X_new   -> transform imputer     -> transform scaler     -> predict
+                    reuse state             reuse state             reuse model
+```
 
-## Explanation of every symbol
-$X_T,y_T$ are training features and targets, V validation indices, $\hat\phi_T$ fitted preprocessing map and $\hat\theta_T$ estimator state. The fitTransform notation denotes learning the transformation; its subsequent application uses the frozen fitted map.
+## Worked leakage counterexample
 
-## Step-by-step derivation
+Let training features [0,2] and targets [0,2]. Training mean $\mu=1$, population standard deviation $\sigma=1$. Standardized feature $z=(x-1)/1$ gives [-1,1]. Target mean is 1. Centered least-squares slope is
+
+$$w=\frac{\sum_i z_i(y_i-\bar y)}{\sum_i z_i^2}=\frac{(-1)(-1)+(1)(1)}{1+1}=1.$$
+
+Intercept is $\bar y=1$ because standardized training z has mean zero. Prediction on a new value 100 is $1+1\cdot99=100$. Refitting scaling on that singleton uses mean 100 and zero-variance fallback 1, gives z=0, and the **old** model predicts 1. The error is not because scaling failed to center the singleton; it is because the new representation is inconsistent with the fitted predictor.
+
+### NumPy: compute the fitted state explicitly
+
+```python
+import numpy as np
+x = np.array([0., 2.]); y = np.array([0., 2.])
+mu, sigma = x.mean(), x.std()
+z = (x - mu) / sigma
+intercept = y.mean()
+w = (z @ (y - intercept)) / (z @ z)
+print('Mean, scale, slope:', float(mu), float(sigma), float(w))
+print('Correct prediction:', float(intercept + w * (100 - mu) / sigma))
+print('Incorrect singleton refit prediction:', float(intercept + w * 0))
+```
+
+Expected output:
+
+```text
+Mean, scale, slope: 1.0 1.0 1.0
+Correct prediction: 100.0
+Incorrect singleton refit prediction: 1.0
+```
+
+The dot products in the slope computation are scalar numerator and denominator; the denominator is nonzero because training has variation. The predictor uses the learned center and scale, not new-batch estimates.
+
+### Scikit-learn: encapsulate the same computation
+
+```python
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+pipe = Pipeline([('scale', StandardScaler()), ('reg', LinearRegression())])
+pipe.fit([[0.], [2.]], [0., 2.])
+print('Stored mean:', pipe.named_steps['scale'].mean_.tolist())
+print('Prediction:', pipe.predict([[100.]]).round(6).tolist())
+print('Stored mean unchanged:', pipe.named_steps['scale'].mean_.tolist())
+```
+
+Expected output:
+
+```text
+Stored mean: [1.0]
+Prediction: [100.0]
+Stored mean unchanged: [1.0]
+```
+
+The list of named steps is ordered. `named_steps` permits inspection of the fitted objects; the final regression receives standardized inputs. When a model has multiple preprocessing choices, the complete pipeline is the unit of validation and deployment.
+
+## Mixed data: use column-specific branches
+
+Suppose a table has numerical amount and categorical channel, with missing values in both. Applying numerical mean to a string is invalid; applying one-hot encoding to all continuous amounts can create a category per value. `ColumnTransformer` applies distinct pipelines to explicitly selected columns and concatenates their outputs in declared order. The default remainder policy drops unspecified columns; keep that explicit so IDs, target fields or future-only fields cannot accidentally enter the model. Training feature names, dtypes, missing conventions and required input fields form a schema contract.
+
+```text
+raw DataFrame
+  amount (numeric) -> median imputer -> StandardScaler -----+
+                                                             +-> joined feature matrix -> classifier
+  channel (text)  -> category imputer -> OneHotEncoder ------+
+  unlisted columns -> dropped by explicit policy
+```
+
+### Executable mixed-type preprocessing and classifier
+
+```python
+import numpy as np
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.linear_model import LogisticRegression
+X = pd.DataFrame({'amount': [10., 20., np.nan, 40., 50., 60.],
+                  'channel': ['web', 'store', None, 'web', 'store', 'web']})
+y = [0, 0, 0, 1, 1, 1]
+num = Pipeline([('impute', SimpleImputer(strategy='median')), ('scale', StandardScaler())])
+cat = Pipeline([('impute', SimpleImputer(strategy='most_frequent', missing_values=None)),
+                ('encode', OneHotEncoder(handle_unknown='ignore', sparse_output=False))])
+pre = ColumnTransformer([('num', num, ['amount']), ('cat', cat, ['channel'])], remainder='drop')
+pipe = Pipeline([('pre', pre), ('model', LogisticRegression(max_iter=1000))]).fit(X, y)
+new = pd.DataFrame({'amount': [np.nan, 80.], 'channel': ['mobile', None]})
+fitted = pipe.named_steps['pre']
+z = fitted.transform(new)
+print('Feature names:', fitted.get_feature_names_out().tolist())
+print('Median:', fitted.named_transformers_['num'].named_steps['impute'].statistics_.tolist())
+print('New shape:', z.shape, 'finite:', bool(np.isfinite(z).all()))
+print('Unknown channel vector:', z[0, 1:].tolist())
+print('Prediction shape:', pipe.predict(new).shape)
+```
+
+Expected output:
+
+```text
+Feature names: ['num__amount', 'cat__channel_store', 'cat__channel_web']
+Median: [40.0]
+New shape: (2, 3) finite: True
+Unknown channel vector: [0.0, 0.0]
+Prediction shape: (2,)
+```
+
+The numerical median comes from five observed values [10,20,40,50,60], giving 40. Categorical mode web occurs three times, store twice. The missing category is replaced using the trained mode; mobile is a previously unseen observed label and has an all-zero indicator vector under the chosen policy. That vector need not be treated as a known category, and unknown rates should be monitored. The small fixture verifies mechanics, not business performance. Explicit dense output is convenient for six rows; for large category sets keep sparse output where compatible with the chosen estimator. `ColumnTransformer` decides concatenation format using its sparsity threshold, so verify the actual type and avoid accidental densification. The code assumes numeric NaNs and categorical None sentinels consistently; real data may need a fixed ingestion normalization step.
+
+## Cross-validation clones and fits the full graph
+
+Suppose training indices of fold k are $I_k$ and validation indices $V_k$, disjoint. The fold scaler mean is
+
+$$\mu_{j,k}=\frac{1}{|I_k|}\sum_{i\in I_k}X_{ij},$$
+
+not the overall dataset mean. The same fold-specific fitting principle applies to each learned transform and model. `cross_validate` clones the estimator configuration for each fold (not its already fitted state) and learns it anew. `return_estimator=True` exposes fitted fold estimators for checking. A pipeline cannot correct an inappropriate split: use grouped splits for related rows and time-aware splits for forecasting. Features must be available at the relevant prediction cutoff, regardless of how neatly the pipeline is built.
+
+### Measured Iris data: prove the scaler uses only training indices
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedKFold, cross_validate
+X, y = load_iris(return_X_y=True)
+folds = list(StratifiedKFold(3, shuffle=True, random_state=7).split(X, y))
+pipeline = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+result = cross_validate(pipeline, X, y, cv=folds, return_estimator=True, scoring='accuracy')
+for number, (fitted, (train, valid)) in enumerate(zip(result['estimator'], folds), 1):
+    print('Fold', number, 'train/valid:', len(train), len(valid),
+          'disjoint:', set(train).isdisjoint(valid),
+          'mean correct:', bool(np.allclose(fitted[0].mean_, X[train].mean(axis=0))))
+print('Finite scores:', bool(np.isfinite(result['test_score']).all()))
+```
+
+Expected output:
+
+```text
+Fold 1 train/valid: 100 50 disjoint: True mean correct: True
+Fold 2 train/valid: 100 50 disjoint: True mean correct: True
+Fold 3 train/valid: 100 50 disjoint: True mean correct: True
+Finite scores: True
+```
+
+Iris is measured data. We use classification stratification because this educational dataset has three classes, with no specified temporal or grouped evaluation requirement. The checks verify fold state, not lack of every potential form of leakage. For comparing models, report actual scoring, variability and evaluation design; accuracy alone may be inappropriate for imbalanced or cost-sensitive tasks.
+
+## Tune named steps and reserve the final test
+
+Parameters inside nested estimators use `step__parameter` names. For example, `model__C` tunes the logistic regression's inverse regularization strength, and `pre__num__impute__strategy` tunes the numerical imputation strategy in the mixed pipeline. Choose configurations on training CV; when `refit=True` (default), the search refits the best configuration on all supplied training rows. Only then score the separate test. Repeated test-driven tuning destroys the final test's role. In model selection experiments without a reserved test, nested CV can separate inner tuning from outer estimation.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split, StratifiedKFold, GridSearchCV
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+X, y = load_iris(return_X_y=True)
+train, test, yt, yv = train_test_split(X, y, test_size=.2, random_state=7, stratify=y)
+pipe = Pipeline([('scale', StandardScaler()), ('model', LogisticRegression(max_iter=1000))])
+cv = StratifiedKFold(3, shuffle=True, random_state=7)
+search = GridSearchCV(pipe, {'model__C': [.1, 1., 10.]}, cv=cv, scoring='accuracy').fit(train, yt)
+print('Candidates:', len(search.cv_results_['params']))
+print('Best C:', search.best_params_['model__C'])
+print('Refit mean correct:', bool(np.allclose(search.best_estimator_[0].mean_, train.mean(axis=0))))
+print('Final test accuracy:', round(search.score(test, yv), 4))
+```
+
+Observed output (Python 3.13.5, scikit-learn 1.8.0; small numerical/model differences may affect ties):
+
+```text
+Candidates: 3
+Best C: 1.0
+Refit mean correct: True
+Final test accuracy: 1.0
+```
+
+The best C and test score are empirical results of this fixture, not a promise about other data. `GridSearchCV` handles parameter configuration, cloning and fitting; you still choose appropriate splits, metrics and candidate set. If a preprocessing transform receives targets, fit it inside the search and use appropriate inner cross-fitting when its training representation would otherwise leak labels.
+
+## Persist the entire fitted workflow
+
+At deployment, preserve the pipeline, feature contract, training package versions and any external feature-generation definitions. Serialization with Joblib is convenient for trusted internal artifacts, but pickle-based formats can execute arbitrary code during loading. Never load untrusted models; version compatibility is not guaranteed. Store and validate the schema separately, since checking shape alone cannot ensure units or time semantics. This next native-only example uses a temporary directory and only loads the file it just created.
+
+```python
+import tempfile
+from pathlib import Path
+import joblib
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+pipe = make_pipeline(StandardScaler(), LinearRegression()).fit([[0.], [2.]], [0., 2.])
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / 'trusted_pipeline.joblib'
+    joblib.dump(pipe, path)
+    loaded = joblib.load(path)
+    print('Predictions agree:', bool(np.allclose(pipe.predict([[5.]]), loaded.predict([[5.]]))))
+    print('Reloaded prediction:', loaded.predict([[5.]]).round(6).tolist())
+```
+
+Expected output:
+
+```text
+Predictions agree: True
+Reloaded prediction: [5.0]
+```
+
+A local round-trip is a minimum deployment smoke test, not a security guarantee. Joblib/native filesystem execution may be unavailable in a browser runtime. The example never depends on a previously saved file. For production also test missing/unseen inputs, field order/name mismatch, batch vs single-row consistency, and feature availability. Pipeline caching may reduce repeated expensive transform fits during model selection; it must not change fold semantics. Caching paths/artifacts also require safe management. Inspect output feature names (`get_feature_names_out` where supported) and fitted-state invariants before debugging the final model.
+
+## Practice and complete solutions
+
+**Hints before checking the worked solutions:** Compute the new standardized value using the saved mean and scale, then feed it into the original fitted equation. For the coding task, predict the same row alone and inside a batch without refitting either time.
+
+**Calculation.** Train mean 5, scale 2, linear prediction $\hat y=3+4z$. For input 9, z=2, prediction 11. Refitting the singleton yields z=0 and incorrect prediction 3. Same raw value, different representation.
+
+**Coding.** Verify batch consistency for a fitted pipeline.
+
+```python
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+p = make_pipeline(StandardScaler(), LinearRegression()).fit([[0.], [2.]], [0., 2.])
+a = p.predict([[5.]])[0]
+b = p.predict([[5.], [100.]])[0]
+print('Same prediction:', bool(np.isclose(a, b)))
+print('Value:', round(float(a), 6))
+```
+
+Expected output:
+
+```text
+Same prediction: True
+Value: 5.0
+```
+
+The prediction for 5 is independent of the other new row because neither scaler nor regression refits. Not every valid model is row-independent (e.g. explicitly contextual models), but this is the intended contract for the ordinary tabular pipeline here.
+
+**Debugging.** A colleague performs supervised feature selection before outer CV. The pipeline contains only the final classifier, so held-out labels already influenced the raw design. Put the selector inside the outer pipeline and fit the full graph independently per fold.
+
+**Application.** A retail prediction pipeline includes a customer's eventual return date. Even a perfect fold-wise scaler cannot repair this future-derived feature. Define prediction time, remove unavailable fields, use appropriate customer/time splits, and evaluate the complete pipeline under deployment-representative conditions.
+
+**Interview.** Why isn't `fit_transform(test)` equivalent to `transform(test)`? It relearns state from the held-out data and can use incompatible mappings or statistics. Training state must define the representation used by the model.
+
+## Revision and references
+
+Pipelines compose learned preprocessing and prediction; column transformers route each feature type. Fit and tune the entire workflow inside training folds, reuse stored state at inference, and validate raw schema and prediction-time availability independently. A pipeline helps prevent preprocessing leakage but cannot fix target leakage, entity overlap, temporal mistakes or invalid evaluation design.
+
+- [Scikit-learn pipelines and composite estimators](https://scikit-learn.org/stable/modules/compose.html).
+- [ColumnTransformer](https://scikit-learn.org/stable/modules/generated/sklearn.compose.ColumnTransformer.html).
+- [GridSearchCV](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GridSearchCV.html).
+- [Model persistence](https://scikit-learn.org/stable/model_persistence.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `preprocessing-scikit-learn-pipelines-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 A fitted scaler mean is the training feature sum divided by training count. Including validation rows changes that mean, so the predictor now depends on validation inputs even if labels were excluded. Nesting the scaler inside a pipeline lets the cross-validation routine pass only training rows to its fit call. The estimator then sees training-transformed rows and predictions apply the same map to validation. This argument extends to imputation, projection and supervised selection, with appropriate nested fitting for target-derived transforms.
 
 ### Guided mathematical steps
@@ -65,15 +319,21 @@ $$z_{\mathrm{test}}=(100-1)/1=99$$
 
 $$\widehat y_{\mathrm{test}}=b+wz_{\mathrm{test}}=1+99=100$$
 
-## Solved numerical example
+### Solved numerical example
+
 Training features $(0,2)$ have mean 1 and scale 1; labels $(0,2)$ have mean 1. A centered regression has slope 1. A test input 100 transforms to 99, and prediction is $1+99=100$. Refitting a test-batch mean of 100 would transform it to zero and incorrectly predict 1.
 
 ### Guided teaching lab
 
 Training x=[0,2] has mean one and scale one, giving centered [-1,1]. Labels have mean one and centered [-1,1], so fitted slope is one. Test one hundred becomes ninety-nine and predicts one plus ninety-nine=one hundred. Refitting test mean would instead make it zero and incorrectly predict one.
 
-## Python implementation from scratch
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+### Assumptions
+
+Steps implement appropriate fit/transform contracts. The splitter must reflect time, groups and deployment. A correct pipeline cannot make unavailable-at-inference features valid.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -88,30 +348,6 @@ prediction = intercept+w*(test-mean)/scale
 np.testing.assert_allclose(prediction, [100.])
 assert mean == 1. and w == 1.
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `train`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `y`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `(mean, scale)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `Z`. This expression uses `divide` on `train - mean` and `scale`; grouping and shapes determine the mathematical operation.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `intercept`. Average over the stated axis or collection. Check whether the denominator counts rows, columns or observed values.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `w`. This expression uses `divide` on `Z @ (y - intercept)` and `Z @ Z`; grouping and shapes determine the mathematical operation.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `test`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `prediction`. This expression uses `add` on `intercept` and `w * (test - mean) / scale`; grouping and shapes determine the mathematical operation.
-- Line 10: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 11: Check the independently stated condition `mean == 1.0 and w == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
-
-## Professional library implementation
-The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
 
 ```python
 import numpy as np
@@ -128,83 +364,3 @@ for fitted, (train, valid) in zip(result['estimator'], folds):
     np.testing.assert_allclose(fitted[0].mean_, X[train].mean(axis=0))
     assert set(train).isdisjoint(valid)
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.datasets import load_iris` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from sklearn.pipeline import make_pipeline` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Execute `from sklearn.preprocessing import StandardScaler` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 5: Execute `from sklearn.linear_model import LogisticRegression` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 6: Execute `from sklearn.model_selection import StratifiedKFold, cross_validate` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `(X, y)`. Call `load_iris` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `folds`. Call `list` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `pipeline`. Call `make_pipeline` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 10: Evaluate the right-hand side and assign it to the shown name(s) `result`. Call `cross_validate` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 11: Visit `zip(result['estimator'], folds)` one item at a time, binding `(fitted, (train, valid))`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 12: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 13: Check the independently stated condition `set(train).isdisjoint(valid)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
-
-## Visualization
-Draw three validation folds, each with its own fitted scaler and estimator. A held-out box enters only transform and predict arrows. Cross out a single globally fitted scaler feeding every fold.
-
-## Practical implications
-Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
-
-## Assumptions
-Steps implement appropriate fit/transform contracts. The splitter must reflect time, groups and deployment. A correct pipeline cannot make unavailable-at-inference features valid.
-
-## Advantages
-Pipelines improve reproducibility, fold isolation and consistent inference. Their cost is the sum of step costs per fit, multiplied by validation folds and tuning candidates.
-
-## Limitations
-Complex step combinations need schema and sparse/dense compatibility checks. Caching can reduce repeated work but must not change fitting semantics. Transformed feature interpretation may require explicit names.
-
-## Common mistakes
-Do not call a transformer’s fit on held-out rows before predict. Do not perform label-based selection outside the pipeline. Do not assume a pipeline prevents entity leakage in a row-random split.
-
-### Guided teaching lab
-
-Calling fit_transform on a validation set replaces training state. A pipeline alone cannot correct future-derived raw features or entity overlap. Namespace parameters by step when tuning the whole procedure.
-
-## Comparison with alternatives
-ColumnTransformer applies different recipes to feature subsets; Pipeline composes stages sequentially; nested validation evaluates a complete hyperparameter-selection process rather than one fixed fit.
-
-## Coding exercises
-Inspect each returned fold estimator’s scaler mean. Answer: it must equal the mean of that fold’s training indices, not the overall feature mean. The provided library check verifies this directly.
-
-### Guided teaching lab
-
-Inspect scaler mean in every returned fold estimator. Hint 1: compute the mean of that fold’s training indices independently. Hint 2: compare it with the stored mean_. Worked solution: each must match its own training subset, not the global mean. Then predict without any call to fit on that fold’s held-out rows.
-
-## Mathematical exercises
-Why does separate fitting on the test batch change the toy prediction to 1? Answer: its own mean becomes 100, so the standardized value becomes zero and only the learned intercept remains.
-
-## Quiz with answer explanations
-Can a pipeline repair a feature containing future target information?
-
-A: Yes
-
-B: No
-
-Answer: B. It controls fitting boundaries but cannot redefine what information is available at prediction time.
-
-## Real-world mini-project
-Build a mixed-feature pipeline with imputation, encoding and a classifier. Audit fold-specific state, unknown categories and saved inference behavior. Use appropriate group or chronological splits if the simulated application requires them.
-
-## Interview questions
-Why tune pipeline step parameters together? Answer: representations and estimators interact, and validation must evaluate the complete procedure. What does cloning accomplish? Answer: each fold starts with independent unfitted state.
-
-## Revision summary
-Fit the entire recipe inside each training boundary. Apply frozen transforms consistently and audit both raw-feature provenance and split design.
-
-## Further reading
-- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
-- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

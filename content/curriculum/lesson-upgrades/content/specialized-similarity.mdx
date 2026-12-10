@@ -1,50 +1,240 @@
 ---
 id: specialized-similarity
-title: "Similarity for recommendation: geometry, centering and sparse overlap"
+title: "Similarity"
 status: published
 ---
 
-# Similarity for recommendation: geometry, centering and sparse overlap
-
-## Introduction
-A similarity score defines which representations are considered close. Cosine, Euclidean distance and correlation emphasize different properties. Sparse user histories introduce an additional question: which coordinates were actually observed by both users?
-
-## Learning objectives
-- `specialized-similarity-apply`: compare cosine and Euclidean rankings, center observed ratings correctly and reject undefined zero-norm comparisons.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `mathematics-dot-products-and-matrix-multiplication`, `data-tools-series-dataframes-and-inspection`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Similarity
 
-## Why the concept exists
-A nearest-neighbor recommender is only as meaningful as its representation and metric. Magnitude, direction, rating offsets and missing entries can produce very different neighbor lists.
+## 1. Similarity is a modeling decision
 
-## Real-world motivation
-Two users may give systematically different rating levels while agreeing on item ordering. Correlation after centering can capture shared variation, whereas raw dot products may mostly reflect rating magnitude.
+Suppose two learners both prefer course A over B over C, but one gives consistently higher ratings. Should we regard them as similar? Or suppose one item feature vector is ten times another. Are they the same type of content, or should magnitude matter? There is no universal answer. A similarity or distance function formalizes which differences the application cares about.
 
-## Intuitive explanation
-Euclidean distance compares locations, cosine compares directions and correlation compares centered directions. Before measuring, decide whether absolute level, scale or relative preferences should count.
+This lesson connects dot products to cosine, Euclidean distance, Pearson correlation and Jaccard overlap. You will compute each by hand, implement robust sparse comparisons, and compare nearest-neighbor rankings with library implementations. Review matrix dimensions, norms and observed-entry masks from the prerequisites. All arrays and ratings below are invented CPU fixtures; they are not measured user behavior.
 
-### Guided teaching lab
+## 2. Geometry and invariances
 
-Different similarity measures answer different questions about length, direction and baseline. Choosing a metric is a modeling decision, not a cosmetic library option.
+Let $a,b\in\mathbb R^d$ be vectors in the same feature space, with components $a_j,b_j$. Coordinate index $j$ runs from 1 through $d$. The dot product and Euclidean norm are
 
-## Detailed theory
-Cosine requires nonzero vectors; Euclidean distance is sensitive to feature scale. For unit-normalized vectors, squared Euclidean distance equals two minus twice cosine, giving equivalent rankings. Pearson correlation centers each compared vector, with undefined behavior for zero variation. Sparse user similarity should define a co-observed coordinate set and minimum overlap; filling missing ratings with zero can manufacture similarity or dissimilarity. Shrinkage can reduce confidence in high similarity based on very few overlaps. A numerical similarity is not causal preference agreement or a calibrated probability.
+$$a^Tb=\sum_{j=1}^d a_jb_j,\qquad \|a\|_2=\sqrt{\sum_{j=1}^d a_j^2}.$$
 
-### Guided teaching lab
+The Euclidean distance is
 
-Euclidean distance keeps scale. Cosine compares nonzero-vector directions. Pearson correlation centers first and is undefined with zero variation. Sparse rating comparisons need shared observed coordinates and enough overlap; zero filling can manufacture relationships.
+$$d_2(a,b)=\|a-b\|_2=\sqrt{\sum_j(a_j-b_j)^2}.$$
 
-## Mathematical formulation
-$\cos(a,b)=a^Tb/(\|a\|\|b\|)$ and $d(a,b)=\sqrt{\sum_j(a_j-b_j)^2}$. For unit vectors, $d^2=2-2\cos(a,b)$. Correlation applies cosine to centered vectors when both have nonzero variation.
+It is nonnegative, symmetric, zero only at equal vectors and satisfies the triangle inequality. A smaller distance means closer. Large numerical scales dominate squared differences. Standardize heterogeneous features using statistics fit on training data when that invariance is appropriate; do not normalize away a magnitude that the task needs. Manhattan distance $d_1=\sum_j|a_j-b_j|$ sums absolute differences and provides a different geometry.
 
-## Explanation of every symbol
-a,b are comparable feature vectors and j a shared coordinate. The norm is Euclidean length. Centered a subtracts its chosen mean; for sparse ratings specify whether that mean uses co-observed or all observed values. d is distance, with smaller meaning closer.
+Cosine similarity requires both norms to be positive:
 
-## Step-by-step derivation
+$$s_{\cos}(a,b)=\frac{a^Tb}{\|a\|_2\|b\|_2}.$$
+
+By Cauchy–Schwarz its range is $[-1,1]$; larger means more aligned. Positive rescaling of either vector cancels between numerator and denominator. Negative rescaling flips the sign. Zero vectors have undefined mathematical cosine; some libraries return a zero convention to keep array operations finite. Reject or flag those rows when they represent missing information. Cosine distance $1-s_{\cos}$ is useful for ordering but is not generally a metric satisfying triangle inequality. Angular distance $\arccos(s_{\cos})$ on unit directions is a different measure. Dot product alone rewards both direction and magnitude and has no fixed bounded range.
+
+### Derive equivalence on the unit sphere
+
+Let $\tilde a=a/\|a\|$ and $\tilde b=b/\|b\|$. Expand the squared Euclidean distance:
+
+$$\|\tilde a-\tilde b\|^2=(\tilde a-\tilde b)^T(\tilde a-\tilde b).$$
+
+$$=\tilde a^T\tilde a+\tilde b^T\tilde b-2\tilde a^T\tilde b.$$
+
+Each self dot product is one, while the cross dot product is cosine. Thus
+
+$$\boxed{\|\tilde a-\tilde b\|^2=2-2s_{\cos}(a,b)}.$$
+
+Consequently descending cosine and ascending Euclidean distance yield the same ranking on normalized vectors, modulo numerical precision and identical tie rules. This is not generally true on unnormalized vectors.
+
+### Worked example: same angle, different location
+
+Take $a=(1,0)$ and $b=(10,0)$. Dot product 10; norms 1 and 10. Cosine $10/10=1$. Euclidean distance $\sqrt{(1-10)^2+0^2}=9$. If magnitude measures frequency or price, Euclidean might encode useful information. If vectors encode direction of a topic mixture, cosine might be more appropriate. For the opposite unit vector $c=(-1,0)$, cosine is -1 and distance is 2, consistent with squared distance $2-2(-1)=4$.
+
+Another candidate $e=(1,1)$ is distance 1 from $a$, cosine $1/\sqrt2$. Raw Euclidean prefers e over b; cosine prefers b. Neither metric is wrong mathematically; choose the one aligned to the prediction objective.
+
+## 3. Centered rating similarity and sparse overlap
+
+Pearson correlation compares centered values. For complete comparable vectors, define $\bar a=d^{-1}\sum_j a_j$ and $\bar b$ analogously; centered vectors $a'=a-\bar a\mathbf 1$ and $b'=b-\bar b\mathbf 1$. Then
+
+$$r(a,b)=\frac{\sum_j(a_j-\bar a)(b_j-\bar b)}{\sqrt{\sum_j(a_j-\bar a)^2}\sqrt{\sum_j(b_j-\bar b)^2}}=s_{\cos}(a',b').$$
+
+Correlation removes additive offsets and is invariant to positive rescaling. A constant vector has zero centered norm and undefined correlation. A correlation of -1 means perfect opposing linear variation, not that there is no association. For $(1,2,3)$ and $(3,4,5)$ the means are 2 and 4. Each centered vector is $(-1,0,1)$, numerator 2 and denominator $\sqrt2\sqrt2=2$, so Pearson is 1 despite absolute rating differences. Their raw cosine is $26/(\sqrt{14}\sqrt{50})\approx0.9827$.
+
+In collaborative data, let $I_a$ and $I_b$ denote observed item sets and $C=I_a\cap I_b$ the shared set, $n_c=|C|$. Use only coordinates in $C$ for correlation and specify centering convention (overlap means in this lesson; all-observed means are another model choice). Do not treat missing values as zero. Set a minimum overlap, check both centered norms, and optionally shrink:
+
+$$s_{\text{shrunk}}=\frac{n_c}{n_c+\lambda}r(a_C,b_C),\qquad \lambda>0.$$
+
+A raw ±1 from two nonconstant co-ratings can be an unstable estimate. The shrinkage factor is in $(0,1)$ when overlap is positive; its role is to reduce magnitude for small support, not to convert it into a calibrated probability. For example raw correlation .9, two shared items, $\lambda=5$ gives .2571; raw .7, ten shared items gives .4667. More support can outrank more extreme agreement. A one-overlap comparison is undefined after centering; no amount of shrinking repairs this.
+
+For implicit *sets* of interacted items, Jaccard similarity is
+
+$$J(A,B)=\frac{|A\cap B|}{|A\cup B|}.$$
+
+For $A=\{1,2,3\}, B=\{2,3,4,5\}$ intersection size 2, union size 5, so $J=0.4$. This measures shared recorded actions rather than rating agreement, ignores intensity and is affected by exposure. Two empty sets have zero denominator; choose an undefined policy (here `None`). Binary-vector cosine on those same sets is $2/\sqrt{3\cdot4}\approx0.5774$, illustrating that different normalizations matter.
+
+| Metric | Captures | Be careful with |
+|---|---|---|
+| Dot product | Magnitude and alignment | Scale; unbounded scores |
+| Euclidean | Absolute location | Units, feature scaling |
+| Cosine | Direction | Zero norms |
+| Pearson | Centered linear variation | Constant values, small overlap |
+| Jaccard | Shared set membership | Empty union, exposure bias |
+
+## 4. Reproducible metric labs
+
+### A. Scratch implementation and hand checks
+
+```python
+import math
+
+def check(a,b):
+    if not a or len(a)!=len(b): raise ValueError('incompatible dimensions')
+    if not all(math.isfinite(x) for x in [*a,*b]): raise ValueError('need finite values')
+
+def cosine(a,b):
+    check(a,b); dot=sum(x*y for x,y in zip(a,b))
+    den=math.sqrt(sum(x*x for x in a)*sum(y*y for y in b))
+    return dot/den if den>0 else None
+
+def euclidean(a,b):
+    check(a,b); return math.sqrt(sum((x-y)**2 for x,y in zip(a,b)))
+
+def pearson(a,b):
+    check(a,b); ma,mb=sum(a)/len(a),sum(b)/len(b)
+    return cosine([x-ma for x in a],[y-mb for y in b])
+
+def jaccard(a,b):
+    union=a|b; return len(a&b)/len(union) if union else None
+
+q=[1.,0.]
+for v in ([10.,0.],[1.,1.],[-1.,0.],[0.,0.]):
+    print(v,'cos',cosine(q,v),'distance',euclidean(q,v))
+print('offset Pearson',pearson([1.,2.,3.],[3.,4.,5.]))
+print('Jaccard',jaccard({1,2,3},{2,3,4,5}))
+assert cosine(q,[10.,0.])==1. and euclidean(q,[10.,0.])==9.
+assert pearson([1.,2.,3.],[3.,4.,5.])==1. and pearson([1.,1.],[2.,3.]) is None
+assert cosine(q,[0.,0.]) is None and jaccard(set(),set()) is None
+```
+
+**Expected output (verified locally):**
+
+    [10.0, 0.0] cos 1.0 distance 9.0
+    [1.0, 1.0] cos 0.7071067811865475 distance 1.0
+    [-1.0, 0.0] cos -1.0 distance 2.0
+    [0.0, 0.0] cos None distance 1.0
+    offset Pearson 1.0
+    Jaccard 0.4
+
+Validation prevents a common bug where `zip` truncates mismatched inputs. The `None` value for undefined cosine or correlation must be handled before sorting. For production high-dimensional large-magnitude values, use robust library norm calculations and finite checks; this scratch implementation focuses on small finite examples. Do not apply arbitrary `abs` to negative correlation: that would make anti-preference agreement appear positive.
+
+### B. NumPy and a visual geometry check
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+names=np.array(['long','diagonal','opposite','near'])
+V=np.array([[10,0],[1,1],[-1,0],[1,.1]],dtype=float);q=np.array([1.,0.])
+U=V/np.linalg.norm(V,axis=1,keepdims=True);qu=q/np.linalg.norm(q)
+cos=U@qu;raw=np.linalg.norm(V-q,axis=1);unit=np.linalg.norm(U-qu,axis=1)
+np.testing.assert_allclose(unit**2,2-2*cos,atol=1e-12)
+print('cosine',[(n,round(float(s),4)) for n,s in zip(names,cos)])
+print('raw distances',np.round(raw,4).tolist(),'unit distances',np.round(unit,4).tolist())
+print('raw nearest',names[np.argmin(raw)],'cosine nearest',names[np.argmax(cos)])
+fig,ax=plt.subplots(1,2,figsize=(9,3.6))
+for a,X,title in zip(ax,[V,U],['Raw features','Unit directions']):
+    a.scatter(X[:,0],X[:,1],s=55,label='items');a.scatter(*q,marker='*',s=110,color='black',label='query');
+    for i,n in enumerate(names):a.annotate(n,X[i],xytext=(3,6+8*(i==3)),textcoords='offset points',fontsize=8)
+    a.axhline(0,c='gray',lw=.6);a.axvline(0,c='gray',lw=.6);a.set(xlabel='feature 1',ylabel='feature 2',title=title);a.grid(alpha=.15)
+ax[0].set(xlim=(-1.8,11),ylim=(-.3,1.5));ax[1].set(xlim=(-1.3,1.4),ylim=(-.3,1.2));fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    cosine [(np.str_('long'), 1.0), (np.str_('diagonal'), 0.7071), (np.str_('opposite'), -1.0), (np.str_('near'), 0.995)]
+    raw distances [9.0, 1.0, 2.0, 0.1] unit distances [0.0, 0.7654, 2.0, 0.0996]
+    raw nearest near cosine nearest long
+
+`keepdims=True` preserves an `(n,1)` norm column. The square-distance identity is verified for every candidate. Raw distances choose the near candidate, cosine chooses the long one. The left plot's axes have different displayed scales than the right; use the printed numeric distances, not apparent screen distance, to compare rankings. For large sparse vectors avoid materializing all pairwise scores: retrieve nearest neighbors or batched top-k. Normalized Euclidean and cosine rankings align only after normalization; ensure the database metric and vector representation match.
+
+### C. SciPy/scikit-learn and overlap-aware neighbors
+
+```python
+import numpy as np
+from scipy.stats import pearsonr
+from sklearn.metrics.pairwise import cosine_similarity,euclidean_distances
+q=np.array([[1.,0.]]);V=np.array([[10.,0.],[1.,1.],[0.,0.]])
+print('library cosine',np.round(cosine_similarity(q,V)[0],4).tolist())
+print('library Euclidean',np.round(euclidean_distances(q,V)[0],4).tolist())
+# Library zero convention is not the mathematical definition.
+assert cosine_similarity(q,V)[0,2]==0.
+R=np.array([[5.,3.,1.,np.nan,np.nan],[4.,2.,1.,5.,np.nan],
+            [1.,3.,5.,2.,4.],[4.,np.nan,np.nan,5.,np.nan],
+            [3.,3.,3.,4.,np.nan]])
+def compare(a,b,min_overlap=3,shrink=2.):
+    common=np.isfinite(a)&np.isfinite(b);n=int(common.sum())
+    if n<min_overlap:return n,None,None
+    x,y=a[common],b[common]
+    if np.ptp(x)==0 or np.ptp(y)==0:return n,None,None
+    r=float(pearsonr(x,y).statistic)
+    return n,r,r*n/(n+shrink)
+for i in range(1,len(R)):
+    n,r,s=compare(R[0],R[i]);print('user',i,'overlap',n,'raw',None if r is None else round(r,4),'shrunk',None if s is None else round(s,4))
+assert abs(compare(R[0],R[1])[1]-6/np.sqrt(112/3))<1e-12
+assert abs(compare(R[0],R[2])[1]+1)<1e-12
+assert compare(R[0],R[3])[1] is None and compare(R[0],R[4])[1] is None
+```
+
+**Expected output (verified locally):**
+
+    library cosine [1.0, 0.7071, 0.0]
+    library Euclidean [9.0, 1.0, 1.0]
+    user 1 overlap 3 raw 0.982 shrunk 0.5892
+    user 2 overlap 3 raw -1.0 shrunk -0.6
+    user 3 overlap 1 raw None shrunk None
+    user 4 overlap 3 raw None shrunk None
+
+The matrix contains an insufficient-overlap row and a constant shared rating row. Check both before calling SciPy to avoid undefined estimates or warnings. The first neighbor's coefficient is high but shrunk; the second is opposing. The scikit-learn zero convention is printed, not treated as evidence. In a real system, choose overlap and shrinkage on chronological validation by downstream prediction/ranking quality. Nearest neighbors are not useful merely because their similarities are high.
+
+## 5. Practical engineering decisions
+
+Choose representation, feature scaling and distance together. For dense item embeddings from a model trained with cosine, use the same normalized geometry at indexing and query time. A learned dot-product ranker might intentionally preserve norms. For rating predictions, centered overlap makes explicit user-scale invariances but ignores users without sufficient shared labels. For sparse sets, Jaccard is fast using intersections, but common popular items may be noninformative. Consider IDF-style weighting or latent representations when justified by validation. Always apply candidate permissions and availability; no metric overrides them.
+
+Record tie handling, feature/embedding version, minimum-overlap and zero-vector policies. Validate on held-out interactions and inspect cold users, low-overlap groups and catalog coverage. In approximate nearest-neighbor retrieval, distinguish exact metric fidelity (candidate recall) from relevance to actual users. A high similarity is neither a causal relationship nor a probability of satisfaction. No hand-chosen metric is universally optimal; learned representations also require compatible feature and evaluation contracts.
+
+## 6. Practice with worked solutions
+
+**1. Unit identity.** Unit-vector cosine .8 implies squared distance $2-1.6=.4$, distance $\sqrt{.4}\approx.6325$. Opposite unit vectors have cosine -1 and distance 2. Larger cosine means smaller distance in this setting.
+
+**2. Offset.** For ratings [2,4,6] and [1,2,3], centered values [-2,0,2] and [-1,0,1]. Numerator 4, denominator $\sqrt8\sqrt2=4$, correlation one. Magnitudes differ but centered patterns agree. If one rating vector is [3,3,3], correlation is undefined, not zero agreement by theorem.
+
+**3. Sparse mask.** u1 rated A=5,C=1; u2 rated A=4,B=2. Only A overlaps. Correlation cannot be computed because each overlap-centered scalar is zero. Exclude the pair; do not replace missing entries with zeros or report correlation one.
+
+**4. Shrink.** Raw -0.8 with six observations and $\lambda=4$ gives -0.48. Shrink magnitude, preserve sign. A policy may use only positive neighbors; that is a separate decision.
+
+**5. Jaccard.** Sets `A={a,b,c}` and `B={b,c,d}` have intersection size2 and union4; similarity .5. If B empty and A nonempty, score0. Both empty -> undefined under this lesson's policy.
+
+**6. Debug.** A system sorts Euclidean distance descending, recommends zero vectors with cosine 0 above negative legitimate neighbors, and normalizes training rows but not query rows. Fix ordering, explicitly filter invalid vectors, normalize both consistently if using unit-vector Euclidean, and test small cases including ties and negatives. For cosine itself, mathematically normalizing the query changes no ranking if its norm is positive, but consistency is essential when using dot products or distance.
+
+**7. Mini-project.** Reuse the executed table and compare the top qualifying neighbors under overlap-centered Pearson and Jaccard on interaction IDs; add a known held-out rating per target user, withhold it from all similarity computations and predict via past neighbor residuals. Compare to the regularized bias baseline from the previous lesson. Tune metric and overlap on validation, freeze for test. Report undefined fraction and cold-start behavior alongside accuracy; the supplied labs solve core metric computations but do not claim a production preference benchmark.
+
+**Interview:** Why does cosine ignore positive scaling? Numerator and denominator scale together. When do cosine and Euclidean agree? Unit-normalized vectors with deterministic ties. Why avoid tiny overlap? Correlation may be unstable or undefined. **Revision:** choose metric invariances, valid common coordinates and evaluation policy deliberately.
+
+## References
+
+- [Scikit-learn pairwise metrics](https://scikit-learn.org/stable/modules/metrics.html)
+- [SciPy Pearson correlation](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.pearsonr.html)
+- [Scikit-learn nearest neighbors](https://scikit-learn.org/stable/modules/neighbors.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-similarity-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Expand squared distance into a dot product: a-dot-a plus b-dot-b minus twice a-dot-b. Unit norms make the first two terms sum to two. For correlation, subtract means before the same normalized dot product. Select valid shared observations first so missing values do not define artificial coordinates.
 
 ### Guided mathematical steps
@@ -61,15 +251,21 @@ $$\lVert u\rVert=\lVert v\rVert=1\Longrightarrow\lVert u-v\rVert^2=2-2\cos(u,v)$
 
 $$\cos((1,0),(-1,0))=-1\Longrightarrow d^2=4$$
 
-## Solved numerical example
+### Solved numerical example
+
 Vectors [1,0] and [10,0] have cosine one but Euclidean distance nine. Vectors [1,2,3] and [3,4,5] have perfect centered correlation despite different rating levels. These examples show why metric choice is part of the model.
 
 ### Guided teaching lab
 
 Vectors [1,0] and [10,0] have cosine one but distance nine. Ratings [1,2,3] and [3,4,5] center to the same [-1,0,1], giving perfect centered correlation despite different levels. Opposite unit vectors [1,0],[-1,0] have cosine minus one and distance two.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Coordinates have compatible meanings and the chosen scaling policy is appropriate. Centered comparisons require enough variable shared observations.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import math
@@ -82,25 +278,6 @@ assert math.sqrt(sum(((x - y) ** 2 for x, y in zip(a, b)))) == 9.0
 center = lambda v: [x - sum(v) / len(v) for x in v]
 assert center([1.0, 2.0, 3.0]) == center([3.0, 4.0, 5.0])
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import math` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `a`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `b`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `dot`. Add the selected values. Its axis or generator determines which observations contribute.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `norm`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Check the independently stated condition `dot / (norm(a) * norm(b)) == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Check the independently stated condition `math.sqrt(sum(((x - y) ** 2 for x, y in zip(a, b)))) == 9.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `center`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 9: Check the independently stated condition `center([1.0, 2.0, 3.0]) == center([3.0, 4.0, 5.0])`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
@@ -115,96 +292,8 @@ assert shared.sum() == 1
 assert not np.any(np.isnan(a))
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `a`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `b`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Update `a` using `np.linalg.norm(a)`. This augmented operation can mutate an array/object in place; other aliases may observe it.
-- Line 5: Update `b` using `np.linalg.norm(b)`. This augmented operation can mutate an array/object in place; other aliases may observe it.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `R`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `shared`. This expression uses `combine` on `np.isfinite(R[0])` and `np.isfinite(R[1])`; grouping and shapes determine the mathematical operation.
-- Line 9: Check the independently stated condition `shared.sum() == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 10: Check the independently stated condition `not np.any(np.isnan(a))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Scikit-learn exposes metric-specific pairwise routines. Its zero-vector cosine convention must not be confused with the mathematical nonzero-vector definition.
-
 ```python
 from sklearn.metrics.pairwise import cosine_similarity,euclidean_distances
 assert cosine_similarity([[1.,0.]],[[10.,0.]])[0,0]==1.
 assert euclidean_distances([[1.,0.]],[[10.,0.]])[0,0]==9.
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from sklearn.metrics.pairwise import cosine_similarity, euclidean_distances` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Check the independently stated condition `cosine_similarity([[1.0, 0.0]], [[10.0, 0.0]])[0, 0] == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 3: Check the independently stated condition `euclidean_distances([[1.0, 0.0]], [[10.0, 0.0]])[0, 0] == 9.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The metrics agree on proportional direction but disagree on absolute separation. A single co-observed rating is flagged as insufficient for a meaningful centered correlation instead of producing an impressive neighbor score.
-
-## Visualization
-```text
-representation + observed overlap -> scaling / centering policy -> metric -> minimum-evidence / eligibility filter
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-State metric units and orientation, normalize consistently and test zero vectors and tiny overlaps. Evaluate neighbor usefulness on held-out interactions rather than accepting a visually appealing similarity table.
-
-## Assumptions
-Coordinates have compatible meanings and the chosen scaling policy is appropriate. Centered comparisons require enough variable shared observations.
-
-## Advantages
-Simple metrics are interpretable and efficient. Normalized geometry provides exact identities useful for implementation tests.
-
-## Limitations
-High similarity can reflect limited evidence or irrelevant features. Sparse overlap and selection bias can make neighbor estimates unstable.
-
-## Common mistakes
-Sorting distances descending, mixing normalized and unnormalized vectors, treating NaNs as dislikes and reporting correlation from one shared rating produce invalid neighbors.
-
-### Guided teaching lab
-
-A library zero-vector convention is not the mathematical cosine definition. Similarity based on one overlapping rating is fragile. Do not interpret a negative cosine as negative probability.
-
-## Comparison with alternatives
-Learned latent similarity can adapt representations, but still needs evaluation and cold-start policies. Handchosen metrics are transparent baselines rather than guaranteed preference models.
-
-## Coding exercises
-Compare [1,0] with [-1,0]. Answer: cosine is -1 and Euclidean distance is two for unit vectors, satisfying the squared-distance identity.
-
-### Guided teaching lab
-
-Verify the unit-vector identity for opposite directions. Hint 1: square the distance two. Hint 2: substitute cosine minus one into 2-2*cos. Worked solution: four equals 2-2*(-1). Positive scale changes must be normalized before using this identity.
-
-## Mathematical exercises
-If unit-vector cosine is 0.8, what is squared Euclidean distance? Answer: 2-1.6=0.4. Distance itself is sqrt(0.4).
-
-## Quiz with answer explanations
-Does correlation remain well-defined when every co-observed rating is constant? A: yes; B: no. Answer B. Centered norm is zero and the denominator vanishes.
-
-## Real-world mini-project
-Build a recommendation-neighbor metric comparison with synthetic users, explicit missing masks and controlled offsets. Deliver zero/constant cases, overlap thresholds, normalized-distance identity tests and downstream ranking evaluation design.
-
-## Interview questions
-When prefer cosine? Answer: when direction matters more than magnitude under the representation. Why overlap shrinkage? Answer: a high estimate based on little evidence should carry less confidence.
-
-## Revision summary
-Similarity encodes invariances. Choose geometry and observed coordinates deliberately, handle undefined cases and validate neighbors on the actual task.
-
-## Further reading
-- [Scikit-learn pairwise metrics](https://scikit-learn.org/stable/modules/metrics.html).
-- [SciPy Pearson correlation](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.pearsonr.html).

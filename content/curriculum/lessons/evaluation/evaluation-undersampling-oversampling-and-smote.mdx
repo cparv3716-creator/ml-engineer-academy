@@ -1,0 +1,308 @@
+---
+id: evaluation-undersampling-oversampling-and-smote
+title: "Undersampling, oversampling and SMOTE"
+status: published
+---
+
+# Undersampling, oversampling and SMOTE
+
+## Introduction
+Resampling changes which training examples or synthetic points influence fitting. Random duplication, majority removal and SMOTE interpolation have different information and geometry consequences.
+
+## Learning objectives
+- `evaluation-undersampling-oversampling-and-smote-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `evaluation-class-imbalance-and-class-weights`, `unsupervised-distance-metrics`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Resampling must occur inside each training fold.
+
+## Real-world motivation
+Compare no resampling, class weighting and SMOTE within imbalanced-learn cross-validation pipelines. Keep held-out Iris prevalence unchanged and record synthetic counts and neighbor settings.
+
+## Intuitive explanation
+Duplicating rare cases changes their weight; SMOTE invents intermediate feature locations, not newly observed outcomes.
+
+A dataset may contain many common examples and few rare ones. Undersampling removes majority rows; random oversampling repeats minority rows; SMOTE adds numeric interpolations between minority neighbors. Think of a line segment between two existing points: it can make a new coordinate, but it cannot provide a newly measured outcome.
+
+## Detailed theory
+Resampling must occur inside each training fold. Applying it before splitting can put duplicates or synthetic relatives across the boundary. SMOTE requires a meaningful continuous distance geometry and enough minority neighbors. Ordinary interpolation can cross class boundaries or create invalid categorical values; specialized variants do not remove the need for validation.
+
+| Method | What it does | Main tradeoff |
+|---|---|---|
+| Random undersampling | Retains a subset of majority rows | Lower fitting cost; may discard useful boundaries |
+| Random oversampling | Repeats minority rows | More weight to rare cases; may overfit duplicates |
+| SMOTE | Interpolates between minority nearest neighbors | Geometry matters; can create invalid or overlapping points |
+| Class weights | Changes loss contributions | No new data; model and score interpretation change |
+
+SMOTE computes neighbors in its input representation, so scaling numeric features may be necessary. Fit the scaler on the original training fold first, then transform and resample that fold only. During prediction the imbalanced-learn Pipeline applies fitted transforms but does not resample validation. A training fold needs at least k_neighbors+1 minority cases. Imputations, encodings and feature selection must respect the same information boundary. Vanilla SMOTE on one-hot categorical columns can create fractional categories, and interpolation across separated clusters may produce implausible examples. Categorical-aware variants or a different method need explicit validation, not blind application. Group or time-dependent data may make interpolation between entities or periods inappropriate.
+
+## Mathematical formulation
+$x_{new}=x_i+\lambda(x_j-x_i)$ for minority neighbors i,j and $0\le\lambda\le1$.
+
+## Explanation of every symbol
+x i minority training anchor, x j selected minority neighbor, lambda random interpolation fraction and x new synthetic feature vector with a borrowed minority label.
+
+## Step-by-step derivation
+1. Select an anchor from the training minority class.
+
+2. Choose a nearby minority example under the training-fitted geometry.
+
+3. Form the displacement x j minus x i and multiply by lambda.
+
+4. Add it to the anchor; the coefficients are one minus lambda and lambda, so the point lies on their segment but need not be a valid real observation.
+
+### Derive a convex interpolation and its limits
+
+**Step 1.** x_i and x_j are two minority vectors in a meaningful numeric space, lambda in [0,1].
+
+$$
+x_{\mathrm{new}}=x_i+\lambda(x_j-x_i)
+$$
+
+**Step 2.** Distribute lambda and group coefficients of x_i. Nonnegative coefficients sum to one, so the point is on the segment.
+
+$$
+x_{\mathrm{new}}=(1-\lambda)x_i+\lambda x_j
+$$
+
+**Step 3.** Substitute the original toy anchor, neighbor and fraction.
+
+$$
+x_i=(0,0),\ x_j=(2,4),\ \lambda=.25
+$$
+
+**Step 4.** Each coordinate lies between its endpoints; distance from the anchor is one quarter of segment length.
+
+$$
+x_{\mathrm{new}}=(0,0)+.25(2,4)=(.5,1)
+$$
+
+**Step 5.** Euclidean homogeneity gives the distance, but neither the segment property nor distance guarantees a valid label.
+
+$$
+\|x_{\mathrm{new}}-x_i\|_2=\lambda\|x_j-x_i\|_2=.25\sqrt{20}
+$$
+
+**Step 6.** For binary full balancing by minority SMOTE, training minority count becomes 90. The 80 extra rows are dependent synthetic examples, not independent measurements.
+
+$$
+n_1=10,\ n_0=90\implies n_{\mathrm{synthetic}}=90-10=80
+$$
+
+## Solved numerical example
+For anchor (0,0), neighbor (2,4) and lambda 0.25, displacement is (2,4), its quarter is (0.5,1) and the synthetic point is (0.5,1). No extra measurement established that its borrowed class is correct.
+
+For 80 majority and 20 minority rows, full random undersampling retains 20+20=40 (drops 60); oversampling to balance produces 80+80=160 (adds 60 copies); SMOTE produces 160 (adds 60 interpolated points). All change the training distribution only. If validation prevalence is 20%, keep it at 20% for every recipe.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+a, b = np.array([0., 0.]), np.array([2., 4.])
+fraction = .25
+new = a+fraction*(b-a)
+np.testing.assert_allclose(new, [.5, 1.])
+np.testing.assert_allclose(new, (1-fraction)*a+fraction*b)
+assert np.all(new >= np.minimum(a,b)) and np.all(new <= np.maximum(a,b))
+```
+
+**Code walkthrough.** The two arrays are known minority anchors. Subtraction defines the neighbor direction and the fraction creates a convex interpolation. Coordinate bounds verify this segment property but deliberately do not certify label validity or manifold membership.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–3: Define known minority endpoints and fraction.
+- Lines 4–6: Compute interpolation and check algebraic equivalence with convex combination.
+- Lines 7–7: Verify coordinate bounds; label validity is still unknown.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The source anchors are arrays of shape `(2,)`; subtract to get a two-coordinate direction and multiply by one scalar fraction. The bound check is coordinatewise. It does not validate the class manifold. After resampling use `np.bincount(labels)` to audit training counts, and retain validation IDs and counts unchanged.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from imblearn.over_sampling import SMOTE
+X, y = load_iris(return_X_y=True)
+y = (y==0).astype(int)
+tr, te = train_test_split(np.arange(len(y)), stratify=y, random_state=7)
+scale = StandardScaler().fit(X[tr])
+resampled, labels = SMOTE(k_neighbors=3, random_state=7).fit_resample(scale.transform(X[tr]), y[tr])
+assert np.bincount(labels)[0] == np.bincount(labels)[1]
+assert scale.transform(X[te]).shape == X[te].shape
+```
+
+**Runtime.** imbalanced-learn, numpy, scikit-learn. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–7: Load Iris, construct binary labels and stratified split.
+- Lines 8–9: Fit scaler on training and run SMOTE on transformed train only.
+- Lines 10–12: Verify balanced resampled counts and unchanged holdout feature shape.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Visualize synthetic points and compare train-only resampling
+
+Native imbalanced-learn is required. Generate a seeded two-feature rare-class fixture, compare five fixed recipes on the same held-out original rows, and inspect a separate training-only SMOTE representation. No synthetic point enters evaluation.
+
+**Runtime.** imbalanced-learn, matplotlib, numpy, scikit-learn. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import make_classification
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score,confusion_matrix
+from imblearn.pipeline import Pipeline
+from imblearn.over_sampling import RandomOverSampler,SMOTE
+from imblearn.under_sampling import RandomUnderSampler
+X,y=make_classification(n_samples=500,n_features=2,n_informative=2,n_redundant=0,n_clusters_per_class=1,weights=[.9,.1],class_sep=.8,random_state=7)
+a,b=train_test_split(np.arange(len(y)),test_size=.3,stratify=y,random_state=7)
+assert set(a).isdisjoint(b)
+recipes=[('None','passthrough',None),('Weights','passthrough','balanced'),('Under',RandomUnderSampler(random_state=7),None),('Over',RandomOverSampler(random_state=7),None),('SMOTE',SMOTE(k_neighbors=3,random_state=7),None)]
+print('Original train/test counts:',np.bincount(y[a]).tolist(),np.bincount(y[b]).tolist())
+for name,sampler,w in recipes:
+    m=Pipeline([('scale',StandardScaler()),('resample',sampler),('model',LogisticRegression(class_weight=w,max_iter=1000))]).fit(X[a],y[a])
+    p=m.predict_proba(X[b])[:,1];tn,fp,fn,tp=confusion_matrix(y[b],p>=.5,labels=[0,1]).ravel()
+    assert tn+fp+fn+tp==len(b)
+    print(f'{name}: AP={average_precision_score(y[b],p):.3f}, TP={tp}, FP={fp}, FN={fn}')
+Z=StandardScaler().fit_transform(X[a]);res,labels=SMOTE(k_neighbors=3,random_state=7).fit_resample(Z,y[a])
+assert np.array_equal(res[:len(a)],Z) and np.array_equal(labels[:len(a)],y[a])
+assert np.bincount(labels)[0]==np.bincount(labels)[1]
+print('SMOTE train counts:',np.bincount(labels).tolist(),'synthetic rows:',len(res)-len(a))
+fig,ax=plt.subplots(figsize=(6.4,4.3))
+ax.scatter(Z[y[a]==0,0],Z[y[a]==0,1],s=12,alpha=.3,label='Majority training')
+ax.scatter(Z[y[a]==1,0],Z[y[a]==1,1],s=32,marker='o',label='Minority training')
+ax.scatter(res[len(a):,0],res[len(a):,1],s=16,marker='x',alpha=.6,label='Synthetic minority')
+ax.set(xlabel='Scaled feature 1',ylabel='Scaled feature 2',title='SMOTE on training rows only');ax.legend(fontsize=8);fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–15: Create two-dimensional fixture, fixed split, five policies and original class-count audit.
+- Lines 16–20: Fit imbalanced-learn pipeline per policy. Predict original holdout, compute AP and error counts, check unchanged denominator.
+- Lines 21–24: Run training-only SMOTE for visualization, confirm original rows retained at front for this version, and audit counts.
+- Lines 25–29: Plot measured training points and synthetic points with distinct markers and scaled axes.
+
+**Observed output in the recorded environment.**
+
+```text
+Original train/test counts: [315, 35] [135, 15]
+None: AP=1.000, TP=15, FP=0, FN=0
+Weights: AP=1.000, TP=15, FP=0, FN=0
+Under: AP=1.000, TP=15, FP=0, FN=0
+Over: AP=1.000, TP=15, FP=0, FN=0
+SMOTE: AP=1.000, TP=15, FP=0, FN=0
+SMOTE train counts: [315, 315] synthetic rows: 280
+```
+
+The scatter shows where interpolation lands; even if it looks plausible, no new label was observed. The held-out denominator is unchanged. Actual metric differences are fixture-specific. If selecting a sampler, compare inside development CV and use a separate final test.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare no resampling, class weighting and SMOTE within imbalanced-learn cross-validation pipelines. Keep held-out Iris prevalence unchanged and record synthetic counts and neighbor settings.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Interpolation assumes locally meaningful numeric neighborhoods. Minority count must exceed the requested neighbor count in every training fold.
+
+## Advantages
+Undersampling saves computation but loses majority information.
+
+## Limitations
+Undersampling saves computation but loses majority information; duplication changes weights without new geometry; SMOTE can smooth minority support but also create invalid or overlapping examples.
+
+## Common mistakes
+Do not resample before splitting, use distances in incompatible units, interpolate nominal features as ordinary continuous coordinates, or interpret synthetic rows as independent observations. Audit minority support inside every fold and keep held-out prevalence representative.
+
+## Comparison with alternatives
+Undersampling saves computation but loses majority information; duplication changes weights without new geometry; SMOTE can smooth minority support but also create invalid or overlapping examples. **Computational cost:** Neighbor search and synthetic generation add time and memory; brute-force neighbors can be quadratic in minority count.
+
+## Coding exercises
+Set lambda to zero and one. Hint: Use the segment endpoints. Answer: The outputs equal the anchor and neighbor respectively; neither endpoint creates new measured information.
+
+## Mathematical exercises
+Why can interpolating category codes 0 and 1 be invalid? Hint: The midpoint is 0.5. Answer: A numeric midpoint need not name any valid category; use a suitable categorical method and domain constraints.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: count effects
+
+**Hint 1.** 80 majority, 20 minority.
+
+**Hint 2.** Balance by reducing or increasing.
+
+**Worked solution.** Under: 40 total, removes 60 majority; over/SMOTE: 160 total, adds 60 minority rows. No added independent labels.
+
+### 2. Calculation: interpolate
+
+**Hint 1.** Anchor (2,1), neighbor (6,3), fraction .75.
+
+**Hint 2.** Compute displacement (4,2).
+
+**Worked solution.** New point (2,1)+.75(4,2)=(5,2.5). Coordinates in bounds do not prove class validity.
+
+### 3. Debug: perfect scores after SMOTE
+
+**Hint 1.** Look at split order.
+
+**Hint 2.** If resampling preceded split, related rows can cross.
+
+**Worked solution.** Start from original rows; reserve held-out groups/time first. Fit scaling then SMOTE only inside each training fold using imblearn Pipeline. Keep validation unchanged, check k feasible, record original IDs and counts, and assess on fresh untouched data.
+
+## Quiz with answer explanations
+May SMOTE be fitted before splitting all data?
+
+A: Yes
+
+B: No
+
+Answer: B. Synthetic neighbors and duplicates can transfer information across the evaluation boundary.
+
+## Real-world mini-project
+Compare no resampling, class weighting and SMOTE within imbalanced-learn cross-validation pipelines. Keep held-out Iris prevalence unchanged and record synthetic counts and neighbor settings. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+May SMOTE be fitted before splitting all data? Answer: Synthetic neighbors and duplicates can transfer information across the evaluation boundary. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Resampling changes which training examples or synthetic points influence fitting. Random duplication, majority removal and SMOTE interpolation have different information and geometry consequences. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Choose method from data geometry and cost, fit resampling only on training, preserve held-out IDs/counts and verify actual decision and probability metrics.
+
+## Further reading
+- [Primary documentation](https://imbalanced-learn.org/stable/user_guide.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

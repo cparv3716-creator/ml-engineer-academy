@@ -4,48 +4,248 @@ title: "Aggregation and matrix operations"
 status: published
 ---
 
-# Aggregation and matrix operations
-
-## Introduction
-Reductions summarize an axis, while matrix multiplication combines aligned dimensions. Learn to distinguish feature means, row sums, elementwise products and linear-model predictions.
-
-## Learning objectives
-- `data-tools-aggregation-and-matrix-operations-apply`: apply tools aggregation and matrix operations to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-broadcasting-and-vectorization`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Aggregation and matrix operations
 
-## Why the concept exists
-Compute transparent feature summaries and linear predictions from a small matrix. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+A model receives many rows of features. Sometimes you need one statistic per feature, such as the average training value. Other times you need one score per observation, such as a weighted linear prediction. Both calculations combine numbers, but they combine different axes. This lesson teaches you to write the intended mathematical operation before choosing a NumPy function.
 
-## Real-world motivation
-Compute transparent feature summaries and linear predictions from a small matrix.
+## Learning objectives
 
-## Intuitive explanation
-A reduction collapses coordinates. Matrix multiplication takes a dot product between each row on the left and each column on the right.
+- Predict the shape of a sum, mean, minimum, maximum, variance or standard deviation.
+- Use `axis` and `keepdims` to express the intended reduction.
+- Distinguish elementwise multiplication, vector dot products and matrix multiplication.
+- Derive a weighted prediction and verify a matrix product by hand.
+- Handle variance conventions, NaN values, integer overflow and feature-order checks.
 
-### Guided teaching lab
+Prerequisites: array shapes and broadcasting. Standard Python is sufficient for the reference implementations; install NumPy for numerical examples. Synthetic input is included.
 
-A reduction collapses an axis; a matrix product combines each observation with a shared weight vector. Draw which cells contribute to each output.
+## 1. Two ways of reducing a table
 
-## Detailed theory
-For a matrix shaped (rows, features), axis=0 reduces across rows and leaves one value per feature; axis=1 reduces across features and leaves one value per row. keepdims=True retains length-one reduced axes, helping later broadcasting. sum and mean are reductions; a*b multiplies corresponding elements after broadcasting; a@b performs matrix multiplication with contracted inner dimensions. A feature matrix X of shape (n,p) multiplied by a weight vector of length p yields n predictions. np.dot has additional dimensional conventions; use @ for an explicit matrix-multiplication intent. Variance denominators matter: ddof=0 computes the population-style mean squared deviation, while ddof=1 uses one fewer degree of freedom for the sample estimator. Integer sums can overflow finite-width dtypes, and missing values require a deliberate nan-aware or masking policy. Assert shapes and compare to a hand calculation before optimizing.
+Consider three students' practice scores in two subjects. Treat both features as the same unit (points), so sums across subjects are interpretable here.
 
-### Guided teaching lab
+| Student | Algebra | Statistics | Total |
+|---|---:|---:|---:|
+| A | 1 | 2 | 3 |
+| B | 3 | 4 | 7 |
+| C | 5 | 6 | 11 |
+| Column total | 9 | 12 | 21 |
 
-For shape (n,p), reducing axis zero leaves p feature summaries. Multiplication by a length-p weight vector contracts the feature axis and produces n predictions. Elementwise multiplication preserves individual cell products instead of summing across contracted features.
+```text
+Input: 3 observations x 2 features
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: For row [3,4] and weights [2,-1], the dot product is 3*2+4*(-1)=2. For values 1 and 3, squared deviations sum to 2; dividing by 2 gives 1, while dividing by 1 gives 2.
+        [1 2]
+        [3 4] ---> axis=1 ---> [3, 7, 11]
+        [5 6]      reduce columns, keep rows
+          |
+          v axis=0: reduce rows, keep columns
+        [9 12]
+```
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+A reduction combines positions along an axis and normally removes that axis. `axis=None` reduces all entries. For a 2D matrix, `axis=0` gives one result per feature and `axis=1` gives one per observation. `keepdims=True` retains reduced axes as length one, which is useful when broadcasting results back. Higher-dimensional reductions follow the same rule; tuples of axes can be reduced together.
 
-## Step-by-step derivation
+## 2. Mathematical model of a reduction
+
+Let $X\in\mathbb{R}^{n\times d}$ be a matrix with $n>0$ observations and $d>0$ features. $X_{ij}$ is the value for observation $i$ and feature $j$. Define feature sums $s_j$ and means $\mu_j$ by
+
+$$
+s_j=\sum_{i=1}^{n}X_{ij},\qquad \mu_j=s_j/n.
+$$
+
+For the first feature in the table, substitute its three scores:
+
+$$
+s_1=1+3+5=9.
+$$
+
+$$
+\mu_1=9/3=3.
+$$
+
+For the second feature, $s_2=2+4+6=12$ and $\mu_2=12/3=4$. Row totals use the other index: $t_i=\sum_{j=1}^{d}X_{ij}$. For row B, $t_2=3+4=7$. Feature sums have shape `(d,)`, row totals `(n,)` and a full sum scalar shape `()`.
+
+## 3. Python reference and NumPy reduction
+
+```python
+x = [[1, 2], [3, 4], [5, 6]]
+column_sums = [sum(row[j] for row in x) for j in range(2)]
+row_sums = [sum(row) for row in x]
+means = [s / len(x) for s in column_sums]
+print(column_sums, row_sums, means)
+```
+
+Expected output:
+
+```text
+[9, 12] [3, 7, 11] [3.0, 4.0]
+```
+
+The first list comprehension fixes a feature and adds across observations. The second fixes a row. Means divide by the row count, not the number of features. This implementation assumes a nonempty rectangular table. With heterogeneous measurement units, avoid adding unlike quantities in row sums unless a meaningful weighted score is defined.
+
+```python
+import numpy as np
+x = np.array([[1, 2], [3, 4], [5, 6]], dtype=float)
+print(x.sum(axis=0).tolist(), x.sum(axis=1).tolist())
+print(x.mean(axis=0, keepdims=True).shape)
+print(x.min(axis=0).tolist(), x.max(axis=0).tolist())
+print((x - x.mean(axis=0)).tolist())
+print(x.sum(), x.sum().shape)
+```
+
+Expected output:
+
+```text
+[9.0, 12.0] [3.0, 7.0, 11.0]
+(1, 2)
+[1.0, 2.0] [5.0, 6.0]
+[[-2.0, -2.0], [0.0, 0.0], [2.0, 2.0]]
+21.0 ()
+```
+
+The min and max return one extreme per feature. Subtracting the feature means produces a matrix whose training column sums are zero. A row-centered version instead uses `x.mean(axis=1, keepdims=True)`, yielding `(3,1)` means. Floating-point accumulation is order-sensitive; compare results with tolerances rather than exact equality on arbitrary real inputs.
+
+## 4. Variance and denominator conventions
+
+The variance measures squared spread around a mean. For real values $x_1,\ldots,x_n$ with mean $\bar{x}$, the population-style variance is
+
+$$
+\sigma^2=\frac{1}{n}\sum_{i=1}^{n}(x_i-\bar{x})^2.
+$$
+
+If the values are independent draws from a common distribution with finite variance, the usual unbiased estimator of that distribution's variance is
+
+$$
+s^2=\frac{1}{n-1}\sum_{i=1}^{n}(x_i-\bar{x})^2,\qquad n>1.
+$$
+
+The estimated mean consumes one degree of freedom because deviations sum to zero. More explicitly, for a true mean $\mu$, expand $x_i-\mu=(x_i-\bar{x})+(\bar{x}-\mu)$. On summing squared terms the cross-term is zero, giving
+
+$$
+\sum_i(x_i-\mu)^2=\sum_i(x_i-\bar{x})^2+n(\bar{x}-\mu)^2.
+$$
+
+Taking expectations under independent identically distributed observations with variance $\sigma^2$, the left side has expectation $n\sigma^2$ and the last term has expectation $n\cdot\sigma^2/n=\sigma^2$. Therefore the expected centered sum is $(n-1)\sigma^2$, explaining the correction. This is not an unbiasedness claim about the standard deviation itself, nor does it hold for every dependent sample design.
+
+For `[1,3]`, the mean is 2. Squared deviations are $(-1)^2=1$ and $1^2=1$. Their sum is 2. Divide by 2 for variance 1, or by 1 for sample variance 2. Standard deviations are $1$ and $\sqrt{2}$, in the original units.
+
+```python
+import numpy as np
+x = np.array([1., 3.])
+print(np.var(x, ddof=0), np.var(x, ddof=1))
+print(round(float(np.std(x, ddof=1)), 6))
+values = np.array([[1., np.nan], [3., 8.]])
+print(values.mean(axis=0).tolist())
+print(np.nanmean(values, axis=0).tolist())
+```
+
+Expected output:
+
+```text
+1.0 2.0
+1.414214
+[2.0, nan]
+[2.0, 8.0]
+```
+
+`ddof` subtracts degrees of freedom from the denominator; NumPy defaults to 0, whereas pandas variance commonly defaults to 1. `mean` propagates NaN; `nanmean` ignores NaN in its denominator. The second feature's mean here describes just one observed value, not the missing observation. An all-missing slice yields NaN and a warning. Choose and document the policy instead of using `nanmean` as automatic imputation. Integer sums may overflow their accumulation dtype; use an appropriate wider dtype or checked arithmetic where exactness matters.
+
+## 5. Matrix multiplication: weights become predictions
+
+Suppose Algebra has weight 2 and Statistics weight -1 for an illustrative model. The weights form $w\in\mathbb{R}^{d}$ and prediction $p_i$ for observation $i$ is
+
+$$
+p_i=\sum_{j=1}^{d}X_{ij}w_j.
+$$
+
+For row B with values 3 and 4,
+
+$$
+p_2=3\cdot2+4\cdot(-1)=6-4=2.
+$$
+
+For the full table, $p=(0,2,4)^T$. The feature dimension contracts because contributions are summed, so `X @ w` yields shape `(n,)`. In general, for $W\in\mathbb{R}^{d\times k}$ (one column per output), the product $Y=XW$ has $n$ rows and $k$ columns, with entries
+
+$$
+Y_{i\ell}=\sum_{j=1}^{d}X_{ij}W_{j\ell}.
+$$
+
+The two inner dimensions must agree. Each output column is a different weighted combination of the same input features. Unlike matrix multiplication, elementwise `X * W` only multiplies broadcast-compatible values and retains their expanded axes. `np.dot` has other rules for arrays with more than two axes; use `@` or `np.matmul` when matrix multiplication is intended.
+
+```python
+import numpy as np
+x = np.array([[1., 2.], [3., 4.], [5., 6.]])
+w = np.array([2., -1.])
+contributions = x * w
+print(contributions.tolist())
+print(contributions.sum(axis=1).tolist(), (x @ w).tolist())
+W = np.array([[2., 1.], [-1., 3.]])
+print((x @ W).tolist())
+print(np.array_equal(x @ np.eye(2), x))
+```
+
+Expected output:
+
+```text
+[[2.0, -2.0], [6.0, -4.0], [10.0, -6.0]]
+[0.0, 2.0, 4.0] [0.0, 2.0, 4.0]
+[[0.0, 7.0], [2.0, 15.0], [4.0, 23.0]]
+True
+```
+
+The first line exposes every contribution. Summing along features reproduces the dot products. The two-column `W` produces two scores per row, for instance row B's second output is $3\cdot1+4\cdot3=15$. An identity matrix has diagonal ones and zeros elsewhere, so multiplying by it preserves the original values. In practical linear models an intercept is added after the multiplication; preserve feature order or weights apply to the wrong measurements even if shapes match.
+
+## 6. Practice and fully worked solutions
+
+**Conceptual.** Which axis of `(50,4)` gives four training means? Solution: `axis=0` collapses 50 rows; `axis=1` yields 50 means. Use `keepdims=True` if the reduced result should retain two axes.
+
+**Numerical.** Multiply `[[2,1],[0,3]]` by `[[1,4],[2,0]]`. Hint: multiply each row by each column. Solution: first row outputs $2\cdot1+1\cdot2=4$ and $2\cdot4+1\cdot0=8$; second row outputs $0\cdot1+3\cdot2=6$ and $0\cdot4+3\cdot0=0$. Result `[[4,8],[6,0]]`.
+
+**Coding.** Write a pure Python linear prediction function with an intercept and compare with NumPy. Hint: use paired elements, not nested independent pairs. Solution:
+
+```python
+import numpy as np
+rows = [[1, 2], [3, 4], [5, 6]]
+w = [2, -1]
+bias = 3
+pred = [sum(a*b for a, b in zip(row, w, strict=True)) + bias for row in rows]
+array_pred = np.array(rows) @ np.array(w) + bias
+print(pred, array_pred.tolist())
+print(np.array_equal(pred, array_pred))
+```
+
+Expected output:
+
+```text
+[3, 5, 7] [3, 5, 7]
+True
+```
+
+`zip(..., strict=True)` rejects unmatched feature counts. Each dot product is computed then the same intercept is added. It is a useful independent oracle for small matrices.
+
+**Debugging.** A developer uses `x.mean(axis=1)` then subtracts it from a square matrix. Why might the code run but be wrong? Solution: a one-dimensional vector aligns with the last axis, so the row means are interpreted as column offsets. Use `keepdims=True` to retain `(n,1)`, and check that the resulting row means are near zero.
+
+**Applied exercise.** A feature's values are `[2,4,6]`. Compute both variances and state the policy. Mean 4; deviations -2,0,2; squared sum 8. Population-style variance $8/3$; sample variance 4. A training scaler uses its defined population convention, while an inferential estimate may use the unbiased sample convention under the stated assumptions. Neither choice is automatically right for every objective.
+
+**Interview.** Why can `X @ w` be mathematically valid but semantically invalid? Shape only checks feature count, not that the order, units, and preprocessing of each feature match the training weights. Store the feature schema and validate it.
+
+## Revision and references
+
+Reductions remove axes; matrix multiplication contracts an inner dimension. Check shape, units, missingness and variance denominator. For learned weights, verify feature order. Use a hand-calculated dot product and a small reference implementation before large matrix operations.
+
+- [NumPy mathematical functions](https://numpy.org/doc/stable/reference/routines.math.html)
+- [NumPy matmul](https://numpy.org/doc/stable/reference/generated/numpy.matmul.html)
+- [NumPy variance](https://numpy.org/doc/stable/reference/generated/numpy.var.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-aggregation-and-matrix-operations-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 For row [3,4] and weights [2,-1], the dot product is 3*2+4*(-1)=2. For values 1 and 3, squared deviations sum to 2; dividing by 2 gives 1, while dividing by 1 gives 2. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
 ### Guided mathematical steps
@@ -66,15 +266,21 @@ $$\widehat y_1=1(2)+2(-1)=0$$
 
 $$\widehat y_2=3(2)+4(-1)=2$$
 
-## Solved numerical example
+### Solved numerical example
+
 For row [3,4] and weights [2,-1], the dot product is 3*2+4*(-1)=2. For values 1 and 3, squared deviations sum to 2; dividing by 2 gives 1, while dividing by 1 gives 2.
 
 ### Guided teaching lab
 
 For rows [1,2] and [3,4], column sums are [4,6], row sums [3,7]. Weights [2,-1] give first prediction 1*2+2*(-1)=0 and second 3*2+4*(-1)=2. Squaring cells gives [[1,4],[9,16]], a different operation and shape.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -87,27 +293,6 @@ assert (x @ w).tolist() == [0., 2.]
 assert (x*x).tolist() == [[1., 4.], [9., 16.]]
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Check the independently stated condition `x.sum(axis=0).tolist() == [4.0, 6.0]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check the independently stated condition `x.sum(axis=1).tolist() == [3.0, 7.0]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `x.mean(axis=0, keepdims=True).shape == (1, 2)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `w`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 7: Check the independently stated condition `(x @ w).tolist() == [0.0, 2.0]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Check the independently stated condition `(x * x).tolist() == [[1.0, 4.0], [9.0, 16.0]]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy reductions and matmul are the focus. Shape assertions make both axis elimination and contracted dimensions visible.
-
-## Professional library implementation
-Loops make scalar contributions explicit; vector reductions are concise for arrays. Retain a small loop oracle when reviewing a complicated contraction. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 import numpy as np
 x = np.array([1., 3.])
@@ -117,63 +302,6 @@ a = np.array([[1, 2], [3, 4]])
 assert np.matmul(a, np.eye(2)).tolist() == a.tolist()
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Check the independently stated condition `np.var(x, ddof=0) == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check the independently stated condition `np.var(x, ddof=1) == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `a`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 6: Check the independently stated condition `np.matmul(a, np.eye(2)).tolist() == a.tolist()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Column sums are [4,6], row sums [3,7], and weighted predictions [0,2]. The same two observations have variance 1 with ddof=0 and 2 with ddof=1.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-For row [3,4] and weights [2,-1], the dot product is 3*2+4*(-1)=2. For values 1 and 3, squared deviations sum to 2; dividing by 2 gives 1, while dividing by 1 gives 2. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Compute transparent feature summaries and linear predictions from a small matrix. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A reduction collapses coordinates. Matrix multiplication takes a dot product between each row on the left and each column on the right. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-A correct matrix product does not prove that feature order matches training. Floating-point reductions can depend on accumulation order.
-
-## Common mistakes
-Do not reverse axis meaning. Avoid confusing elementwise multiplication with a dot product, or comparing variances without checking ddof.
-
-### Guided teaching lab
-
-On a square matrix, wrong-axis computations may still be legal. Include a nonsquare fixture. Specify ddof when variance interpretation matters and choose an explicit missing-value policy.
-
-## Comparison with alternatives
-Loops make scalar contributions explicit; vector reductions are concise for arrays. Retain a small loop oracle when reviewing a complicated contraction.
-
-## Coding exercises
-Center each feature without changing the original matrix and verify zero column means.
-
-Answer: Compute column means with keepdims and subtract them through broadcasting.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 import numpy as np
 x = np.array([[1., 5.], [3., 9.]])
@@ -181,41 +309,3 @@ centered = x-x.mean(axis=0, keepdims=True)
 np.testing.assert_allclose(centered.mean(axis=0), [0., 0.])
 assert x.tolist() == [[1., 5.], [3., 9.]]
 ```
-
-### Guided teaching lab
-
-Add bias three to the existing matrix-vector result. Hint 1: compute x@w first. Hint 2: add the scalar to each prediction. Worked solution: [3,5]. Verify with two explicit dot products; do not replace @ with * and then assume a two-dimensional result represents one prediction per row.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `centered`. This expression uses `subtract` on `x` and `x.mean(axis=0, keepdims=True)`; grouping and shapes determine the mathematical operation.
-- Line 4: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 5: Check the independently stated condition `x.tolist() == [[1.0, 5.0], [3.0, 9.0]]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: For row [3,4] and weights [2,-1], the dot product is 3*2+4*(-1)=2. For values 1 and 3, squared deviations sum to 2; dividing by 2 gives 1, while dividing by 1 gives 2.
-
-Answer: For row [3,4] and weights [2,-1], the dot product is 3*2+4*(-1)=2. For values 1 and 3, squared deviations sum to 2; dividing by 2 gives 1, while dividing by 1 gives 2. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Which computes weighted linear predictions? A: X*w; B: X@w.
-
-Answer B. @ contracts the feature dimension. Elementwise multiplication retains one contribution per feature unless a subsequent sum is requested.
-
-## Real-world mini-project
-Compute transparent feature summaries and linear predictions from a small matrix. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not reverse axis meaning. Avoid confusing elementwise multiplication with a dot product, or comparing variances without checking ddof. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Reductions summarize an axis, while matrix multiplication combines aligned dimensions. Learn to distinguish feature means, row sums, elementwise products and linear-model predictions. Remember the checked outcome: Column sums are [4,6], row sums [3,7], and weighted predictions [0,2]. The same two observations have variance 1 with ddof=0 and 2 with ddof=1. The main caution is: A correct matrix product does not prove that feature order matches training. Floating-point reductions can depend on accumulation order.
-
-## Further reading
-- [NumPy user guide](https://numpy.org/doc/stable/user/basics.html).

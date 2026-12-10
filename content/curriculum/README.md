@@ -2,7 +2,11 @@
 
 This directory is the educational content owned by Agent C. It contains a complete master taxonomy, an 18-week accelerated first-pass roadmap and published educational units. Publication means the stated unit is authored and checked; it does not mean a learner has mastered a specialization or deployed its optional systems.
 
-Current catalog: **18 tracks, 54 modules, 285 lesson entries: 226 published and 59 planned**.
+Current catalog: **18 tracks, 54 modules, 285 lesson entries: 259 published and 26 planned**.
+
+The four-author staging ledger is [references/four-author-acceptance.json](references/four-author-acceptance.json); it records 222 source decisions and explicit optional-runtime boundaries. Isolated execution evidence covers 1,234 core checks; it does not certify optional frameworks, GPU examples or independent teaching approval. See [the staging workflow](../../docs/curriculum/FOUR_AUTHOR_IMPORT_WORKFLOW.md).
+
+Current all-285 integration states are recorded in [quality-integration-tracker.json](quality-integration-tracker.json): 222 specialist-integrated lessons, source-bound core execution, and seven browser-tested lessons. Independent teaching approval is explicitly pending. The older quality tracker is retained as a historical checkpoint.
 
 Interactive teaching upgrades are tracked separately in [quality-tracker.json](quality-tracker.json) and [LESSON_UPGRADE_STATUS.md](LESSON_UPGRADE_STATUS.md). Static v1 sidecars live in `interactions/`; their existence does not certify frontend rendering or browser interaction. Reviewed source overlays and exact example checks survive regeneration. See [authoring guidance](../../docs/curriculum/INTERACTION_AUTHORING.md) and the [unsupported-capability backlog](interactions-backlog.json).
 
@@ -10,7 +14,7 @@ Interactive teaching upgrades are tracked separately in [quality-tracker.json](q
 - Mathematics/ML: 46 new lessons. See [publication evidence](../../docs/curriculum/math-ml/PUBLICATION.md).
 - Advanced AI: 91 new lessons. See [publication evidence](ADVANCED_PUBLICATION_STATUS.md) and [capstone results](references/portfolio-results.json).
 
-All original published lessons are preserved. Optional framework, GPU and external-service execution limitations remain documented in the individual publication reports.
+All original lesson IDs and publications are preserved; their earlier source versions remain in Git. Four-author staging reconciles 222 author lessons with retained worked reasoning, assessment objectives and regression labs. Optional framework, GPU and external-service execution limitations remain documented in the individual publication reports.
 
 
 ## Start learning

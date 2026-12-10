@@ -1,50 +1,750 @@
 ---
 id: mlops-model-monitoring-data-drift-and-concept-drift
-title: "Monitoring: service health, data drift and concept drift"
+title: "Model monitoring, data drift and concept drift"
 status: published
 ---
 
-# Monitoring: service health, data drift and concept drift
-
-## Introduction
-Monitoring observes a running decision system over time. Operational failures, input-distribution changes and changes in the target relationship are different signals. A drift alert is a diagnostic trigger, not automatic proof that accuracy fell or retraining will help.
-
-## Learning objectives
-- `mlops-model-monitoring-data-drift-and-concept-drift-apply`: distinguish data and concept drift, calculate a distribution diagnostic and design label-aware quality monitoring.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `mlops-ml-lifecycle-in-production`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Model monitoring, data drift and concept drift
 
-## Why the concept exists
-Deployment data and behavior can change after offline evaluation. Systems need evidence about whether inputs remain valid, predictions remain available and decisions remain useful.
+## Introduction: a model can keep running while it stops being useful
 
-## Real-world motivation
-A fraud model may see a changed transaction mix without losing quality, or fraud behavior may change while individual feature distributions remain similar. These require different investigation.
+Imagine that you have trained a model to flag suspicious transactions. Yesterday it answered every request in 30 milliseconds. Today it still answers in 30 milliseconds. Is it safe to conclude that it is working well? No. A service can return valid-looking numbers quickly even if the numbers no longer help the people who use them.
 
-## Intuitive explanation
-Check the machine, its incoming material and the eventual quality of its decisions separately. A change in the material is worth inspecting but does not by itself identify the cause or severity.
+Perhaps customers have changed how they pay. Perhaps a data pipeline has changed currency units. Perhaps fraudsters have adopted a new technique. Each situation needs a different response. Monitoring is the repeated collection and interpretation of evidence about a deployed decision system. It is not just a dashboard, and a drift alert is not an instruction to retrain.
 
-### Guided teaching lab
+In this lesson you will build a small, local monitoring laboratory. All examples use invented data so that you can verify the results yourself. They are not observations from a live fraud system and cannot establish a real alert threshold.
 
-Monitor what entered the model, what it predicted, how the service behaved and what outcomes later revealed. These signals answer different questions and can change independently.
+## Learning objectives
 
-## Detailed theory
-Monitor latency, errors and throughput; schema/missingness/range violations; prediction distributions; and label-based performance once outcomes arrive. Covariate shift concerns P(X), concept drift concerns changes in P(Y|X), and class-prior shifts concern P(Y); real changes can overlap. Marginal feature tests can miss multivariate changes. Statistical significance depends on sample size and repeated testing, while practical effect size depends on the task. Delayed or selectively observed labels require maturity windows and coverage reporting. Reference windows, seasonality and pipeline revisions must be documented. Do not automatically retrain on an unlabeled p-value alone.
+By the end, you will be able to:
 
-### Guided teaching lab
+- Explain why service health, data quality, data drift and predictive quality need separate monitoring.
+- Distinguish changes in input distributions, target relationships and class proportions.
+- Calculate the empirical cumulative distribution function and the two-sample Kolmogorov–Smirnov (KS) statistic by hand.
+- Implement KS in standard Python, NumPy and SciPy, and interpret a plot of the two cumulative distributions.
+- Demonstrate why input drift can occur without model errors and why concept drift can occur without input drift.
+- Calculate label maturity, label coverage and observed accuracy with honest denominators.
+- Design a monitoring policy with actionable alerts, investigation, guarded retraining and rollback.
 
-Covariate shift concerns input distribution; concept drift concerns conditional outcomes given inputs. Label delays and selective observation affect performance estimates. A feature test’s significance is not a retraining decision by itself; examine effect size, expected seasonal patterns and task consequences.
+## Prerequisites and lab setup
 
-## Mathematical formulation
-An empirical CDF is $F_n(x)=n^{-1}\sum_i I(X_i\leq x)$. A two-sample KS statistic is $D=\sup_x|F_n(x)-G_m(x)|$. It measures a distribution difference, not a model-error difference.
+Read **ML lifecycle in production** first. You should be able to read a Python list, understand a binary classifier and interpret a fraction as a probability. You do not need prior experience with statistical hypothesis tests, cloud infrastructure or monitoring products. If you have not studied probability distributions yet, the examples below introduce the specific ideas you need.
 
-## Explanation of every symbol
-X_i are reference observations, n reference count, G_m the current-sample CDF with m observations, I an indicator and D maximum absolute CDF gap. P(X) denotes input distribution and P(Y|X) the target relationship conditional on input.
+The pure Python examples use only the standard library. The other examples use NumPy, SciPy and Matplotlib. These are supported packages in the academy's browser Python environment, subject to runtime/package availability and an initial network connection. Each Python cell is independent. Locally, install the optional packages in a virtual environment using `python -m pip install numpy scipy matplotlib`. No GPU, credentials, downloads of datasets, paid service or external API is needed.
 
-## Step-by-step derivation
+## 1. What exactly are we monitoring?
+
+A model learns from historical examples. The deployed system then uses that learned relationship to make new predictions. In production, several things can change independently.
+
+**Layer: Service health**
+
+- **Question to ask:** Can the system answer correctly formed requests on time?
+- **Example signal:** Latency, eligible-request error rate, throughput
+- **Typical first response:** Diagnose infrastructure, saturation or dependency failure
+
+**Layer: Data quality**
+
+- **Question to ask:** Does the input satisfy its contract?
+- **Example signal:** Missing columns, invalid types, impossible values, stale features
+- **Typical first response:** Isolate or fix the upstream data problem
+
+**Layer: Input/prediction drift**
+
+- **Question to ask:** Has the observed distribution changed?
+- **Example signal:** Changed transaction amounts or predicted positive fraction
+- **Typical first response:** Check context, data version, seasonality and affected cohorts
+
+**Layer: Predictive quality**
+
+- **Question to ask:** Are decisions still correct or useful?
+- **Example signal:** Recall, precision, loss or business cost on mature outcomes
+- **Typical first response:** Investigate errors, calibration and the target relationship
+
+A data-quality problem is not automatically data drift: an amount arriving as text instead of a number violates a schema, while a higher fraction of valid large amounts changes a distribution. A new distribution can also reveal a previously undetected data-quality issue. Keep both signals, and use them together to diagnose the incident.
+
+A useful architecture associates the same model, feature schema and data-source revisions with telemetry. Predictions need a stable event ID so that eventual outcomes can be joined to the correct prediction and timestamp.
+
+```text
+       OFFLINE: approved model + reference window
+                         |
+                         v
+Request --> Validate --> Predict --> Decision --> Outcome arrives later
+   |          |           |                          |
+   v          v           v                          v
+ latency   schema      input and                mature-label
+ errors    failures    score windows            quality metrics
+   |          |           |                          |
+   +----------+-----------+--------------------------+
+                          |
+                 diagnosis and ownership
+                          |
+          investigate / repair / candidate / rollback
+```
+
+Notice that prediction monitoring and outcome monitoring are on different timelines. If outcomes take a week to arrive, today's service latency can be measured today, but today's true fraud recall may not be known for a week or longer.
+
+## 2. Data drift and concept drift: the probability view
+
+Let $X$ be the input feature vector, such as amount, payment channel and account age. Let $Y$ be the eventual true outcome, such as fraud (1) or not fraud (0). Let $P_{ref}$ describe the reference population and $P_{cur}$ describe the current population. A probability distribution describes which values or events occur and how often. For a fixed input, a conditional probability describes the possible outcomes for that input.
+
+The joint distribution can be factored in two equivalent ways:
+
+$$
+P(X,Y)=P(Y\mid X)P(X)
+$$
+
+This follows from the definition of conditional probability (for a discrete input with positive probability, multiply the conditional probability by the probability of the input). For continuous variables the corresponding statement uses densities where defined. Alternatively:
+
+$$
+P(X,Y)=P(X\mid Y)P(Y)
+$$
+
+This gives three useful monitoring perspectives.
+
+- **Input or data drift:** the distribution $P(X)$ changes. The stricter statistical setting called covariate shift assumes the conditional target relationship $P(Y\mid X)$ stays unchanged. Example: more high-value transactions arrive, but fraud risk for otherwise equivalent transactions is stable.
+- **Concept drift:** the conditional relationship $P(Y\mid X)$ changes. The same input may now carry a different risk. Example: a previously safe transaction pattern becomes more suspicious. Input marginals can remain identical.
+- **Class-prior change:** the distribution $P(Y)$ changes. In the special label-shift setting, $P(X\mid Y)$ remains stable. A change in positive prevalence alone does not establish that assumption. Class-prior changes can also accompany changes in input or concept.
+
+These are not mutually exclusive events. A real dataset can experience all of them at once. For a fixed model, a prediction-score shift may also be caused by a changed input population, whereas a changed model version can shift scores even for unchanged inputs. Always identify the model version when comparing predictions.
+
+### Worked example: a change in frequency versus a change in meaning
+
+Suppose the feature $X$ is 0 for a low-risk pattern and 1 for a high-risk pattern. The deployed rule predicts $\hat Y=1$ if $X=1$, and otherwise predicts 0. The hat indicates a model prediction, not the observed outcome.
+
+**Window: Reference**
+
+- **$P(X=0)$:** 0.50
+- **$P(X=1)$:** 0.50
+- **$P(Y=1\mid X=0)$:** 0
+- **$P(Y=1\mid X=1)$:** 1
+- **Expected accuracy of fixed rule:** 1.00
+
+**Window: Input shift only**
+
+- **$P(X=0)$:** 0.25
+- **$P(X=1)$:** 0.75
+- **$P(Y=1\mid X=0)$:** 0
+- **$P(Y=1\mid X=1)$:** 1
+- **Expected accuracy of fixed rule:** 1.00
+
+**Window: Concept change**
+
+- **$P(X=0)$:** 0.50
+- **$P(X=1)$:** 0.50
+- **$P(Y=1\mid X=0)$:** 1
+- **$P(Y=1\mid X=1)$:** 0
+- **Expected accuracy of fixed rule:** 0.00
+
+To obtain accuracy, add the probabilities of the cases the rule gets right. At reference time it is right for both feature values:
+
+$$
+P(\hat Y=Y)=0.50\cdot1+0.50\cdot1=1
+$$
+
+With input shift the frequencies change, but the rule is still correct in both groups:
+
+$$
+P(\hat Y=Y)=0.25\cdot1+0.75\cdot1=1
+$$
+
+With the reversed target rule, neither group is classified correctly:
+
+$$
+P(\hat Y=Y)=0.50\cdot0+0.50\cdot0=0
+$$
+
+These deliberately extreme examples establish a logical distinction, not the size of drift or accuracy changes to expect in production.
+
+## 3. Measuring distribution changes with the empirical CDF
+
+Suppose you have a window of numeric inputs and want to compare it with a historical window. Comparing only the mean is tempting, but two samples can have the same mean and very different shapes. A cumulative distribution looks at all thresholds instead.
+
+### Meaning and notation
+
+For a reference sample with $n$ observations $X_1,\ldots,X_n$, the empirical cumulative distribution function (ECDF) is the fraction of observed values at or below a threshold $x$:
+
+$$
+F_n(x)=\frac{1}{n}\sum_{i=1}^n I(X_i\leq x)
+$$
+
+The indicator $I(A)$ is 1 when statement $A$ is true and 0 otherwise. The index $i$ enumerates reference observations, and $n$ is their positive count. The threshold $x$ has the same unit as each observation. The CDF is dimensionless, never decreases, starts at zero below the minimum observation and reaches one at or above the maximum.
+
+For a current sample $Z_1,\ldots,Z_m$ of size $m>0$, define the corresponding ECDF:
+
+$$
+G_m(x)=\frac{1}{m}\sum_{j=1}^m I(Z_j\leq x)
+$$
+
+### Derive the two-sample KS distance
+
+We want a comparison that can detect differences at any threshold, not just at one selected mean.
+
+1. At a fixed threshold, compute the signed difference of the empirical proportions:
+
+$$
+\Delta(x)=F_n(x)-G_m(x)
+$$
+
+A positive value means the reference sample has a greater fraction of observations at or below the threshold. A negative value means the current sample does.
+
+2. Take the absolute value so that either direction contributes equally to the distance:
+
+$$
+d(x)=|\Delta(x)|=|F_n(x)-G_m(x)|
+$$
+
+3. Find the greatest difference across all thresholds. This defines the two-sided two-sample KS statistic:
+
+$$
+D=\sup_{x\in\mathbb{R}} |F_n(x)-G_m(x)|
+$$
+
+The supremum is the least upper bound; here, for finite samples, the maximum is attained. ECDFs are constant between consecutive observed values. Therefore, it suffices to inspect each distinct value in the combined reference and current samples. If that finite set is $S$, then
+
+$$
+D=\max_{x\in S}|F_n(x)-G_m(x)|
+$$
+
+Both CDFs are probabilities between 0 and 1, so $0\leq D\leq1$. Identical empirical distributions have $D=0$, and disjoint ordered samples have $D=1$. This measures the largest cumulative probability gap. It is not an accuracy score, an amount in currency units or a probability that the model is broken.
+
+### Hand calculation: fully separated windows
+
+Reference values: 0, 0, 1, 1. Current values: 2, 2, 3, 3. Each sample contains four observations. At threshold 1, all four reference values but no current values are at or below the threshold.
+
+$$
+F_4(1)=\frac{1+1+1+1}{4}=1
+$$
+
+$$
+G_4(1)=\frac{0+0+0+0}{4}=0
+$$
+
+$$
+d(1)=|1-0|=1
+$$
+
+Repeat at every combined distinct value:
+
+**Threshold: 0**
+
+- **Reference count at/below:** 2
+- **Current count at/below:** 0
+- **$F_4(x)$:** 0.50
+- **$G_4(x)$:** 0.00
+- **Absolute gap:** 0.50
+
+**Threshold: 1**
+
+- **Reference count at/below:** 4
+- **Current count at/below:** 0
+- **$F_4(x)$:** 1.00
+- **$G_4(x)$:** 0.00
+- **Absolute gap:** 1.00
+
+**Threshold: 2**
+
+- **Reference count at/below:** 4
+- **Current count at/below:** 2
+- **$F_4(x)$:** 1.00
+- **$G_4(x)$:** 0.50
+- **Absolute gap:** 0.50
+
+**Threshold: 3**
+
+- **Reference count at/below:** 4
+- **Current count at/below:** 4
+- **$F_4(x)$:** 1.00
+- **$G_4(x)$:** 1.00
+- **Absolute gap:** 0.00
+
+$$
+D=\max(0.50,1.00,0.50,0.00)=\boxed{1.00}
+$$
+
+**Interpretation:** at the largest separation, the fractions differ by 100 percentage points. This says nothing by itself about whether the feature is useful to the model or whether the model's errors increased.
+
+## 4. Implement the same diagnostic three ways
+
+### A. Pure Python: count observations at every threshold
+
+Purpose: build the statistic from the definition. The `math` module is part of standard Python. Inputs are two lists of finite numeric values, and the output is a diagnostic distance in the interval from zero to one.
+
+```python
+from math import isfinite
+
+def ks_distance(reference, current):
+    if not reference or not current:
+        raise ValueError("Both samples must be nonempty")
+    if not all(isfinite(v) for v in reference + current):
+        raise ValueError("Samples must contain finite values")
+    points = sorted(set(reference + current))
+    rows = []
+    for x in points:
+        f = sum(v <= x for v in reference) / len(reference)
+        g = sum(v <= x for v in current) / len(current)
+        rows.append((x, f, g, abs(f - g)))
+    return max(row[3] for row in rows), rows
+
+reference = [0, 0, 1, 1]
+current = [2, 2, 3, 3]
+distance, rows = ks_distance(reference, current)
+for x, f, g, gap in rows:
+    print(f"x={x}: F={f:.2f}, G={g:.2f}, gap={gap:.2f}")
+print(f"KS D={distance:.2f}")
+```
+
+Expected output:
+
+```text
+x=0: F=0.50, G=0.00, gap=0.50
+x=1: F=1.00, G=0.00, gap=1.00
+x=2: F=1.00, G=0.50, gap=0.50
+x=3: F=1.00, G=1.00, gap=0.00
+KS D=1.00
+```
+
+The first two checks refuse empty or nonfinite samples rather than silently creating an invalid CDF. `set` removes duplicate thresholds but not duplicate observations from the original samples. `v <= x` is a Boolean that Python can count as 1 or 0. Dividing by the corresponding sample length gives a fraction; using a shared denominator would be wrong when lengths differ. The result includes the intermediate rows so you can audit the maximum.
+
+For $k$ distinct thresholds the counting loop performs work proportional to $k(n+m)$, in addition to sorting. This is clear for teaching, but it is not the preferred implementation for very large windows. A common bug is using `<` instead of `<=` while describing a right-continuous CDF. Another is using `set(reference)` for counting, which loses the frequencies of duplicates. Try changing `current` to `[0, 0, 1, 1]`; the maximum gap should be zero.
+
+### B. NumPy: sorted samples and search positions
+
+Purpose: compute the same ECDF values with array operations, without constructing a large pairwise comparison matrix. NumPy is an optional package. Arrays in this example are one-dimensional and nonempty. `searchsorted` requires sorted data; `side="right"` counts all values at or below the threshold, including ties.
+
+```python
+import numpy as np
+
+reference = np.array([0., 0., 1., 1.])
+current = np.array([2., 2., 3., 3.])
+points = np.unique(np.concatenate([reference, current]))
+f = np.searchsorted(np.sort(reference), points, side="right") / reference.size
+g = np.searchsorted(np.sort(current), points, side="right") / current.size
+gaps = np.abs(f - g)
+print("Reference CDF:", f.tolist())
+print("Current CDF:  ", g.tolist())
+print("Maximum gap: ", float(gaps.max()))
+```
+
+Expected output (spacing may differ):
+
+```text
+Reference CDF: [0.5, 1.0, 1.0, 1.0]
+Current CDF:   [0.0, 0.0, 0.5, 1.0]
+Maximum gap:  1.0
+```
+
+The sorted arrays have lengths four and four. The combined unique thresholds have length four. Each CDF is evaluated at those same four thresholds, so subtraction pairs comparable fractions. Sorting plus binary searches avoids materializing a $k$ by $n$ array of comparisons. In a reusable implementation, validate dimensions, finite values and nonempty input before division. Do not compare CDF arrays evaluated at different threshold grids; positions in those arrays would have different meanings.
+
+The mean can still be monitored alongside the CDF. For example, reference `[0.1, 0.2, 0.3, 0.4]` and current `[0.5, 0.6, 0.7, 0.8]` have means 0.25 and 0.65 respectively, a difference of 0.40. But equal means are not sufficient to conclude that two distributions match.
+
+### C. Professional implementation: SciPy
+
+Purpose: use a maintained statistical library for the two-sample KS statistic. SciPy is optional. The `alternative` parameter selects the two-sided test. We display the distance rather than treating the p-value as an operational verdict.
+
+```python
+from scipy.stats import ks_2samp
+
+reference = [0., 0., 1., 1.]
+current = [2., 2., 3., 3.]
+result = ks_2samp(reference, current, alternative="two-sided")
+print(f"KS statistic: {result.statistic:.2f}")
+```
+
+Expected output: `KS statistic: 1.00`.
+
+The library returns a statistic and a p-value. Under suitable assumptions, the p-value is the probability, under the null hypothesis of a common distribution, of observing a statistic at least as extreme as the observed one. It is not the probability that the null hypothesis is true. Standard two-sample KS test calibration is designed for independent samples from continuous distributions; discrete features, ties, dependence, overlapping windows and repeated tests complicate that interpretation. Our tiny tied fixture is used only to demonstrate the statistic.
+
+Use domain-appropriate diagnostics for categorical features, such as category-frequency differences or a properly specified contingency-table test. Do not convert arbitrary categories to integers just to run KS; the numerical order may be meaningless. For huge samples, tiny differences may be statistically detectable. For small samples, consequential differences can be hard to detect. Consider effect size, sample counts, seasonality, the cost of errors and false-alert burden together.
+
+## 5. Visualize the ECDF gap
+
+The plot below is generated from the original samples, not an invented illustration. A step plot is appropriate because the empirical distribution changes only when an observation is crossed. The vertical segment at threshold 1.5 shows the largest gap; the same gap is attained at threshold 1 and throughout the interval from 1 up to 2.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+reference = np.array([0., 0., 1., 1.])
+current = np.array([2., 2., 3., 3.])
+points = np.array([-1., 0., 1., 2., 3., 4.])
+f = np.searchsorted(np.sort(reference), points, side="right") / reference.size
+g = np.searchsorted(np.sort(current), points, side="right") / current.size
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.step(points, f, where="post", label="Reference", linewidth=2)
+ax.step(points, g, where="post", label="Current", linewidth=2, linestyle="--")
+ax.vlines(1.5, 0, 1, colors="black", linestyles="dotted", label="Maximum gap D = 1")
+ax.set(xlabel="Feature value", ylabel="Fraction at or below value",
+       title="Empirical cumulative distributions", ylim=(-0.05, 1.05))
+ax.legend(loc="lower right")
+ax.grid(alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
+
+Expected result: a chart where the reference ECDF rises at 0 and 1, the current ECDF rises at 2 and 3, and the dotted gap extends from 0 to 1 at threshold 1.5. The extra endpoints at -1 and 4 show the tails. This matches the table even if you cannot view the chart. Changing the samples requires updating the plot grid and gap annotation; do not keep a fixed gap label for different data. A generic implementation would compute the maximum-gap threshold dynamically.
+
+## 6. Investigate three different worlds using the same deployed model
+
+Purpose: separate the marginal input signal from the label-based quality signal. We use a fixed rule, predict 1 for feature 1, so the model cannot secretly adapt to the current window. The fixture contains no randomness and uses no external packages except SciPy for KS.
+
+```python
+from scipy.stats import ks_2samp
+
+reference_x = [0, 0, 1, 1]
+windows = {
+    "reference": ([0, 0, 1, 1], [0, 0, 1, 1]),
+    "input shift": ([0, 1, 1, 1], [0, 1, 1, 1]),
+    "concept change": ([0, 0, 1, 1], [1, 1, 0, 0]),
+}
+for name, (x, y) in windows.items():
+    predictions = [int(v >= 1) for v in x]
+    accuracy = sum(a == b for a, b in zip(predictions, y)) / len(y)
+    d = ks_2samp(reference_x, x).statistic
+    print(f"{name}: D={d:.2f}, accuracy={accuracy:.2f}")
+```
+
+Expected output:
+
+```text
+reference: D=0.00, accuracy=1.00
+input shift: D=0.25, accuracy=1.00
+concept change: D=0.00, accuracy=0.00
+```
+
+The labels in each window are known because we deliberately invented them. The `zip` compares corresponding predictions and labels; the fixture uses equal lengths, but real monitoring must validate row IDs and one-to-one joins instead of assuming row order. In the input-shift window the lower feature has probability 1/4 instead of 1/2, so the CDF difference is 0.25. In the concept-change window the inputs are identical but the target rule is reversed. An input-only monitor misses this failure completely.
+
+Try adding a fourth window where both the feature proportions and the target rule change. KS should react to the input change, while the quality metric reacts to errors; neither alone tells the full story. If you monitor only accuracy, rare positives can also be hidden by majority-class success. Monitor task-appropriate recall, precision, loss, calibration or decision cost as well as counts.
+
+### Marginals can miss joint drift
+
+Consider two binary features, $X_1$ and $X_2$. The reference pairs are (0,0) and (1,1), each occurring half the time. Current pairs are (0,1) and (1,0), each occurring half the time. For each feature separately, half the values are zero and half are one. A one-feature KS diagnostic returns zero for both features. Yet the relationship between the features changed completely: they always agreed before and never agree now. A model relying on their agreement can be affected.
+
+Track meaningful interactions, domain-derived aggregates, or validated multivariate drift diagnostics where justified. Such diagnostics still cannot, without more assumptions or labels, prove a change in the target relationship.
+
+## 7. Delayed outcomes: measure quality without misleading denominators
+
+A fraud outcome might become observable after a dispute window; a medical or retention outcome may require even more time. An unobserved label is not a negative label. Reporting metrics only on early-arriving labels can bias results if easy and hard cases mature at different rates.
+
+Suppose prediction $i$ occurred at time $t_i$, a fixed monitoring maturity delay is $\delta$, and the reporting cutoff is $T$. These quantities must have consistent time units. Define a maturity flag:
+
+$$
+M_i=I(t_i+\delta\leq T)
+$$
+
+Let $O_i$ be one if a valid outcome is observed as of $T$ and zero otherwise. Then the mature-and-observed flag is $M_i O_i$. For a fixed prediction cohort:
+
+$$
+N_{mature}=\sum_i M_i
+$$
+
+$$
+N_{observed}=\sum_i M_i O_i
+$$
+
+Label coverage among mature predictions is
+
+$$
+c=\frac{N_{observed}}{N_{mature}}
+$$
+
+provided the mature count is positive. Accuracy on the mature observed subset is
+
+$$
+A_{obs}=\frac{\sum_i M_i O_i I(\hat Y_i=Y_i)}{N_{observed}}
+$$
+
+where the summation includes observed labels only (unobserved $Y_i$ is not evaluated). If the observed count is zero, accuracy is undefined, not zero. A mature count of zero makes coverage undefined too.
+
+### Worked example
+
+Use day 10 as cutoff and a maturity delay of three days. A prediction from day 7 is mature at the cutoff; one from day 9 is not. Of six predictions, four are mature, and three of those have observed labels. Two of the three observed predictions were correct.
+
+$$
+c=\frac{3}{4}=0.75=75\%
+$$
+
+$$
+A_{obs}=\frac{2}{3}\approx0.667=66.7\%
+$$
+
+Do not divide correct observed predictions by all six to estimate accuracy; that would count missing outcomes as incorrect. Nor should you present 66.7% as known accuracy for the full mature cohort. With the fourth mature label unknown, the mature-cohort accuracy could be between $2/4=0.50$ and $3/4=0.75$. These are worst/best-case bounds, not confidence intervals.
+
+### Pure Python: label-aware cohort report
+
+This example represents a snapshot as of day 10; `None` means the label was not observed by that cutoff. In real pipelines, filter label availability timestamps as of the cutoff and retain valid event IDs, corrections and label versions.
+
+```python
+rows = [
+    (1, 1, 1), (3, 0, 1), (5, 0, 0),
+    (6, 1, None), (9, 0, None), (9, 1, None),
+]  # event day, prediction, outcome observed as of cutoff
+cutoff, delay = 10, 3
+mature = [r for r in rows if r[0] + delay <= cutoff]
+observed = [r for r in mature if r[2] is not None]
+correct = sum(prediction == outcome for _, prediction, outcome in observed)
+coverage = len(observed) / len(mature) if mature else None
+accuracy = correct / len(observed) if observed else None
+print(f"Mature={len(mature)}, observed={len(observed)}, correct={correct}")
+print(f"Coverage={coverage:.1%}" if coverage is not None else "Coverage=undefined")
+print(f"Observed accuracy={accuracy:.1%}" if accuracy is not None else "Accuracy=undefined")
+```
+
+Expected output:
+
+```text
+Mature=4, observed=3, correct=2
+Coverage=75.0%
+Observed accuracy=66.7%
+```
+
+The filters preserve legitimate label 0; `if r[2]` would discard it by mistake. Guarding both denominators makes an empty cohort an explicit state. The delay is a policy for comparing similarly aged predictions, not a guarantee that all labels will arrive. A monitor should report coverage and label-selection bias by relevant slices; if labels are only collected for flagged transactions, even high coverage among those transactions does not establish recall for the unflagged population.
+
+## 8. Production decisions: from signals to an investigation
+
+Start with a decision contract: what prediction does the model produce, what event is a true outcome, which version made the prediction, and how long do outcomes take to mature? Store only authorized telemetry; avoid unnecessarily logging personal or sensitive values. Access, retention and deletion policies apply to monitoring data as well as training data.
+
+Build an explicit reference policy. A fixed training or approved-release window can reveal gradual departure, while a rolling comparable window helps with recurring patterns. A rolling reference can also normalize a slowly worsening condition, so retain a long-term anchor. Compare similar days, segments and feature definitions where possible. Version the reference and do not combine metrics across incompatible model versions.
+
+A practical monitoring event includes window start/end, model version, feature schema version, reference revision, eligible sample count, feature or cohort identifier, diagnostic value, label-mature count, label-observed count and alert owner. Missing telemetry or insufficient samples is an explicit state. Never treat missing monitoring data as a healthy zero.
+
+The following response matrix is illustrative; use thresholds derived from the actual task, costs and validation history, not universal cutoffs.
+
+**Evidence: Invalid schema or stale features**
+
+- **First action:** Quarantine or use the approved fallback; inspect data-source change
+- **Do not do automatically:** Retrain on corrupted inputs
+
+**Evidence: High latency/errors**
+
+- **First action:** Inspect service and dependency telemetry; mitigate impact
+- **Do not do automatically:** Assume concept drift
+
+**Evidence: Large input change, adequate mature quality**
+
+- **First action:** Check seasonal/context changes, affected slices and coverage
+- **Do not do automatically:** Promote a replacement only because KS increased
+
+**Evidence: Stable input marginals, degraded mature quality**
+
+- **First action:** Check label definition, selection bias, joint drift, calibration and conditional errors
+- **Do not do automatically:** Declare the model healthy because KS is small
+
+**Evidence: Low coverage or no mature outcomes**
+
+- **First action:** Investigate the outcome pipeline; report unknown quality
+- **Do not do automatically:** Report zero errors or substitute model predictions for truth
+
+**Evidence: Sustained task-relevant loss**
+
+- **First action:** Compare candidates on temporally appropriate, mature data; test operational gates
+- **Do not do automatically:** Skip evaluation and directly overwrite the incumbent
+
+For example, a policy might investigate an input metric after two consecutive comparable windows with at least 200 observations and KS distance at least 0.20. These are invented teaching parameters, not recommended defaults. Production values depend on sample size, feature relevance, seasonality, correlated tests and business impact. Use minimum denominators, persistence, alert ownership and a documented response to reduce noise; assess missed-alert risk as well. If a model is causing unacceptable harm, follow the approved safety/fallback or rollback policy while investigation proceeds. A rollback must restore a compatible package, not merely older weights.
+
+## 9. Capstone: a local monitor with a decision policy
+
+Build a deterministic monitoring report for the three possible windows in Section 6. Add explicit minimum mature-label coverage. This is a simulation of alert logic, not an actual alerting service. The function validates the binary fixture and separately reports input and performance signals. Its synthetic thresholds exist to make the branches visible.
+
+```python
+from scipy.stats import ks_2samp
+
+reference = [0, 0, 1, 1]
+
+def monitor(name, x, labels, min_coverage=0.75):
+    if not x or len(x) != len(labels):
+        raise ValueError("Need aligned nonempty observations")
+    if any(v not in (0, 1) for v in x):
+        return name, "schema failure", None, None, None
+    if any(y not in (0, 1, None) for y in labels):
+        raise ValueError("Labels must be binary or missing")
+    d = float(ks_2samp(reference, x).statistic)
+    observed = [(int(v >= 1), y) for v, y in zip(x, labels) if y is not None]
+    coverage = len(observed) / len(x)  # all rows in this lab are mature
+    accuracy = (sum(p == y for p, y in observed) / len(observed)
+                if observed else None)
+    if coverage < min_coverage or accuracy is None:
+        action = "quality unknown or incomplete"
+    elif accuracy < 0.80:
+        action = "investigate quality loss"
+    elif d >= 0.20:
+        action = "investigate input shift"
+    else:
+        action = "no configured alert"
+    return name, action, d, coverage, accuracy
+
+cases = [
+    ("stable", [0, 0, 1, 1], [0, 0, 1, 1]),
+    ("shift", [0, 1, 1, 1], [0, 1, 1, 1]),
+    ("concept", [0, 0, 1, 1], [1, 1, 0, 0]),
+    ("missing labels", [0, 0, 1, 1], [0, None, None, 1]),
+    ("bad input", [0, 2, 1, 1], [0, 0, 1, 1]),
+]
+for name, x, labels in cases:
+    print(monitor(name, x, labels))
+```
+
+Expected output:
+
+```text
+('stable', 'no configured alert', 0.0, 1.0, 1.0)
+('shift', 'investigate input shift', 0.25, 1.0, 1.0)
+('concept', 'investigate quality loss', 0.0, 1.0, 0.0)
+('missing labels', 'quality unknown or incomplete', 0.0, 0.5, 1.0)
+('bad input', 'schema failure', None, None, None)
+```
+
+The output fields are window name, primary action, input distance, coverage and observed accuracy. The third case shows concept failure despite unchanged input distribution. The fourth has perfect accuracy on the two observed labels but insufficient coverage; the action correctly refuses a healthy conclusion. The fifth exits early because the feature violates the binary contract. A real monitor would also record a separate input alert even when quality is unknown, so retain all computed signals rather than treating the primary action as exhaustive. The synthetic lab is too small for inference about a population.
+
+### Deliverables and self-review rubric
+
+Save the independent examples in a notebook or Python scripts in your own learner repository. Document the synthetic data recipe, dependency versions, expected output, measured output and the fixed model rule. Include the ECDF plot, per-window diagnostics and a runbook describing who investigates the source, labels, model or service. Add tests for identical inputs, disjoint windows, insufficient labels and invalid schema. Then extend the monitor with label event times, a minimum sample count and independent alerts for each layer. A deployment and automatic notification system are extensions, not accomplished by the simulation.
+
+Self-review: award up to two points each for correct calculations, reproducible code, honest cohort denominators, failure-case coverage and an actionable runbook. A reviewer can inspect the outputs and reasoning. This is a qualitative rubric, not automatic grading.
+
+## 10. Exercises, hints and complete solutions
+
+### Exercise 1 — Conceptual: identify the appropriate monitor
+
+A new currency conversion bug makes transaction amounts 100 times larger. The field is still numeric. A separate service dependency also starts returning errors. Which signals might fire, and what should you do first?
+
+Hint: distinguish a syntactically valid numeric field from its semantic unit contract.
+
+**Solution.** A range/unit-contract check and an input-distribution check may both flag amounts. The service-error metric flags the dependency failure independently. First identify and mitigate the affected traffic using the approved fallback or repair path; investigate the conversion revision and dependency telemetry. Do not treat these failures as evidence of genuine fraud behavior change and do not retrain on corrupted features.
+
+### Exercise 2 — Numerical: calculate a less extreme KS distance
+
+Reference: [0, 1, 1, 2]. Current: [0, 2, 2, 3]. Find the statistic and a threshold attaining it.
+
+Hint: evaluate at 0, 1, 2, 3 and count duplicates.
+
+**Solution.** Both samples contain four observations.
+
+**Threshold: 0**
+
+- **Reference ECDF:** 1/4
+- **Current ECDF:** 1/4
+- **Gap:** 0
+
+**Threshold: 1**
+
+- **Reference ECDF:** 3/4
+- **Current ECDF:** 1/4
+- **Gap:** 1/2
+
+**Threshold: 2**
+
+- **Reference ECDF:** 4/4
+- **Current ECDF:** 3/4
+- **Gap:** 1/4
+
+**Threshold: 3**
+
+- **Reference ECDF:** 4/4
+- **Current ECDF:** 4/4
+- **Gap:** 0
+
+$$
+D=\max(0,0.50,0.25,0)=\boxed{0.50}
+$$
+
+The maximum is attained at 1 (and until the next observation at 2). This is a 50-percentage-point cumulative gap, not a 50% drop in model accuracy.
+
+### Exercise 3 — Coding: show that equal means do not imply equal distributions
+
+Compare reference [0, 2] and current [1, 1]. Calculate the means and KS distance. Use a library after calculating the result by hand.
+
+Hint: compare ECDFs at 0, 1 and 2.
+
+**Solution.** Both means are 1. At threshold 0 the fractions are 1/2 and 0; at threshold 1 they are 1/2 and 1; at threshold 2 they are both 1. Thus $D=0.50$. The library should agree.
+
+```python
+from statistics import mean
+from scipy.stats import ks_2samp
+
+reference, current = [0, 2], [1, 1]
+print("Means:", mean(reference), mean(current))
+print("KS D:", ks_2samp(reference, current).statistic)
+```
+
+Expected output: `Means: 1 1` followed by `KS D: 0.5`. The mean monitor misses this difference because averaging discards shape information. Try reference [0, 4] and current [2, 2]; the same effect occurs at a different scale.
+
+### Exercise 4 — Debugging: missing labels masquerade as negatives
+
+A colleague uses `outcome or 0` to prepare labels and computes accuracy over every prediction. Why is this wrong? Repair the behavior for predictions [1, 0, 0] and outcomes [1, None, 0]. Assume every row is mature.
+
+Hint: test identity with `None` before computing accuracy.
+
+**Solution.** The transformation replaces an unknown outcome with 0, accidentally counting the second prediction as correct. Preserve zero as an observed negative and exclude unknown outcomes from the observed metric. Report coverage separately.
+
+```python
+predictions = [1, 0, 0]
+outcomes = [1, None, 0]
+pairs = [(p, y) for p, y in zip(predictions, outcomes) if y is not None]
+coverage = len(pairs) / len(predictions)
+accuracy = sum(p == y for p, y in pairs) / len(pairs) if pairs else None
+print(f"Coverage: {coverage:.1%}")
+print(f"Observed accuracy: {accuracy:.1%}" if accuracy is not None else "Accuracy: undefined")
+```
+
+Expected output: `Coverage: 66.7%` and `Observed accuracy: 100.0%`. Two observed predictions are correct. The missing third outcome could make full-cohort accuracy 2/3 or 1, so the 100% figure is not proven for the full cohort. An independent test should also cover no observed labels and unequal input lengths; reject misaligned production records by their event IDs.
+
+### Exercise 5 — Production design: monitor rare fraud
+
+A classifier reports 99% accuracy and low input drift. The positive prevalence is 1%. Could this be a serious failure? What extra measurements should the monitor collect?
+
+Hint: calculate the behavior of a model that predicts every transaction is non-fraud.
+
+**Solution.** In 100 mature labeled transactions with one positive, a model predicting 0 for every case gets 99 correct and one wrong. Its accuracy is 99/100, but its recall is zero because no true positive was caught. Positive-class precision is undefined because it predicts no positives. Track positive counts, recall, predicted-positive counts, precision with an explicit undefined policy, false-negative cost, label coverage and relevant subgroup counts. Also inspect decision thresholds and calibration when probabilities are used. Low marginal KS does not rule out conditional or joint changes.
+
+### Exercise 6 — Advanced: repeated testing and alert policy
+
+A system tests 50 features daily at significance level 0.05. Under correctly calibrated null tests with no true feature changes, what is the expected number of false rejections per day? Does that mean exactly that many alerts arrive? How would you improve the policy?
+
+Hint: the expected count of false rejections is the sum of their individual rejection probabilities.
+
+**Solution.** Let $R_i$ be one if null test $i$ falsely rejects and zero otherwise. If each false-rejection probability is 0.05, linearity of expectation gives
+
+$$
+E\left[\sum_{i=1}^{50}R_i\right]=\sum_{i=1}^{50}E[R_i]=50\cdot0.05=2.5
+$$
+
+This expectation does not require independent tests; actual daily counts vary, and dependence matters for their distribution. Calibration itself may fail with overlapping, dependent or discrete observations. Predefine the testing family and consider multiplicity controls (for example, Bonferroni for family-wise error), effect sizes, meaningful features, minimum counts, persistence, seasonal comparison and follow-up validation. Bonferroni at family-wise target 0.05 uses per-test level 0.001 for 50 tests; it can reduce sensitivity, so evaluate the consequences. None of these thresholds proves a change in model quality.
+
+## 11. Knowledge checks and interview preparation
+
+- **Does KS distance 0 mean the underlying populations are identical?** No. It means the empirical univariate CDFs coincide for the sampled values; finite samples can miss changes, and feature interactions or target relationships may differ.
+- **Why compare cohorts at similar label maturity?** Early labels may be systematically selected, and the fraction observed changes with age. Maturity and coverage make the denominator auditable but do not eliminate all selection bias.
+- **What is the difference between a drift statistic and a p-value?** The statistic describes the measured separation. The p-value describes extremeness under a specified null and assumptions. Neither alone determines business impact.
+- **What do you do if quality falls but input drift is small?** Verify label definitions and joins, schema/model versions, selection and coverage, joint features, calibration and subgroup errors. Consider conditional drift only after investigating confounders. Mitigate harm, then evaluate a candidate against the incumbent on appropriate mature data before promotion.
+- **How would you explain your monitoring design in an interview?** State the decision and outcome contract, versions, baseline windows, denominators and failure modes. Describe separate service, schema, drift and quality alerts, their owners, evidence, escalation and rollback. Explicitly identify components simulated locally rather than deployed.
+
+## Revision summary
+
+- A running service is not necessarily a useful model. Monitor operations, data contracts, distributions and mature outcomes separately.
+- Input drift changes $P(X)$; concept drift changes $P(Y\mid X)$. Prior changes involve $P(Y)$. Changes may overlap, and marginal tests can miss joint drift.
+- ECDFs are fractions of samples at or below a threshold. The two-sample KS statistic is the largest absolute gap between those curves and lies in [0,1].
+- Effect size, sample adequacy, testing assumptions, multiple comparisons, seasonality and business relevance all matter.
+- A label-mature cohort with unknown labels needs explicit observed coverage and undefined-metric handling. Never replace unknown labels with negatives.
+- Use alerts to guide investigation. Fix data/service failures, evaluate candidate models with fresh mature evidence, and release or roll back only through approved gates.
+
+## Further reading
+
+- [SciPy documentation: two-sample KS statistic and test](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.ks_2samp.html).
+- [Google: Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml).
+- [Google SRE: monitoring distributed systems](https://sre.google/sre-book/monitoring-distributed-systems/).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-model-monitoring-data-drift-and-concept-drift-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Choose comparable reference/current windows and validate schemas first. At each observed value calculate fractions at or below that value for both samples; take the maximum gap. Investigate the changed feature, acquisition pipeline and label-based metrics. Adjust alert policy for repeated tests and operational cost rather than interpreting every small p-value as an incident.
 
 ### Guided mathematical steps
@@ -61,15 +761,21 @@ $$D=\sup_x|\widehat F_{\mathrm{ref}}(x)-\widehat F_{\mathrm{cur}}(x)|$$
 
 $$\widehat F_{\mathrm{ref}}(1)=1,\quad\widehat F_{\mathrm{cur}}(1)=0\Longrightarrow D=1$$
 
-## Solved numerical example
+### Solved numerical example
+
 Reference [0,0,1,1] and current [2,2,3,3] have a CDF gap of one between one and two, so KS D=1. The statistic alone says nothing about whether a classifier using another stable feature is now wrong.
 
 ### Guided teaching lab
 
 Reference [0,0,1,1] lies entirely below current [2,2,3,3]. At threshold one, reference empirical CDF is one and current CDF zero, gap one, so KS statistic D=1. Identical inputs compared with themselves give D=0, but their labels could still follow a changed rule.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Windows are meaningfully comparable and observation collection is understood. KS is a one-dimensional distribution diagnostic under its stated sampling limitations.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 ref = [0.0, 0.0, 1.0, 1.0]
@@ -80,22 +786,6 @@ assert D == 1.0
 assert max((abs(sum((v <= x for v in ref)) / 4 - sum((v <= x for v in ref)) / 4) for x in points)) == 0.0
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `ref`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `cur`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `points`. Call `sorted` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `D`. Call `max` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Check the independently stated condition `D == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check the independently stated condition `max((abs(sum((v <= x for v in ref)) / 4 - sum((v <= x for v in ref)) / 4) for x in points)) == 0.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 reference = np.array([0.1, 0.2, 0.3, 0.4])
@@ -105,103 +795,8 @@ labels_available = np.array([True, False, True, False])
 assert labels_available.mean() == 0.5
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `reference`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `current`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Check the independently stated condition `current.mean() - reference.mean() == 0.4`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `labels_available`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 6: Check the independently stated condition `labels_available.mean() == 0.5`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-SciPy computes the same KS statistic. Its p-value interpretation depends on assumptions, ties and the selected method; use the statistic here as a diagnostic arithmetic check only.
-
 ```python
 from scipy.stats import ks_2samp
 result=ks_2samp([0.,0.,1.,1.],[2.,2.,3.,3.])
 assert result.statistic==1.
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from scipy.stats import ks_2samp` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `result`. Call `ks_2samp` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 3: Check the independently stated condition `result.statistic == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The samples are deliberately disjoint, producing maximal marginal separation. No performance degradation or causal explanation is inferred from those synthetic observations.
-
-## Visualization
-```text
-service metrics + schema checks + input/prediction windows + mature labels -> diagnosis -> reviewed response
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-### Guided teaching lab
-
-```text
-reference inputs + current inputs -> distribution diagnostics
-mature observed labels + saved predictions -> task-quality estimates
-service events -> latency/errors/throughput
-combine evidence -> investigation (not automatic retraining)
-```
-
-Trace one input through these boundaries and name the state or evidence produced at each arrow.
-
-## Practical implications
-Attach model/data/schema versions to monitoring windows, track label maturity and compare relevant slices. Set actionable owners and alert thresholds with runbooks.
-
-## Assumptions
-Windows are meaningfully comparable and observation collection is understood. KS is a one-dimensional distribution diagnostic under its stated sampling limitations.
-
-## Advantages
-Layered monitoring can identify silent input failures and changing populations before or alongside eventual quality degradation.
-
-## Limitations
-Unlabeled signals cannot generally identify concept drift. Large samples can detect negligible changes; sparse labels can hide important failures.
-
-## Common mistakes
-Calling input drift concept drift automatically, retraining on every p-value, ignoring seasonality and reporting quality only on early-arriving easy labels produce false conclusions.
-
-### Guided teaching lab
-
-A large unlabeled drift statistic does not prove loss worsened, and no marginal drift does not prove stable concept. Reference windows, ties, repeated tests and sample sizes matter. Record no-label/no-data states explicitly.
-
-## Comparison with alternatives
-Data validation checks contract violations; drift checks distribution changes; performance monitoring checks labeled predictive outcomes. Each answers a different question.
-
-## Coding exercises
-Keep input samples identical but reverse the target rule in a synthetic dataset. Answer: marginal input drift is zero while P(Y|X) changes, illustrating why labels matter.
-
-### Guided teaching lab
-
-Keep inputs [0,0,1,1] fixed and reverse binary targets. Hint 1: compare only inputs for drift. Hint 2: evaluate the old rule on new labels. Worked solution: input KS remains zero while a previously exact rule can become entirely wrong. This demonstrates why marginal drift cannot replace outcome monitoring.
-
-## Mathematical exercises
-Can a changed P(X) coexist with unchanged accuracy? Answer: yes. The model may remain correct across both input regions, so drift alone does not establish degradation.
-
-## Quiz with answer explanations
-Does a significant input-distribution test prove concept drift? A: yes; B: no. Answer B. Conditional target behavior requires different evidence.
-
-## Real-world mini-project
-Build a monitoring notebook with synthetic covariate shift, target-rule change and schema failures. Deliver separate diagnostics, label-delay coverage, actual computed statistics and an alert runbook without claiming a live monitor.
-
-## Interview questions
-Why track label maturity? Answer: incomplete outcomes bias measured quality. Why effect size? Answer: statistical detectability is not the same as business impact.
-
-## Revision summary
-Monitor operations, contracts, distributions and mature outcomes separately. Drift triggers investigation; diagnosis and response require task evidence.
-
-## Further reading
-- [SciPy KS test](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.ks_2samp.html).
-- [Google production ML guidance](https://developers.google.com/machine-learning/guides/rules-of-ml).

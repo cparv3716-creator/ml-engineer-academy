@@ -1,50 +1,238 @@
 ---
 id: mlops-cloud-fundamentals-aws-azure-and-google-cloud
-title: "Cloud fundamentals: map ML requirements to managed resources"
+title: "Cloud fundamentals, AWS, Azure and Google Cloud"
 status: published
 ---
 
-# Cloud fundamentals: map ML requirements to managed resources
-
-## Introduction
-Cloud platforms provide compute, storage, networking, identity and managed services. AWS, Azure and Google Cloud use different product names, but the engineering questions about access, region, cost and reliability remain similar.
-
-## Learning objectives
-- `mlops-cloud-fundamentals-aws-azure-and-google-cloud-apply`: map an ML workflow to resource categories, estimate a stated cost scenario and explain shared responsibility and regional data constraints.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `development-operating-system-basics`, `software-engineering-apis-and-rest`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Cloud fundamentals, AWS, Azure and Google Cloud
 
-## Why the concept exists
-Local machines may not provide the capacity, availability or collaboration needed by a workflow. Cloud services supply those capabilities with usage-based billing and operational responsibilities.
+## Cloud means renting components, not outsourcing the whole decision
 
-## Real-world motivation
-A team may store permitted datasets in object storage, train on temporary compute and serve a versioned artifact behind an authenticated interface. Each component needs explicit identity, location and lifecycle settings.
+Your local computer can train a small regression model. A team now wants to train from shared authorized data, run a daily scoring job and serve predictions to internal users. Cloud platforms provide compute, storage, networking, identities and managed services on demand. They can reduce hardware and infrastructure management, but the engineer remains responsible for data rights, model quality, configuration, access controls, failure handling and costs.
 
-## Intuitive explanation
-Rent building blocks rather than assuming a complete ML system appears automatically. The provider operates some layers; the user still controls data, permissions, configuration and model behavior.
+This lesson maps a workload to resource categories across AWS, Azure and Google Cloud, calculates a transparent hypothetical cost, and designs least-privilege boundaries. It assumes basic operating systems, files and request/response APIs. You need no account or cloud SDK for the runnable labs; no resource is provisioned, no secret is requested and no paid call is made.
 
-### Guided teaching lab
+## Understand the building blocks before choosing a vendor
 
-A cloud ML system combines compute, storage, identity and networking. Managed products move some operational work to a provider while leaving task correctness and data access decisions with the engineering team.
+| Resource | What it does | Typical ML use |
+|---|---|---|
+| Compute VM | Virtual machine with allocated CPU/memory and optional accelerator | Custom training or inference runtime |
+| Managed containers / jobs | Run packaged workloads with provider scheduling | Repeatable batch scores or online service |
+| Object storage | Stores objects by key in buckets/containers | Immutable datasets, models, reports |
+| Managed ML platform | Training, experiment/model workflows and hosting features | Reduce custom orchestration/serving setup |
+| Network | Private/public connectivity, routing and access boundaries | Keep storage and endpoints reachable only as intended |
+| Identity | Who/what can perform resource operations | Training reads inputs, writes outputs, serving reads model |
+| Observability | Metrics/logs/traces and alerting | Diagnose jobs/endpoints, cost and errors |
 
-## Detailed theory
-Compute includes virtual machines, containers, functions and managed training/serving. Object storage differs from a local POSIX filesystem in access and consistency contracts; use documented object APIs rather than assuming atomic file operations. Identity roles should grant the minimum resource actions needed, without embedding long-lived keys in source. Regions affect latency, residency and service availability; availability zones are distinct failure domains within provider-specific designs. Network egress, idle endpoints, storage and accelerators can all contribute to cost. Managed ML platforms reduce some orchestration work but retain data, evaluation and access responsibilities. Product capabilities and prices change, so choose services from current official documentation rather than fixed tutorial pricing.
+An object key is not a local POSIX filesystem path. Access via object APIs, with provider-specific versioning, conditional writes, consistency and multipart semantics. Do not assume `rename` is an atomic filesystem operation in a bucket. Virtual machines provide more OS control and more maintenance work; containers make packaging repeatable; managed jobs/endpoints reduce some infrastructure management but still need schema and monitoring. Serverless-style functions may suit bounded stateless tasks, but cold starts, runtime limits and large model loading can make them a poor fit.
 
-### Guided teaching lab
+A region is a provider geographic deployment area; zones are separate failure domains within provider-specific designs. Choose regions using authorized data residency, latency, service availability, capacity/quota and recovery requirements, not solely headline price. Multi-zone systems can improve resilience, but do not automatically protect against all regional failures or application mistakes. Replication, backups and restore tests are separate controls.
 
-Object storage is not automatically a local filesystem. Roles grant resource actions; region/zone choices affect deployment constraints. Billing includes allocated idle resources and data movement as well as active training. The lesson’s rates are explicitly hypothetical, not current provider pricing.
+## Map categories to provider services
 
-## Mathematical formulation
-For a supplied price scenario, $C=h\,c_{compute}+g\,c_{storage}+e\,c_{egress}$, where units and billing periods must agree. This is a simplified estimate, not a current provider quote.
+The following are illustrative service families, not a recommendation of a specific SKU or an assertion that every service/feature is offered in every region. Check current official documentation and the intended region before provisioning. Names and packaging can change.
 
-## Explanation of every symbol
-h is billed compute hours, g storage quantity in the stated period, e egress quantity and each c its corresponding unit price. Taxes, discounts, requests, idle minimums and other services can add cost.
+| Category | AWS | Microsoft Azure | Google Cloud |
+|---|---|---|---|
+| VM | EC2 | Azure Virtual Machines | Compute Engine |
+| Object storage | Amazon S3 | Azure Blob Storage | Cloud Storage |
+| Image registry | ECR | Azure Container Registry | Artifact Registry |
+| Container orchestration | ECS or EKS | AKS / Container Apps | GKE / Cloud Run |
+| Managed ML | Amazon SageMaker AI | Azure Machine Learning | Vertex AI |
+| Workload identity | IAM roles | Managed identities with Azure RBAC | IAM service accounts |
+| Operational metrics/logs | CloudWatch | Azure Monitor | Cloud Monitoring and Cloud Logging |
 
-## Step-by-step derivation
+These are category mappings, not exact equivalences. For example, a managed container service and a Kubernetes cluster give different control and operations responsibilities. Compare actual networking, identity, scaling, GPU support, runtime and billing constraints of the service you select. Use official calculators, not tutorial rates or remembered SKU names.
+
+```text
+                   authorized private input storage
+                             | read snapshot
+                 training identity / temporary compute
+                             | write approved output
+                        model/artifact storage
+                             | read exact version
+ clients -> authenticated endpoint -> serving identity -> prediction
+                          |                 |
+                       quotas         operational metrics/logs
+                          |                 |
+                    scoped admin     owner/runbook/budgets
+
+Different workload identities: training cannot administer the endpoint;
+serving cannot overwrite the training dataset.
+```
+
+Shared responsibility means provider-managed infrastructure and customer-controlled workload responsibilities vary with service type. You do not need to administer every host in a managed platform, but still must choose authorized data locations, protect identities and endpoints, validate model behavior, configure logging safely, patch customer-controlled components and review retention. Use short-lived workload credentials through provider identity facilities; avoid long-lived keys in code, notebooks, images and logs. A cloud identity and a user's application permission are separate: a service account that can read a bucket does not automatically authorize every caller to see all objects.
+
+## Worked cost model with explicit units
+
+Suppose an illustrative monthly workload trains on temporary compute for 30 hours, runs an online endpoint for 720 hours, stores 50 GB-month and transfers 20 GB outbound. Assume purely hypothetical rates in currency units (CU): training 2 CU/hour, serving 0.10 CU/hour, storage 0.08 CU/GB-month and egress 0.15 CU/GB. These are invented numbers, not current vendor prices. Let $h_t,h_s$ be training/serving billed hours, $g$ storage in GB-month, $e$ outbound transfer GB, and $r_t,r_s,r_g,r_e$ matching unit rates. The simplified cost is
+
+$$
+C=h_t r_t+h_s r_s+g r_g+e r_e.
+$$
+
+Calculate the terms separately:
+
+$$
+C_t=30\cdot2=60,\qquad C_s=720\cdot0.10=72.
+$$
+
+$$
+C_g=50\cdot0.08=4,\qquad C_e=20\cdot0.15=3.
+$$
+
+$$
+C=60+72+4+3=139\;\mathrm{CU/month}.
+$$
+
+The 720 hours represent a 30-day illustrative month, not every calendar month. If the workload can instead use scheduled batch serving billed for 20 hours at an assumed 0.10 CU/hour, serving becomes 2 CU and total 69 CU, under otherwise identical assumptions. This does not prove batch is cheaper in every real workload; a managed endpoint may use different pricing/minimums, batch jobs may require different resources, and freshness may prohibit batch. Other costs can include per-request charges, storage requests/retrieval, replicas, idle accelerators, logging, databases, NAT/load balancers, support, discounts and taxes. The correct estimator uses the selected service's current billing units and actual usage.
+
+## Python lab: transparent cost estimation
+
+Use standard Python with explicit input names. Reject invalid quantities or rates. Floating point is acceptable for illustrative estimates; use exact decimal arithmetic and the provider's billing rules for financial reconciliation.
+
+```python
+from math import isfinite
+
+
+def estimate(usage, rates):
+    fields = ('train_hours', 'serve_hours', 'storage_gb_month', 'egress_gb')
+    if set(usage) != set(fields) or set(rates) != set(fields):
+        raise ValueError('incompatible billing fields')
+    if any(type(v) not in (int, float) or not isfinite(v) or v < 0
+           for v in (*usage.values(), *rates.values())):
+        raise ValueError('invalid quantity or rate')
+    costs = {key: usage[key] * rates[key] for key in fields}
+    return costs, sum(costs.values())
+
+usage = dict(train_hours=30, serve_hours=720, storage_gb_month=50, egress_gb=20)
+rates = dict(train_hours=2., serve_hours=.1, storage_gb_month=.08, egress_gb=.15)
+costs, total = estimate(usage, rates)
+for field, value in costs.items():
+    print(f'{field}: {value:.2f} CU')
+print(f'Online scenario: {total:.2f} CU')
+_, batch = estimate(dict(usage, serve_hours=20), rates)
+print(f'Batch scenario: {batch:.2f} CU')
+```
+
+**Expected output:**
+
+```text
+train_hours: 60.00 CU
+serve_hours: 72.00 CU
+storage_gb_month: 4.00 CU
+egress_gb: 3.00 CU
+Online scenario: 139.00 CU
+Batch scenario: 69.00 CU
+```
+
+Matching field names prevent accidentally multiplying storage GB-month by a compute-hour rate. Validation rejects negative/NaN values and Boolean quantities. The dictionary makes each term auditable. Changing serving hours changes only the serving term under the supplied assumptions. In a real estimator, add separate units for requests and minimum billing durations and use current provider prices; the function is not a quote.
+
+## NumPy and Matplotlib: see the idle-endpoint trade-off
+
+Keep all non-serving terms at 67 CU (60 training + 4 storage + 3 egress), and vary serving hours. The following plotted line is a calculated scenario, not a benchmark or real bill. At zero serving hours, other costs still exist. At 720 hours, the endpoint costs 72 CU. If demand requires 24/7 service, reducing billed hours may be infeasible; choose architecture from requirements.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+hours = np.array([0, 20, 180, 360, 540, 720])
+costs = 67 + .1 * hours
+fig, ax = plt.subplots(figsize=(6.5, 3.7))
+ax.plot(hours, costs, 'o-')
+ax.scatter([20, 720], [69, 139], label='Two worked scenarios')
+ax.set(xlabel='Hypothetical billed serving hours/month', ylabel='Illustrative CU/month',
+       title='Fixed other costs plus serving hours')
+ax.legend()
+plt.tight_layout()
+plt.show()
+print('Zero/720 hours:', [round(float(costs[0]), 2), round(float(costs[-1]), 2)])
+```
+
+**Expected output:**
+
+```text
+Zero/720 hours: [67.0, 139.0]
+```
+
+The intercept is 67 CU and slope 0.10 CU/hour. This line holds resource size and pricing fixed; actual billing can be nonlinear. Budget alerts do not necessarily stop resources, so define owner, quotas, shutdown and cleanup policies separately.
+
+## A least-privilege thought experiment with an executable policy
+
+Workloads should receive only operations they need on explicit resource identities. The local Python allowlist illustrates that reasoning; it is not an IAM implementation or authentication layer. Real policies include trusted identity resolution, conditions, explicit denies, resource scopes and provider-specific evaluation semantics. Never accept a role name from an untrusted client as proof of identity.
+
+```python
+policies = {
+    'training': {('read', 'dataset-v1'), ('write', 'run-output')},
+    'serving': {('read', 'approved-model-v1')},
+}
+
+
+def allowed(trusted_role, action, resource):
+    return (action, resource) in policies.get(trusted_role, set())
+
+for request in [('training', 'read', 'dataset-v1'),
+                ('training', 'delete', 'dataset-v1'),
+                ('serving', 'read', 'approved-model-v1'),
+                ('serving', 'read', 'dataset-v1'),
+                ('unknown', 'read', 'approved-model-v1')]:
+    print(request, allowed(*request))
+```
+
+**Expected output:**
+
+```text
+('training', 'read', 'dataset-v1') True
+('training', 'delete', 'dataset-v1') False
+('serving', 'read', 'approved-model-v1') True
+('serving', 'read', 'dataset-v1') False
+('unknown', 'read', 'approved-model-v1') False
+```
+
+Permissions bind both action and resource; unknown roles default to no privileges. Training can read the specified snapshot and write only its output, while serving needs the approved artifact rather than the raw training data. Use provider identity/RBAC/IAM mechanisms, resource policies and verified application authorization, not this toy function, for actual access enforcement.
+
+## Production design exercise: from requirements to resource plan
+
+Suppose an internal team scores a permitted customer dataset nightly, needs outputs by 06:00, and has no interactive requirement. Choose versioned object storage, a temporary CPU batch job with an approved image/model, a workload identity with read input/write scoped output, and a versioned complete-output publication mechanism. Place resources in an approved region, restrict network access, log job status and counts without raw personal data, and alert on stale or incomplete output. Shut down compute after the job. If the product later requires interactive predictions, separately design authenticated online inference with bounded concurrency, model load/readiness, feature freshness and p95 goals; capacity and cost change.
+
+Before provisioning any actual service, read current service availability, quota, billing, identity, encryption, backup and regional data-handling documentation. Use the provider calculator with realistic hours, data sizes and traffic. A learning experiment should use synthetic data, scoped credentials, explicit spend limits/alerts, tags and a cleanup plan. Managed training and endpoints can be useful, but do not eliminate monitoring, security, responsible ML and release tests. No SDK example is forced here: invoking an SDK requires configured resources and credentials, and unexecuted requests would not teach safe local reproducibility better than the design and calculation labs.
+
+## Exercises and solutions
+
+**1. Numerical.** Add 100 GB outbound at a hypothetical 0.15 CU/GB to the 139 CU scenario. Additional cost is 15 CU, new total 154 CU if all other terms stay fixed. This assumes the same rate for incremental egress; real tiered or free allowances may differ.
+
+**2. Concept.** The cheapest region is outside a data residency requirement. Solution: exclude it unless an authorized policy change permits that location. Requirements and legal/organizational review constrain choices before cost optimization. Check backup/logging destinations too, not just primary compute.
+
+**3. Debug.** Training succeeds but serving cannot load an artifact. Solution: confirm the serving workload identity has scoped read access to the approved artifact, verify region/network and exact version/digest, inspect relevant safe error logs, and test readiness. Do not fix by granting broad storage admin or embedding a key in code.
+
+**4. Coding.** Add `logging_gb` to `estimate`. Solution: append `logging_gb` to `fields`, provide both usage and matching CU/GB rate. For 10 GB at 0.2 CU/GB, add 2 CU to total. Missing rate or quantity must reject the schema; do not silently assume zero. In actual billing include retention/time and request units if applicable.
+
+**5. Interview.** Why not use cloud Kubernetes for every ML system? It provides scheduling/control but creates cluster, security, upgrades and networking obligations. A simple scheduled job or managed endpoint may meet the requirements with less operational overhead. Compare workload, portability, isolation, cost, scaling and team capabilities, then measure.
+
+## Mini-project and revision
+
+Write a three-provider design for the nightly workload. Specify exact resource categories, authorized region, workload identities, immutable input/output, error handling, recovery, monitoring and cleanup. Create a cost sheet with hypothetical values and separate official current quote links; if no account/provisioning is used, label actual cost unmeasured. Have a reviewer check that serving cannot modify raw data and that stale/failed batch output does not masquerade as complete. Cloud design starts from requirements; product names are mappings, estimates are not bills, and managed infrastructure does not remove model/data responsibility.
+
+## Authoritative references
+
+- [AWS cloud computing fundamentals](https://aws.amazon.com/what-is-cloud-computing/) and [AWS Pricing Calculator](https://calculator.aws/)
+- [Amazon SageMaker AI documentation](https://docs.aws.amazon.com/sagemaker/)
+- [Azure architecture center](https://learn.microsoft.com/en-us/azure/architecture/) and [Azure pricing calculator](https://azure.microsoft.com/en-us/pricing/calculator/)
+- [Azure Machine Learning endpoints](https://learn.microsoft.com/en-us/azure/machine-learning/concept-endpoints)
+- [Google Cloud architecture](https://cloud.google.com/architecture), [Vertex AI](https://cloud.google.com/vertex-ai/docs) and [Google Cloud pricing calculator](https://cloud.google.com/products/calculator)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-cloud-fundamentals-aws-azure-and-google-cloud-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Start with data rights, region and access requirements. Identify compute/storage/network categories, then map them to candidate provider services. Estimate demand and idle behavior using documented current billing units. Apply least-privilege identities and cleanup policies. Run a bounded experiment with budget alerts before scaling, and record actual resources and charges rather than assuming the estimate is exact.
 
 ### Guided mathematical steps
@@ -61,15 +249,21 @@ $$C=3(2)+10(0.1)=7$$
 
 $$C_{\mathrm{with\ idle}}=7+4(0.5)=9$$
 
-## Solved numerical example
+### Solved numerical example
+
 Using purely hypothetical rates of two currency units per compute hour and 0.1 per storage unit-period, three hours and ten storage units cost seven before all other charges. These rates are invented for arithmetic and are not advertised cloud prices.
 
 ### Guided teaching lab
 
 Three compute hours at two units per hour cost six units. Ten storage units for the declared billing period at 0.1 cost one, totaling seven before network/idle/other charges. The permissions fixture allows reading one dataset and writing run output, without delete-all authority.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The hypothetical cost inputs have compatible units. Actual providers have additional billing and service-specific behavior that must be verified.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def estimate(hours,compute_rate,storage,storage_rate):
@@ -80,22 +274,6 @@ permissions={'read:dataset-v1','write:run-output'}
 assert 'delete:all-data' not in permissions
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `estimate(hours, compute_rate, storage, storage_rate)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Test `any((v < 0 for v in [hours, compute_rate, storage, storage_rate]))` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 3: Return `hours * compute_rate + storage * storage_rate` to the caller and stop this function call; later statements in this call do not run.
-- Line 4: Check the independently stated condition `estimate(3.0, 2.0, 10.0, 0.1) == 7.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `permissions`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Check the independently stated condition `'delete:all-data' not in permissions`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 hours = np.array([1.0, 3.0, 10.0])
@@ -103,87 +281,3 @@ hypothetical_rate = 2.0
 np.testing.assert_array_equal(hours * hypothetical_rate, [2.0, 6.0, 20.0])
 assert (hours >= 0).all()
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `hours`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `hypothetical_rate`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Require the stated exact elementwise values and shape; this is a behavioral check.
-- Line 5: Check the independently stated condition `(hours >= 0).all()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Official SDKs include boto3 for AWS, Azure SDK packages and Google Cloud client libraries. Their credentials, regions and resources require explicit configuration. No cloud account, resource provisioning, upload or paid request is performed by this lesson. Use current provider calculators and documentation when turning the architecture into a deployment plan.
-
-## Output interpretation
-The calculation demonstrates units and a simple permission allowlist. It is not a cost benchmark, IAM implementation or proof that a cloud deployment exists.
-
-## Visualization
-```text
-requirements -> region / identity / network -> storage + compute + serving -> monitoring + budgets + cleanup
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-### Guided teaching lab
-
-```text
-trusted role -> read approved object dataset -> bounded compute
-            -> write versioned run output -> eligible serving artifact
-compute + storage + networking + idle allocation -> declared bill units
-```
-
-Trace one input through these boundaries and name the state or evidence produced at each arrow.
-
-## Practical implications
-Tag resources, set budgets, restrict identities and define shutdown/retention policies. Record provider, region and artifact references. Review current service quotas and data-residency obligations before transferring data.
-
-## Assumptions
-The hypothetical cost inputs have compatible units. Actual providers have additional billing and service-specific behavior that must be verified.
-
-## Advantages
-Elastic resources and managed components can support collaboration and variable workloads without owning all hardware.
-
-## Limitations
-Costs, network dependencies, service limits and provider-specific interfaces add operational complexity. Managed service names do not guarantee task fit.
-
-## Common mistakes
-Leaving idle accelerators running, committing credentials, ignoring egress and assuming all regions support the same service can create expensive or unavailable systems.
-
-### Guided teaching lab
-
-Do not embed credentials in examples or assume a role name grants every action. A region-specific architecture needs current provider capabilities; no cloud resource or paid request is created here.
-
-## Comparison with alternatives
-Local compute offers direct control and simpler small experiments. Cloud adds elastic capacity and managed operations at the cost of billing, identity and network design.
-
-## Coding exercises
-Add an idle serving endpoint to the estimate. Answer: include its billed duration even when no predictions arrive; usage units depend on the selected service and need current documentation.
-
-### Guided teaching lab
-
-Add an idle endpoint for four billed hours at a hypothetical half-unit per hour. Hint 1: idle still consumes billed allocation. Hint 2: add its two units separately. Worked solution: illustrative total becomes nine before other charges. Real estimates must use the selected service’s current units and calculator; these numbers are arithmetic only.
-
-## Mathematical exercises
-Does a storage price alone estimate total dataset cost? Answer: no. Requests, transfers, retrieval classes, replicas and retention can add charges.
-
-## Quiz with answer explanations
-Does using a managed ML service remove responsibility for dataset permissions and model evaluation? A: yes; B: no. Answer B. Provider management covers selected infrastructure layers, not every application responsibility.
-
-## Real-world mini-project
-Write a three-provider category mapping for one CPU inference workload. Deliver region/access requirements, current official quote links, a hypothetical-versus-actual cost table and cleanup plan. Provisioning is optional and must be recorded only if performed.
-
-## Interview questions
-Why least privilege? Answer: limit the effect of a compromised or misconfigured component. Why region selection? Answer: latency, residency and availability differ.
-
-## Revision summary
-Cloud design begins with requirements and resource categories. Verify current products and prices, constrain identities and distinguish estimates from real deployments.
-
-## Further reading
-- [AWS cloud fundamentals](https://aws.amazon.com/what-is-cloud-computing/).
-- [Azure architecture fundamentals](https://learn.microsoft.com/en-us/azure/architecture/).
-- [Google Cloud architecture](https://cloud.google.com/architecture).

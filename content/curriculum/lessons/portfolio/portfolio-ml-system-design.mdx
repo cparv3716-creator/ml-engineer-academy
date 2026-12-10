@@ -1,50 +1,308 @@
 ---
 id: portfolio-ml-system-design
-title: "ML system-design portfolio: a defensible prediction architecture"
+title: "ML system design"
 status: published
 ---
 
-# ML system-design portfolio: a defensible prediction architecture
-
-## Introduction
-A system-design portfolio explains how a prediction supports a decision under data, latency and reliability constraints. It should expose tradeoffs and failure paths rather than decorate a diagram with every available tool.
-
-## Learning objectives
-- `portfolio-ml-system-design-apply`: present an end-to-end design with explicit requirements, capacity arithmetic and testable fallback/feedback contracts.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `mlops-ml-system-design-and-scalability`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# ML system design
 
-## Why the concept exists
-A trained model is one component of a decision system. Interviewers and reviewers need to see how the design handles data availability, serving, evaluation and operation.
+## Your design brief: recommend the next course
 
-## Real-world motivation
-Design a hypothetical course recommender with a nightly candidate index and an interactive ranker. User prerequisites, catalog availability and privacy constraints can be as important as the model score.
+Imagine an academy with a catalog of courses. A learner has completed Python basics and wants to know what to study next. Recommending an advanced calculus course without checking prerequisites is not useful, even if the ranker assigns it a high score. We will design an end-to-end system which first respects the academy's rules, then ranks the remaining courses, and measures what actually happens after a recommendation.
 
-## Intuitive explanation
-Tell the story of one request and one training update. At each boundary state what is known, who owns it, how failure is observed and what happens next.
+The deliverable for your portfolio is a design document, a small executable reference implementation, an evaluation plan, and a list of assumptions that still require real measurement. Do not claim you deployed a recommender when you have only simulated it.
 
-### Guided teaching lab
+By the end you should be able to turn an ambiguous product request into a concrete contract, estimate capacity, separate offline and online paths, handle failures, and defend your decisions in a system-design interview. The earlier ML system design and scalability lesson introduces Little's law and resource constraints; here we apply them to a specific product.
 
-A system design starts from a user decision and available evidence, then chooses the simplest sufficient flow. A diagram describes a proposal until components are implemented and tested.
+## 1. Clarify the problem before choosing technology
 
-## Detailed theory
-Begin by asking who uses the decision, when it is made and what errors cost. Define entities, targets, feature availability, freshness and scale. Propose a simple baseline before a complex model. Separate offline training/history from online candidate and ranking paths; preserve permission/eligibility filters. Specify input/output schemas, versioned artifacts, queues, caches and failure responses only where needed. Estimate capacity using stated assumptions and identify unknowns requiring measurement. Design outcome collection with exposure IDs and maturity rules because deployed policy shapes feedback. The complete local capstones provide reusable evidence for table reports, inference packaging and metrics, but do not constitute a deployed architecture. Keep estimates, simulated checks and measured results distinct in the design document.
+Ask: Who receives recommendations? What decision are we supporting? When are features known? What actions are not allowed? What happens if the model fails? Our proposed contract is illustrative:
 
-### Guided teaching lab
+| Requirement | Proposed contract | Evidence needed |
+|---|---|---|
+| Goal | Suggest useful next courses, not maximize clicks blindly | Outcome study and feedback |
+| Hard rules | Published, available courses; prerequisites satisfied; appropriate access | Unit and policy tests |
+| Response | At most five courses by default, never pad with ineligible items | Contract tests |
+| Freshness | Eligibility checked against current authoritative state | Stale-state and revocation tests |
+| Latency | Example target p95 under 150 ms at 10 completed requests/s | Representative load test |
+| Availability | Return a safe eligible baseline if ranking fails; fail closed if eligibility cannot be established | Dependency fault injection |
+| Privacy | Minimal learner information, authorized identity, retention policy | Security and privacy review |
 
-Define population, origin time, labels, eligibility, latency/freshness and error costs. Separate offline training from online retrieval/ranking and feedback. Bound queues/cache behavior and document unknown capacity inputs. Local capstones supply examples, not evidence that the proposed architecture is already deployed.
+A model score is a preference, not a permission. Put permission and eligibility filtering outside the ranker and enforce it on every response, including fallbacks. Obtain identity from a trusted authentication layer, never accept an arbitrary learner identity solely from the request body. A learner may receive fewer than five recommendations, or an empty list. That is correct if only fewer eligible courses exist.
 
-## Mathematical formulation
-For a stated mean arrival rate $\lambda$ and mean request residence W, average concurrent work is $L=\lambda W$ under stable-flow assumptions. If k recommendations are shown per request, exposure volume is approximately k times completed requests, excluding retries under a deduplication policy.
+For a first release, start with an ordered curriculum path or a popularity baseline among eligible courses. A learned ranker is justified only by a measurable improvement on a credible objective, not by architectural sophistication.
 
-## Explanation of every symbol
-Lambda counts requests per second, W seconds per request in-system, L average concurrency and k displayed eligible items. These are design assumptions, not observed production telemetry.
+## 2. Draw the system and trace one request
 
-## Step-by-step derivation
+```text
+OFFLINE (scheduled, versioned)
+Course catalog + authorized events --> validate and time-split data
+    --> feature snapshot + baseline/ranker training --> evaluation gates
+    --> immutable model artifact + versioned candidate index
+
+ONLINE (each authenticated request)
+Client --> trusted identity --> current prerequisites/access + catalog
+    --> eligible candidate intersection --> ranker (or safe baseline)
+    --> final eligibility check --> bounded response
+                                  |
+                         confirmed shown items
+                                  v
+                    deduplicated exposure events
+                                  |
+                    delayed completion/feedback
+                                  v
+                      monitoring + next training cutoff
+```
+
+Candidate retrieval narrows the search space. Ranking orders those candidates. Eligibility is enforced using current data both before and at the final response boundary. An index built last night may include a newly unpublished course; the current catalog must win. A course newly made eligible might be absent from the index, so monitor candidate recall and consider a direct eligible-catalog fallback when feasible. Never silently use an outdated permission decision as a fallback.
+
+A feature snapshot records information known at prediction time. The online service loads an approved artifact rather than fitting on every request. Track model, index, schema, and eligibility-policy versions separately. Store immutable artifact references, not mutable labels such as latest. If feature calculation fails, fall back to a safe deterministic ranking over verified eligible items. If trusted eligibility data are unavailable, return a controlled unavailable response rather than guessing.
+
+An example interface is a request ID and a limit, with learner identity resolved by authentication. The response includes recommendation IDs, mode (model or baseline), and model/index/policy versions. The following local code receives already trusted context; it does not implement authentication, networking or concurrency.
+
+## 3. Build and test the simplest safe recommendation contract
+
+This example uses a small invented catalog. The relevance scores are supplied fixtures, not learned probabilities. A score of 0.9 is just an ordering signal. The fallback orders by curriculum position and ID. The final filter is deliberately independent of the ranking scores.
+
+```python
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Course:
+    id: str
+    available: bool
+    prerequisites: frozenset
+    position: int
+
+@dataclass(frozen=True)
+class Request:
+    request_id: str
+    limit: int = 5
+    def __post_init__(self):
+        if not self.request_id or type(self.limit) is not int or not 1 <= self.limit <= 20:
+            raise ValueError("invalid request")
+
+catalog = [Course("python-next", True, frozenset({"python"}), 2),
+           Course("calculus", True, frozenset({"algebra"}), 3),
+           Course("data-basics", True, frozenset(), 1),
+           Course("withdrawn", False, frozenset(), 4)]
+
+def recommend(request, completed, catalog, scores=None):
+    if completed is None or catalog is None:
+        return {"mode": "unavailable", "items": []}
+    if len({c.id for c in catalog}) != len(catalog):
+        raise ValueError("duplicate course ID")
+    allowed = [c for c in catalog if c.available
+               and c.prerequisites <= completed and c.id not in completed]
+    if scores is None:
+        ordered = sorted(allowed, key=lambda c: (c.position, c.id))
+        mode = "baseline"
+    else:
+        import math
+        if any(c.id not in scores or not math.isfinite(scores[c.id]) for c in allowed):
+            return recommend(request, completed, catalog)
+        ordered = sorted(allowed, key=lambda c: (-scores[c.id], c.id))
+        mode = "ranked"
+    return {"mode": mode, "items": [c.id for c in ordered[:request.limit]]}
+
+request = Request("r-01", 5)
+completed = {"python"}
+scores = {"python-next": 0.8, "calculus": 0.99,
+          "data-basics": 0.6, "withdrawn": 1.0}
+print(recommend(request, completed, catalog, scores))
+print(recommend(request, completed, catalog))
+print(recommend(request, None, catalog, scores))
+print(recommend(request, completed, catalog, {"python-next": 0.8}))
+assert recommend(Request("r-02", 1), completed, catalog, scores)["items"] == ["python-next"]
+assert recommend(request, completed, [], scores)["items"] == []
+try:
+    Request("r-03", 21)
+except ValueError as e:
+    print(e)
+```
+
+**Expected output:**
+
+```text
+{'mode': 'ranked', 'items': ['python-next', 'data-basics']}
+{'mode': 'baseline', 'items': ['data-basics', 'python-next']}
+{'mode': 'unavailable', 'items': []}
+{'mode': 'baseline', 'items': ['data-basics', 'python-next']}
+invalid request
+```
+
+`Course` holds the current catalog rules. `Request` rejects invalid bounds, including booleans masquerading as integers. The first branch treats missing trusted state differently from a genuinely empty catalog. `allowed` intersects the hard rules before any scores are considered; therefore even a score of 1.0 cannot resurrect a withdrawn course. Missing or nonfinite scores cause a baseline fallback. A stable secondary key makes ties reproducible. The last checks exercise the response limit, empty catalog and rejected request. In a distributed deployment, use a version-consistent eligibility read and recheck where the authoritative access policy is enforced; this in-memory fixture is not proof against concurrent revocations. Modify `completed` to include algebra and predict the new order before running again.
+
+## 4. Evaluate recommendation quality without confusing ranking and eligibility
+
+Define $R_u$ as the relevant eligible items for learner $u$ under the evaluation protocol, and $S_{u,k}$ as the first up-to-$k$ distinct returned items. Let $h_u=|S_{u,k}\cap R_u|$ count hits. Precision among displayed results is $h_u/|S_{u,k}|$ for a nonempty result; recall is $h_u/|R_u|$ when there is at least one relevant item. Some definitions of precision@k always divide by $k$, penalizing short lists; document which convention you use. Track empty-response rate and eligibility violation rate separately so a system cannot improve its precision by returning nothing.
+
+For example, returned A and B, relevant A, C, D: one hit, two displayed items, three relevant items. Displayed precision is $1/2=0.5$, recall $1/3\approx0.333$. If the requested $k$ was 5, fixed-denominator precision@5 is $1/5=0.2$. Neither score says whether prerequisites were respected; that is a separate invariant. The true relevant set is rarely observed completely, because learners only encounter some courses. Historical clicks are not unbiased relevance labels. Log exposures, not only clicks; separate unavailable, not shown, ignored, and not yet mature outcomes.
+
+```python
+def ranking_metrics(shown, relevant, k):
+    if k <= 0 or len(shown) > k or len(shown) != len(set(shown)):
+        raise ValueError("invalid ranking")
+    hits = len(set(shown) & set(relevant))
+    return {"shown_precision": hits / len(shown) if shown else None,
+            "fixed_precision": hits / k,
+            "recall": hits / len(relevant) if relevant else None}
+
+for shown in (["A", "B"], []):
+    result = ranking_metrics(shown, {"A", "C", "D"}, 5)
+    print({key: None if value is None else round(value, 3)
+           for key, value in result.items()})
+```
+
+**Expected output:**
+
+```text
+{'shown_precision': 0.5, 'fixed_precision': 0.2, 'recall': 0.333}
+{'shown_precision': None, 'fixed_precision': 0.0, 'recall': 0.0}
+```
+
+The function counts hits only once, rejects duplicate rankings and explicitly distinguishes undefined displayed precision from zero recall. `None` means that the denominator was empty; it is not a perfect score. A real evaluator must declare how to aggregate across learners (macro mean over defined cases or a pooled denominator) and report the undefined and empty counts. Compare against a baseline on the same eligible populations and historical time boundaries.
+
+## 5. Trace feedback and prevent target leakage
+
+A recommendation returned by a server might never be displayed (the client may close). Log a confirmed display event with a stable request/item key, model version, event time and authorized pseudonymous identity if needed. A retry of the same display event must not inflate exposure. Do not mark a learner who has not yet had enough time to complete a course as a negative. Suppose completion is evaluated within seven days of exposure, and data collection is complete only through day 20. Exposures on or before day 13 are mature; later exposures are unknown, not failures. Outcomes beyond seven days are not positive for this definition. In production, account for delayed ingestion and incomplete observation separately from genuine noncompletion.
+
+```python
+events = {}
+
+def confirm_shown(request_id, course_id, day, model_version):
+    key = (request_id, course_id)
+    value = (day, model_version)
+    if key in events and events[key] != value:
+        raise ValueError("conflicting retry")
+    events.setdefault(key, value)
+
+confirm_shown("r1", "A", 10, "v1")
+confirm_shown("r1", "A", 10, "v1")  # transport retry
+confirm_shown("r2", "B", 15, "v1")
+confirm_shown("r3", "C", 11, "v1")
+completions = {("r1", "A"): 16}
+cutoff, horizon = 20, 7
+for key, (day, version) in sorted(events.items()):
+    if day + horizon > cutoff:
+        label = "unknown"
+    else:
+        finished = completions.get(key)
+        label = int(finished is not None and day <= finished <= day + horizon)
+    print(key, label)
+print("unique exposures:", len(events))
+```
+
+**Expected output:**
+
+```text
+('r1', 'A') 1
+('r2', 'B') unknown
+('r3', 'C') 0
+unique exposures: 3
+```
+
+The dictionary models an idempotent write: identical key and payload can be retried, contradictory payloads are rejected. It is not a durable or atomic multi-process event store. In a real system use a stable exposure ID with an atomic uniqueness constraint and a documented deduplication policy for distinct displays. The toy label uses an explicit request attribution key and assumes complete observation through cutoff; never assume a completion can always be attributed to a recommendation in practice. Inspect negative cases for incomplete data and compare event-time and arrival-time cutoffs.
+
+## 6. Capacity, latency and storage are different questions
+
+Little's law for a stable system is $L=\lambda W$, where $L$ is average in-flight requests, $\lambda$ is completed requests per second in steady state, and $W$ is mean residence time in seconds. Units cancel to requests. At 10 requests/s and mean $W=0.1$ s, $L=1$ on average. This does not mean one worker guarantees p95 latency, because bursts and service-time variability create queues. A percentile budget must be tested with representative concurrency and dependency latency. Track queue waiting as well as model compute.
+
+Assume up to five confirmed distinct displayed items per completed request. At 10 requests/s, exposure rate is at most 50/s if all five are displayed. At 86,400 seconds/day that is at most 4,320,000 rows/day. If each serialized event averages a hypothetical 200 bytes, raw volume is 864,000,000 bytes/day (864 MB using decimal units). Indexes, replicas, compression, retries and retention change storage. Do not confuse this upper bound with a measured event rate.
+
+```python
+import numpy as np
+latencies_ms = np.array([50, 80, 100, 100, 500])
+print(f"mean={latencies_ms.mean():.1f} ms")
+print(f"median={np.median(latencies_ms):.1f} ms")
+print(f"p95 (linear)={np.quantile(latencies_ms, .95):.1f} ms")
+rate, seconds, limit, event_bytes = 10, 86400, 5, 200
+print("max events/day:", rate * seconds * limit)
+print("raw MB/day:", rate * seconds * limit * event_bytes / 1_000_000)
+```
+
+**Expected output:**
+
+```text
+mean=166.0 ms
+median=100.0 ms
+p95 (linear)=420.0 ms
+max events/day: 4320000
+raw MB/day: 864.0
+```
+
+The mean and median hide the 500 ms slow request. NumPy's default linear percentile interpolation produces 420 ms for this tiny fixture; different estimators and realistic sample sizes matter. This is not a load-test result. Increase the request rate, compare storage assumptions, and explain why multiplying p95 values from independent stages is not a valid tail-latency estimate.
+
+## 7. Reliability design and rollout decisions
+
+| Failure | Safe response | What to measure |
+|---|---|---|
+| Ranker unavailable or incompatible | Baseline over currently eligible items | fallback rate and quality by mode |
+| Eligibility source unavailable | controlled unavailable or no recommendations | dependency health, denied/unknown counts |
+| Stale candidate index | recheck policy; use eligible catalog baseline if feasible | freshness, missing-candidate rate |
+| Duplicate event delivery | atomically deduplicate using stable event ID | duplicates, conflicts, ingestion lag |
+| Delayed outcomes | withhold immature labels | mature cohort coverage |
+| New ranker degrades quality | stop rollout; restore known compatible artifact and index | operational and mature outcome comparisons |
+
+Offline evaluation: freeze time-aware train/validation/test cohorts, construct features as of request time, test eligibility separately, measure coverage, ranking quality and relevant slices. Validate a new artifact and its feature contract before shadow traffic. A shadow comparison has no causal evidence of changed learner behavior. A randomized canary can measure effects if eligibility is unchanged, assignment and analysis are defensible, and the study is safe. Monitor availability, p95, fallback, stale inputs, exposure logging and eventually meaningful learning outcomes. A click is an intermediate signal, not proof of learning.
+
+## 8. Practice and complete solutions
+
+### A. Explain the architecture
+
+A high-scoring course is unpublished after the nightly index is built. Where do you enforce the rule? Hint: distinguish discovery from permission.
+
+**Solution:** candidate retrieval can return a stale ID, but authoritative current catalog/eligibility must exclude it before ranking and at the final response/serving boundary. If the policy source fails, do not trust the stale index as authority. The ranker is not a security boundary. Record the stale index version and alert when its age exceeds the chosen policy.
+
+### B. Capacity problem
+
+For 25 completed requests/s and average residence 80 ms, what is average in-flight work? Up to four displays/request and 300 bytes/display, estimate a daily raw upper bound.
+
+**Solution:** convert 80 ms to 0.08 s. Little's law gives $25\times0.08=2$ average in-flight requests. Maximum rate $25\times4=100$ events/s, or $100\times86400=8640000$ events/day. Raw bytes are $8640000\times300=2592000000$, i.e. 2.592 GB/day decimal. This is not the worker count or measured disk use. Test burst behavior separately.
+
+### C. Debug a feedback job
+
+It labels all exposures after midnight as noncompletions at the next morning's run. Why is that wrong? Hint: define the horizon first.
+
+**Solution:** a seven-day horizon has not closed for those exposures. Filter mature exposures using event time and a trustworthy ingestion cutoff. Keep unknown outcomes out of the binary target until maturity; track missingness instead of equating it with zero. Deduplicate exposures independently, and define attribution and late-event policy. The supplied feedback lab shows both an immature and a mature negative example.
+
+### D. Coding extension
+
+Add a test where no course is eligible, and another where the ranker returns NaN. Hint: do not fill the list from the unrestricted catalog.
+
+**Solution:** call `recommend(request, completed, [], scores)` and check `items == []`. To exercise NaN, replace the score for `python-next` by `float('nan')` while preserving other fixture values. The `math.isfinite` guard returns the baseline and the baseline includes only verified eligible courses. For a controlled unavailable response, pass `None` as the trusted catalog. All three states have different meanings; test the returned mode too.
+
+### E. Open system-design assessment (self-review)
+
+Write a one-page design with hard constraints, one request trace, data/label time boundaries, versioned artifacts, capacity assumptions, measurable SLOs, a failure matrix and rollout strategy. Then explain what a live test would need to prove. Compare to the architecture and failure matrix above. Score yourself one point for each explicit contract, trace, time rule, version, units, SLO, failure response and test plan. A high score indicates coverage of the rubric, not that a system is deployed or correct at scale. No automatic grading is implied.
+
+## Interview and revision notes
+
+- Start with the decision and users; justify the simplest eligible baseline. A model is useful only if it improves the agreed outcome on credible evidence.
+- Explain why the candidate index is not authoritative for permissions. Never skip eligibility during fallback.
+- Use Little's law for average workload and actual load tests for tails. State units, assumptions and unknowns.
+- Protect learner information, log actual displays with stable keys, and evaluate mature outcomes without look-ahead.
+- Preserve evidence of rejected inputs and failure modes. A versioned local simulator is a valid portfolio artifact; it is not production deployment.
+
+## References
+
+- [Google Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
+- [Google SRE: Handling overload](https://sre.google/sre-book/handling-overload/)
+- [NumPy quantile](https://numpy.org/doc/stable/reference/generated/numpy.quantile.html)
+- [Scikit-learn model evaluation](https://scikit-learn.org/stable/modules/model_evaluation.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `portfolio-ml-system-design-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Write requirements and one concrete request example. Draw the minimum data/control paths and label schemas and artifact versions. Calculate a capacity consistency estimate, then identify load/failure tests needed. Walk through missing features, empty candidates, stale artifacts and unavailable dependencies. Specify feedback keys and a rollback/fallback path before adding optional infrastructure.
 
 ### Guided mathematical steps
@@ -57,15 +315,21 @@ $$\bar L=\lambda\bar W=10(0.1)=1$$
 
 $$\mathrm{exposures/s}=10\ \mathrm{completed\ requests/s}\cdot5\ \mathrm{items/request}=50$$
 
-## Solved numerical example
+### Solved numerical example
+
 A hypothetical ten requests per second at 0.1-second mean residence implies average concurrency one. Showing five items per completed request implies fifty exposures per second, but only if retries do not duplicate logged exposures.
 
 ### Guided teaching lab
 
 Hypothetical ten requests per second at mean residence 0.1 seconds gives average concurrency one. Five displayed items per completed request produce fifty exposures per second only under nonduplicated logging. The eligibility fixture returns item a for a learner with python, excluding b requiring calculus.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The recommender scenario is hypothetical and its workload is supplied for reasoning. Prerequisite eligibility is a hard product rule under this example.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 rate = 10.0
@@ -79,44 +343,12 @@ items = [{'id': 'a', 'available': True, 'prerequisites': ['python']}, {'id': 'b'
 assert [i['id'] for i in eligible(items, {'python'})] == ['a']
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `rate`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `residence`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `k`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Check the independently stated condition `rate * residence == 1.0 and rate * k == 50.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Define `eligible(items, completed)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 7: Return `[i for i in items if i['available'] and set(i['prerequisites']) <= completed]` to the caller and stop this function call; later statements in this call do not run.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `items`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 9: Check the independently stated condition `[i['id'] for i in eligible(items, {'python'})] == ['a']`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 latencies=np.array([.05,.08,.1,.1,.5])
 assert latencies.max()>latencies.mean()
 assert np.quantile(latencies,.95)>np.median(latencies)
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `latencies`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Check the independently stated condition `latencies.max() > latencies.mean()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check the independently stated condition `np.quantile(latencies, 0.95) > np.median(latencies)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Use Mermaid, a drawing tool or plain text to document the architecture without implying those components exist. Python dataclasses can encode the proposed request contract for local validation.
 
 ```python
 from dataclasses import dataclass
@@ -128,87 +360,3 @@ class RecommendationRequest:
         if not self.user_id or not 1<=self.limit<=20: raise ValueError("request")
 assert RecommendationRequest("synthetic-u1",5).limit==5
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from dataclasses import dataclass` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate this decorator expression as the definition executes. Decorators wrap or replace the newly defined callable/class; stacked decorators apply from the inside outward, separately from later calls.
-- Line 3: Define class `RecommendationRequest` and its attribute/method behavior; constructing an object is a later operation.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `user_id`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `limit`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Define `__post_init__(self)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 7: Test `not self.user_id or not 1 <= self.limit <= 20` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 8: Check the independently stated condition `RecommendationRequest('synthetic-u1', 5).limit == 5`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The eligibility fixture enforces prerequisites before ranking and the capacity values are hypothetical. The request class is a local contract, not a running recommendation API.
-
-## Visualization
-```text
-requirements -> historical data/training -> versioned candidate/ranking artifacts
-request -> identity + eligibility -> candidates -> rank -> decision + exposure log -> mature feedback
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-### Guided teaching lab
-
-```text
-user decision + origin time -> eligible candidates -> ranking
-  -> bounded serving/fallback -> deduplicated exposures
-  -> mature outcomes -> evaluate assumptions
-```
-
-Trace one input through these boundaries and name the state or evidence produced at each arrow.
-
-## Practical implications
-Create an assumptions table with evidence status, owner and validation plan. Link actual capstone tests where relevant and state which components remain conceptual.
-
-## Assumptions
-The recommender scenario is hypothetical and its workload is supplied for reasoning. Prerequisite eligibility is a hard product rule under this example.
-
-## Advantages
-A concrete walkthrough reveals missing contracts and gives reviewers a focused way to assess tradeoffs.
-
-## Limitations
-A design document cannot prove capacity or reliability. Historical feedback may be biased by earlier recommendation policies.
-
-## Common mistakes
-Adding every platform name, hiding unknowns, treating average concurrency as a p99 guarantee and skipping eligibility filters weaken the design.
-
-### Guided teaching lab
-
-Do not describe capacity estimates as load-test results. Retry logging can duplicate exposures. Registered artifact metadata, a diagram and a running service are different states.
-
-## Comparison with alternatives
-A model notebook evaluates a predictor; a system design specifies data and operational interactions; an implemented service needs execution evidence beyond either document.
-
-## Coding exercises
-Define the empty-candidate fallback. Answer: return a documented empty/reasoned result or safe baseline among eligible items, never bypass prerequisites to fill the list.
-
-### Guided teaching lab
-
-Specify an empty-candidate outcome. Hint 1: eligibility is a constraint, not a score preference. Hint 2: do not fill top-k with forbidden items. Worked solution: return an explicit empty/reasoned response or a permitted baseline among eligible candidates, then log the fallback and evaluate its utility.
-
-## Mathematical exercises
-Why can exposure logging need idempotency keys? Answer: retries may repeat a response and duplicate apparent user exposure, biasing later evaluation and training.
-
-## Quiz with answer explanations
-Which preprocessing policy belongs in a leakage-safe training design? A: fit on all data; B: fit on training only and persist state; C: refit separately for each test request. Answer B. Learned transformation state must respect the training boundary and remain consistent in inference.
-
-## Real-world mini-project
-Deliver a system-design README with requirements, architecture, schemas, capacity assumptions, fallback/rollback and feedback plan. Attach local capstone evidence and label every unimplemented component explicitly.
-
-## Interview questions
-What would you simplify first? Answer: remove components not justified by requirements or measured bottlenecks. What is the hardest missing evidence? Answer: identify a specific workload, label or failure assumption and how to test it.
-
-## Revision summary
-Strong system design is specific about decisions, contracts and uncertainty. Connect diagrams to tests and keep proposals separate from implemented behavior.
-
-## Further reading
-- [Google ML engineering rules](https://developers.google.com/machine-learning/guides/rules-of-ml).
-- [Google SRE overload](https://sre.google/sre-book/handling-overload/).

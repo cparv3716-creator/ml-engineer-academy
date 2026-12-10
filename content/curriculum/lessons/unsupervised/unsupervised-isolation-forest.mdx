@@ -1,0 +1,302 @@
+---
+id: unsupervised-isolation-forest
+title: "Isolation Forest"
+status: published
+---
+
+# Isolation Forest
+
+## Introduction
+Isolation Forest detects points isolated by short random partition paths. Its anomaly score is not a probability, and sklearn score direction differs from the original high-is-anomalous paper convention.
+
+## Learning objectives
+- `unsupervised-isolation-forest-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `unsupervised-distance-metrics`, `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Random trees choose split features and thresholds without target labels.
+
+## Real-world motivation
+Compare Isolation Forest score ranks under different subsample sizes on Iris with explicitly inserted teaching anomalies. Keep synthetic-anomaly detection separate from claims about naturally occurring real errors.
+
+## Intuitive explanation
+An isolated extreme point often needs fewer random cuts to separate it than a point embedded inside a dense cloud.
+
+An anomaly can be separated from a dense reference cloud by surprisingly few random questions. For example, among values 0,.1,.2,.3,.4,.5,.6,8, many random cuts separate 8 immediately because of the large gap. Build many randomized partition trees and average the depth needed to isolate a query. Shorter paths suggest easier isolation under the chosen geometry, without needing target labels. The tree score is relative to its reference data and does not directly estimate the probability that the observation is an error.
+
+## Detailed theory
+Random trees choose split features and thresholds without target labels. Path length is corrected for unresolved multi-row leaves. Subsampling changes the reference scale. Contamination controls a decision threshold convention, not a known real-world anomaly prevalence.
+
+An isolation tree recursively selects a usable feature and a split threshold between its current minimum and maximum. It stops at a singleton, constant/unsplittable data, or a height limit (commonly ceiling of log2 of subsample size). A query follows the stored branches; a terminal leaf with multiple reference rows receives an expected additional path correction c(n). Unlike a supervised decision tree, splits are not selected to maximize label purity. A forest commonly samples a subset of reference rows per tree, which changes isolation resolution and computational cost. The exact harmonic expression below is a random-search reference; actual random threshold ranks depend on feature gaps and geometry. Libraries may use an asymptotic harmonic approximation for larger n. Do not demand bitwise equality between this teaching tree and a production forest.
+
+The original high-is-anomalous paper score decreases exponentially with average corrected path length. sklearn `score_samples` has the opposite ordering: smaller is more anomalous. Its `decision_function` subtracts `offset_`; negative values are flagged by the default prediction rule, with −1 indicating outlier and +1 inlier. For a display where larger means stranger, negate `score_samples` and label the axis. `contamination` determines how a decision threshold is set relative to reference scores; an externally supplied fraction is a modeling choice, not measured future prevalence. The ranking and decision cutoff are separate; evaluate both. Train/test separation matters even for anomaly detection: use a fixed intended normal reference, evaluate known perturbations separately, and do not label every rare legitimate pattern as defective. Random axis-aligned partitions may struggle with correlation, representation, feature redundancy and differing density. Do not fit future reference transformations or contamination thresholds using held-out anomalies.
+
+## Mathematical formulation
+$s(x)=2^{-E[h(x)]/c(\psi)}$, $c(n)=2H_{n-1}-2(n-1)/n$ for n greater than one, with c(1)=0.
+
+## Explanation of every symbol
+h path length including terminal correction, psi subsample size, H harmonic number and c expected unsuccessful-search normalization. Larger paper-style s indicates shorter, more anomalous paths.
+
+## Step-by-step derivation
+1. Draw a subsample and grow random partitions until a cap, singleton or unsplittable leaf.
+
+2. Count traversed edges and add c of the remaining leaf population.
+
+3. Average corrected path lengths across trees.
+
+4. Normalize by c of subsample size and exponentiate; separately map the installed library’s score and threshold conventions.
+
+### Normalize corrected random-tree paths
+
+**Step 1.** H_m is harmonic number. j runs over positive integers; zero-length sum is zero.
+
+$$
+H_m=\sum_{j=1}^{m}\frac1j,\quad H_0=0
+$$
+
+**Step 2.** c(n) is expected path-length reference from random binary-search isolation with n terminal observations, using harmonic identity $H_n=H_{n-1}+1/n$.
+
+$$
+c(n)=2H_{n-1}-\frac{2(n-1)}n=2(H_n-1),\quad n\ge 2;\quad c(1)=0
+$$
+
+**Step 3.** In the ideal uniform split-rank model, a uniformly chosen observation moves one edge and lands in a child of size j or n−j proportional to child count. This recurrence and c(1)=0 have the stated harmonic solution. Actual data gaps need not give uniform ranks.
+
+$$
+c(n)=1+\frac{1}{n-1}\sum_{j=1}^{n-1}\left(\frac jn c(j)+\frac{n-j}{n}c(n-j)\right)
+$$
+
+**Step 4.** d_t is number of traversed edges, n_t terminal population, T tree count. Correct truncated multi-row leaves before averaging.
+
+$$
+h_t(x)=d_t(x)+c(n_t(x)),\quad \overline h(x)=\frac{1}{T}\sum_{t=1}^T h_t(x)
+$$
+
+**Step 5.** psi is reference subsample size with positive c(psi). Larger normalized depth means smaller original-style score; this is not calibrated probability.
+
+$$
+s(x)=2^{-\overline h(x)/c(\psi)}
+$$
+
+**Step 6.** Compute exact normalizers for actual small subsample sizes. The source illustration uses hypothetical c=4 just to show score direction.
+
+$$
+c(2)=2(1)-1=1,\quad c(4)=2(1+1/2+1/3)-3/2=13/6
+$$
+
+**Step 7.** The shorter path has a larger original-style score. For sklearn, smaller raw score is more anomalous and cutoff uses the learned offset.
+
+$$
+\overline h_1=2,\ \overline h_2=4,\ c=4\ \Longrightarrow\ s_1=2^{-1/2}\approx0.7071,\ s_2=0.5
+$$
+
+## Solved numerical example
+For n=2, harmonic H1=1 and c=1. With c=4, a mean path 2 gives score square root of 2 inverse, about 0.7071; path 4 gives 0.5. The shorter path is more anomalous under this convention.
+
+For n=3, H2=1.5 so c(3)=3−4/3=5/3. If a tree stops after two edges with three rows remaining, corrected path is 2+5/3=11/3. If another tree reaches a singleton after one edge, corrected path is one. Their mean is (11/3+1)/2=7/3. If reference subsample size is four, c(4)=13/6, so score is 2 raised to −(7/3)/(13/6)=−14/13, approximately .474. In sklearn suppose raw score is −.62 and offset −.55. Decision=−.62−(−.55)=−.07; it falls on flagged side. A raw score −.43 yields +.12. Negating raw score makes .62 larger than .43 on an anomaly-facing rank display. Neither number is an anomaly probability.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+def correction(n):
+    return 0. if n<=1 else 2*np.sum(1/np.arange(1,n))-2*(n-1)/n
+rng = np.random.default_rng(7)
+X = np.array([0.,.1,.2,.3,.4,.5,.6,8.])
+def build(data,depth=0):
+    if len(data)<=1 or depth>=3 or np.ptp(data)==0:
+        return ('leaf',correction(len(data)))
+    cut = rng.uniform(data.min(),data.max())
+    return (cut,build(data[data<cut],depth+1),build(data[data>=cut],depth+1))
+def path(x,tree):
+    if tree[0]=='leaf':
+        return tree[1]
+    return 1+path(x,tree[1] if x<tree[0] else tree[2])
+forest = [build(X) for _ in range(100)]
+length = np.array([np.mean([path(x,t) for t in forest]) for x in [.3,8.]])
+score = 2**(-length/correction(len(X)))
+assert score[1] > score[0]
+np.testing.assert_allclose(correction(2),1.)
+```
+
+**Code walkthrough.** The one-dimensional forest is a complete small random-partition implementation, not an estimator double. Trees are built once and reused across both queries. Leaf corrections account for capped unresolved groups; averaging paths before normalization follows the declared score. The constructed distant point is checked against an interior point only for this seeded example.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Implement exact harmonic correction, initialize seeded generator and tiny reference.
+- Lines 6–10: Recursively choose a random threshold, stop at depth or unsplittable leaf, and store child trees.
+- Lines 11–14: Route a query through frozen branches and add terminal correction.
+- Lines 15–19: Build and reuse 100 trees, compare interior versus remote score and verify c(2).
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The scratch tree is a nested tuple with threshold and child nodes, or a leaf containing the precomputed path correction. The random generator is seeded once; build forest once and reuse the same trees for all queries to make scores comparable. The source uses all eight scalar rows per tree; this is a deliberate complete tiny forest, not the subsampled production algorithm. The guided lab checks the normalizer recurrence independently, trains on a fixed normal reference only, and measures native anomaly-ranking scores and threshold behavior on a separate synthetic challenge.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.ensemble import IsolationForest
+X = load_iris().data
+model = IsolationForest(n_estimators=30,max_samples=64,contamination=.05,random_state=7,n_jobs=1).fit(X)
+raw = model.score_samples(X)
+np.testing.assert_allclose(model.decision_function(X),raw-model.offset_)
+assert set(model.predict(X)).issubset({-1,1})
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Load actual sklearn estimator and bundled Iris feature matrix.
+- Lines 5–8: Fit forest on all fixture rows as a smoke check, verify offset relationship and allowed predicted signs.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Check path normalization and measure held-out anomaly rankings
+
+Verify exact harmonic correction against its ideal uniform-rank recurrence. Use a separately generated synthetic normal reference, ordinary future rows and explicitly generated remote points. Compare two fixed subsample sizes, not contamination as population truth.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.ensemble import IsolationForest
+from sklearn.metrics import roc_auc_score, confusion_matrix
+def c(n): return 0. if n<=1 else 2*np.sum(1/np.arange(1,n))-2*(n-1)/n
+for n in range(2,20):
+    rhs=1+sum((j*c(j)+(n-j)*c(n-j))/n for j in range(1,n))/(n-1)
+    np.testing.assert_allclose(c(n),rhs)
+assert np.isclose(c(4),13/6);print(f'c(3)={c(3):.6f}; c(4)={c(4):.6f}; toy score={2**(-(7/3)/c(4)):.6f}')
+rng=np.random.default_rng(7);ref=rng.normal(0,.75,(240,2));normal=rng.normal(0,.75,(80,2));remote=rng.normal(0,.45,(20,2))+np.array([4.,4.]);Q=np.vstack([normal,remote]);truth=np.r_[np.zeros(len(normal),int),np.ones(len(remote),int)]
+fig,ax=plt.subplots(1,2,figsize=(10,4));models=[]
+for size in [32,128]:
+    model=IsolationForest(n_estimators=100,max_samples=size,contamination=.05,random_state=7,n_jobs=1).fit(ref);models.append(model)
+    raw=model.score_samples(Q);dec=model.decision_function(Q);np.testing.assert_allclose(dec,raw-model.offset_)
+    score=-raw;flag=model.predict(Q)==-1;cm=confusion_matrix(truth,flag,labels=[0,1]);print(f'subsample={size}: AUC={roc_auc_score(truth,score):.4f}; [TN,FP,FN,TP]={cm.ravel().tolist()}')
+    ax[1].scatter(score[:len(normal)],np.full(len(normal),size)-2,s=12,alpha=.5,color='tab:blue');ax[1].scatter(score[len(normal):],np.full(len(remote),size)+2,s=17,color='tab:red');ax[1].plot([-model.offset_,-model.offset_],[size-8,size+8],color='black')
+ax[0].scatter(*ref.T,s=9,alpha=.2,label='Reference');ax[0].scatter(*normal.T,s=12,label='New ordinary');ax[0].scatter(*remote.T,s=20,marker='x',label='Inserted remote');ax[0].set(xlabel='Feature 1',ylabel='Feature 2',title='Constructed reference and queries');ax[0].legend(fontsize=8)
+ax[1].set(xlabel='Negated raw score (larger = stranger)',yticks=[32,128],ylabel='Subsample size',title='Blue ordinary; red remote; black cutoff');fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–9: Implement exact correction, verify random-rank recurrence and report exact hand checkpoint.
+- Lines 10–11: Generate disjoint ordinary reference and known synthetic challenge; construct label vector only for evaluation.
+- Lines 12–16: Fit two forests on reference only, check score direction and compute actual ranking AUC/confusion counts.
+- Lines 17–18: Display score distributions and cutoff for each model plus original feature geometry.
+
+**Observed output in the recorded environment.**
+
+```text
+c(3)=1.666667; c(4)=2.166667; toy score=0.474039
+subsample=32: AUC=1.0000; [TN,FP,FN,TP]=[77, 3, 0, 20]
+subsample=128: AUC=1.0000; [TN,FP,FN,TP]=[76, 4, 0, 20]
+```
+
+Synthetic remote labels are known by construction, not inferred real anomalies. AUC uses larger-is-anomalous scores and measures ordering; confusion counts use the cutoff derived from training scores, so high ranking quality does not guarantee desirable threshold behavior. The black line in each row is negated offset, not an externally calibrated anomaly probability. Both models use same reference/challenge and fixed seeds. Actual correction in sklearn may approximate harmonic numbers; the lab verifies API offset relationship, not internal path equality.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare Isolation Forest score ranks under different subsample sizes on Iris with explicitly inserted teaching anomalies. Keep synthetic-anomaly detection separate from claims about naturally occurring real errors.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Anomalies are expected to be easier to isolate under the chosen feature representation. Numeric score direction and offset must be read from the actual API.
+
+## Advantages
+Isolation trees avoid density fitting and can scale well.
+
+## Limitations
+Isolation trees avoid density fitting and can scale well; irrelevant features and clustered anomalies can challenge them. Score thresholds require a policy and labeled auditing when possible.
+
+## Common mistakes
+Do not confuse original score and sklearn raw sign, omit terminal correction, fit on evaluation rows, treat all flagged observations as errors, or read contamination and scores as calibrated probabilities.
+
+## Comparison with alternatives
+Isolation trees avoid density fitting and can scale well; irrelevant features and clustered anomalies can challenge them. Score thresholds require a policy and labeled auditing when possible. **Computational cost:** Typical bounded subsample trees cost roughly O(T psi log psi) to fit and O(T log psi) per query, with implementation-dependent constants.
+
+## Coding exercises
+Reverse the sign of sklearn score_samples for an anomaly-facing display. Hint: Document the direction explicitly. Answer: Negative score_samples makes larger displayed values more anomalous under sklearn’s ordering; it is still not a probability.
+
+## Mathematical exercises
+What paper-style score corresponds to mean path equal to c psi? Hint: The exponent is minus one. Answer: 0.5; this is a normalization reference, not a universal calibrated decision threshold.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: corrected depth
+
+**Hint 1.** Terminal depth 3, leaf has two rows.
+
+**Hint 2.** c(2)=1.
+
+**Worked solution.** Corrected path=4. If subsample reference c=4, original-style score=2^(−1)=.5.
+
+### 2. Calculation: score direction
+
+**Hint 1.** Two sklearn raw scores −.4 and −.7; offset −.55.
+
+**Hint 2.** Subtract offset for decision and negate raw for display.
+
+**Worked solution.** Decisions .15 and −.15, so second flagged. Display scores .4 and .7; larger means stranger. The rank remains the same under sign-aware interpretation.
+
+### 3. Engineering: choose threshold separately
+
+**Hint 1.** Rare legitimate high-value customers may be isolated.
+
+**Hint 2.** Reference may not cover all acceptable cases.
+
+**Worked solution.** Create authorized labeled review sample covering rare legitimate groups, report false positives and detection coverage by group, tune threshold on development with review capacity/cost, and evaluate final held-out drift. Do not treat contamination as known prevalence.
+
+## Quiz with answer explanations
+Does contamination equal a verified population anomaly probability?
+
+A: Yes
+
+B: No
+
+Answer: B. It configures thresholding relative to the fitted reference data.
+
+## Real-world mini-project
+Compare Isolation Forest score ranks under different subsample sizes on Iris with explicitly inserted teaching anomalies. Keep synthetic-anomaly detection separate from claims about naturally occurring real errors. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does contamination equal a verified population anomaly probability? Answer: It configures thresholding relative to the fitted reference data. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Isolation Forest detects points isolated by short random partition paths. Its anomaly score is not a probability, and sklearn score direction differs from the original high-is-anomalous paper convention. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Fit random reference partitions, measure corrected query depth, normalize by subsample reference, and distinguish ranking from threshold. Validate with representative reviewed cases and explicit score direction.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/outlier_detection.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

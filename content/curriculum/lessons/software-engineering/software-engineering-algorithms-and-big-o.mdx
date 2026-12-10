@@ -1,50 +1,219 @@
 ---
 id: software-engineering-algorithms-and-big-o
-title: "Algorithms and Big O: count work, then measure the implementation"
+title: "Algorithms and Big O"
 status: published
 ---
 
-# Algorithms and Big O: count work, then measure the implementation
-
-## Introduction
-An algorithm is a repeatable procedure for producing an output. Complexity notation describes how resource requirements grow with input size. It helps identify scaling problems before a dataset grows, but it does not predict exact execution time.
-
-## Learning objectives
-- `software-engineering-algorithms-and-big-o-apply`: derive linear, quadratic and logarithmic operation counts and implement a correctly specified binary search.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `software-engineering-data-structures`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Algorithms and Big O
 
-## Why the concept exists
-An operation that is harmless for one thousand records can be infeasible for millions. Counting repeated work exposes growth patterns that a small timing demo may hide.
+## Analyze growth before optimizing code
 
-## Real-world motivation
-Pairwise similarity over n embeddings can require n squared comparisons or storage, while selecting a small top-k list has different costs. Understanding input dimensions prevents accidental dense allocations.
+Two feature-search algorithms may both return the right answer on ten rows. One examines every row; the other repeatedly halves a sorted search interval. At a million rows, the difference may dominate runtime. Algorithm analysis studies how a cost grows with input size under an explicit model. It helps you choose a scalable approach before relying on a profiler to tune implementation constants.
 
-## Intuitive explanation
-Count how many times the important step repeats as the input grows. A constant multiplier matters in practice, but doubling a quadratic problem is more dangerous than doubling a linear one.
+You will distinguish asymptotic bounds from timing, count pairwise work and memory, implement binary lower bound with an invariant, compare it with library implementations, and design meaningful benchmarks. You should know lists, loops, functions and basic data structures.
 
-### Guided teaching lab
+## What Big O actually says
 
-Complexity predicts how work grows with input size. It is not a stopwatch reading, and it must name the resource, assumptions and case being bounded.
+Let $n$ be an input size (for example the number of records) and $T(n)$ a nonnegative cost in a specified model (for example comparisons in the worst case). We write $T(n)=O(g(n))$ when there are constants $c>0$ and $n_0$ such that
 
-## Detailed theory
-Big O is an asymptotic upper bound, not an equality or a synonym for worst case. State which case and resource are analyzed. A linear scan can be best-case constant and worst-case linear. Binary search needs sorted random-access data; sorting solely for one lookup adds a preprocessing cost that must be included. Space complexity includes auxiliary arrays and output size separately. Vectorization changes constants and execution location but does not remove pairwise quadratic work. Benchmark realistic distributions with warmup and repeated runs; interpreter overhead and memory traffic can dominate small cases.
+$$
+0\leq T(n)\leq c\,g(n)\qquad\text{for all }n\geq n_0.
+$$
 
-### Guided teaching lab
+Big O is an eventual upper bound, not an equality of functions or a synonym for worst case. You must state whether the cost is worst-case, average under a stated distribution, amortized, or best-case. A tight growth class is often expressed with $\Theta(g(n))$ (both upper and lower asymptotic bounds). If $T(n)=3n+5$, then for n at least one, $3n+5\leq8n$, so c=8 and n0=1 prove O(n). It is also O(n squared), but that looser bound is less informative.
 
-lower_bound maintains a half-open interval of candidate positions. Comparing the midpoint removes half the remaining candidates on a sorted random-access sequence. The returned insertion index may equal length; membership needs a bounds check. Sorting for one lookup has an additional preprocessing cost.
+| Growth | Example cost model |
+|---|---|
+| O(1) | Index access in a Python list |
+| O(log n) | Binary search comparisons in sorted random-access data |
+| O(n) | Full linear scan |
+| O(n log n) | Comparison sorting under a suitable worst-case algorithm |
+| O(n squared) | Every pair of n observations |
+| O(2 to the n) | Exploring all subsets without pruning |
 
-## Mathematical formulation
-An all-pairs loop over unordered distinct items has $n(n-1)/2$ pairs. Binary search halves a candidate interval, so after k steps its length is at most about $n/2^k$; reaching one candidate requires k proportional to $\log_2n$.
+A linear scan's best case can be one comparison, its worst n comparisons. The expected comparison count depends on the input and search distribution. An algorithm can be asymptotically faster but slower for small inputs because of overhead, data layout, memory locality or device transfers. Vectorization may change constants and execution hardware without changing the mathematical amount of pairwise work.
 
-## Explanation of every symbol
-n is input count and k iteration count. The pair formula excludes self-pairs and counts each unordered pair once. Logarithmic analysis assumes constant-cost indexed access and comparison.
+## Worked pair count and memory estimate
 
-## Step-by-step derivation
+To compare every unordered pair of distinct observations, the first observation pairs with n-1 others, the next with n-2 remaining ones, and so on. Each pair is counted once. Let P be the number of pairs:
+
+$$
+P=\sum_{i=1}^{n-1}i=\frac{n(n-1)}{2}.
+$$
+
+For n=10, P=45. For n=20, P=190, a little more than four times 45 for this small input. The leading quadratic term dominates as n grows. A full pairwise matrix includes all n-by-n positions (including diagonal and both directions), so its raw float64 memory is $8n^2$ bytes. At n=10,000, that is 800,000,000 bytes (800 MB decimal, about 763 MiB), before any input, temporary buffers or process overhead. You may only need a subset, streaming reduction, blockwise calculation or approximation; choose according to the problem contract.
+
+### Check abstract work counts without a large allocation
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+for n in [10, 20]:
+    pairs = sum(range(n))
+    print(n, pairs, n * (n - 1) // 2)
+print("dense bytes:", 10_000 ** 2 * 8)
+```
+
+**Expected stdout:**
+
+```text
+10 45 45
+20 190 190
+dense bytes: 800000000
+```
+
+The sum counts the same triangular sequence as the derivation. The memory estimate is integer arithmetic; no dense 10,000-by-10,000 array is allocated.
+
+## Binary search: the lower-bound contract
+
+Given a nondecreasing sequence of comparable values, lower bound returns the first position i whose value is at least the target, or the sequence length if none exists. This works with duplicates and provides an insertion position. Do not silently apply it to unsorted data. Sorting just to perform one lookup may cost more than scanning; include preprocessing when comparing full workflows.
+
+Use a half-open interval [lo, hi), where hi is excluded. The invariant is: all positions before lo are strictly less than target; all positions at or after hi are at least target. The unknown region lies between them. Initially lo=0, hi=n, so both excluded regions are empty. At each step choose `mid = (lo + hi) // 2`. If the middle value is below target, every position through mid is too small, so set lo=mid+1. Otherwise the middle position may be the first qualifying one, so set hi=mid. The interval strictly shrinks and cannot shrink below zero. When lo=hi, the invariant implies the returned boundary.
+
+```text
+values:   1    3    3    7
+index:    0    1    2    3    4 (end)
+target:   3
+[lo,hi) = [0,4)   mid=2, value=3 -> hi=2
+[lo,hi) = [0,2)   mid=1, value=3 -> hi=1
+[lo,hi) = [0,1)   mid=0, value=1 -> lo=1
+[lo,hi) = [1,1)   done, first 3 at index 1
+```
+
+A nonempty interval of width w shrinks to at most floor(w/2) on each iteration. After k comparisons its width is at most $\lfloor n/2^k\rfloor$. For n positive, at most $\lfloor\log_2 n\rfloor+1$ iterations suffice to make this zero. For n=1024 this bound is 11 comparisons (some paths take 10), not an assertion that all cases take exactly ten. Auxiliary search state is constant-size under a fixed-word index model. A Python list insertion at the found position can still be O(n), because it may shift a suffix.
+
+### Implement lower bound and trace its decisions
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def lower_bound(values, target):
+    lo, hi = 0, len(values)
+    trace = []
+    while lo < hi:
+        mid = (lo + hi) // 2
+        trace.append((lo, hi, mid))
+        if values[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo, trace
+
+position, trace = lower_bound([1, 3, 3, 7], 3)
+print(position, trace)
+print(lower_bound([], 2)[0])
+print(lower_bound([1, 3], 5)[0])
+```
+
+**Expected stdout:**
+
+```text
+1 [(0, 4, 2), (0, 2, 1), (0, 1, 0)]
+0
+2
+```
+
+The trace shows every interval and midpoint. Equality takes the hi branch to find the first duplicate. Empty input returns zero without indexing. An above-range target returns the length. This teaching implementation stores a trace of O(log n) entries; omit trace collection to obtain the constant auxiliary search state described above.
+
+### Compare standard bisect and NumPy searchsorted
+
+**Requires:** numpy.
+
+```python
+from bisect import bisect_left
+import numpy as np
+
+values = [1, 3, 3, 7]
+queries = [0, 3, 4, 8]
+positions = [bisect_left(values, q) for q in queries]
+array_positions = np.searchsorted(np.array(values), np.array(queries), side="left")
+print(positions)
+print(array_positions.tolist())
+assert positions == array_positions.tolist() == [0, 1, 3, 4]
+```
+
+**Expected stdout:**
+
+```text
+[0, 1, 3, 4]
+[0, 1, 3, 4]
+```
+
+bisect_left finds the first insertion boundary in an ordered sequence. NumPy searchsorted applies the corresponding sorted-array operation to a batch of queries. Both agree for these finite integers. NumPy has documented dtype and NaN ordering rules; do not generalize this simple contract to arbitrary incomparable objects.
+
+## Performance evidence is a separate experiment
+
+Count relevant operations and state preconditions first. Then benchmark representative inputs using consistent environment, dtype, size, warm-up and repeated measurements. Include sorting/preprocessing and transfer costs if required in the real workflow. Use `time.perf_counter()` for local elapsed time and report repeated measurements rather than one tiny timing. If the computation is asynchronous, synchronize appropriately. Profile memory peaks separately from raw array estimates. A better asymptotic bound does not guarantee a fixed speedup or identical numeric outputs.
+
+## Practice with full solutions
+
+### 1. Membership from a lower bound
+
+Return whether a sorted list contains a target. Avoid indexing the sentinel position equal to the length.
+
+### Worked safe membership solution
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from bisect import bisect_left
+
+def contains(values, target):
+    i = bisect_left(values, target)
+    return i < len(values) and values[i] == target
+
+for values, target in [([1, 3, 3, 7], 3), ([1, 3], 8), ([], 1)]:
+    print(contains(values, target))
+```
+
+**Expected stdout:**
+
+```text
+True
+False
+False
+```
+
+The bound is checked before indexing, and short-circuit and prevents an out-of-range access. The input must already be sorted. Duplicates do not change the membership result.
+
+### 2. Compare scanning and sorting
+
+You have an unsorted list of n records and only one lookup. Should you sort solely to use binary search?
+
+**Solution.** A full scan costs O(n) comparisons in the worst case. Comparison sorting plus a single search ordinarily costs O(n log n) plus O(log n), so sorting solely for one lookup is not automatically advantageous. Repeated lookups may amortize preprocessing; a hash map can be another option under appropriate key and memory contracts.
+
+### 3. Calculate storage before building pairwise similarities
+
+For 50,000 embeddings, what is the raw size of a full float32 similarity matrix?
+
+**Solution.** There are 50,000 squared = 2,500,000,000 elements. Four bytes per element gives 10,000,000,000 bytes, or 10 GB decimal. This excludes inputs, metadata and temporary buffers. If only nearest neighbors are needed, evaluate a blockwise/top-k or suitable indexed approach rather than allocating the entire matrix blindly.
+
+### 4. ML mini-project: compare search methods
+
+**Worked plan.** Generate a sorted synthetic array with known duplicate positions and queries below, within and above its range. Verify a scratch lower bound and bisect/searchsorted against hand-derived cases. Count comparisons for several lengths, then time separately with repeated queries and consistent setup. If a real dataset is unsorted, include its sorting cost. Record input sizes, case assumptions, dtype and runtime. Estimate any pairwise matrix bytes without allocating an oversized matrix. Report correctness and timing separately; do not invent benchmark results.
+
+## Interview and revision
+
+- Big O describes an eventual upper bound under a stated cost and case; tightness is a separate claim.
+- The lower-bound invariant excludes impossible positions and guarantees the first qualifying index on termination.
+- Binary search requires sorted random access and does not make list insertion logarithmic.
+- Pair counts and dense matrix output sizes grow quadratically; vectorization does not remove that growth.
+- Benchmark the end-to-end contract and preserve correctness and memory budgets.
+
+References: [bisect](https://docs.python.org/3/library/bisect.html), [NumPy searchsorted](https://numpy.org/doc/stable/reference/generated/numpy.searchsorted.html), [Python sorting HOWTO](https://docs.python.org/3/howto/sorting.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-algorithms-and-big-o-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 For pairs, item zero pairs with n-1 later items, then n-2 and so on. Sum the arithmetic sequence. For binary search, maintain a half-open interval [lo,hi), compare its midpoint and discard the impossible half. The interval length decreases each iteration, establishing termination and logarithmic comparison growth.
 
 ### Guided mathematical steps
@@ -61,15 +230,21 @@ $$P(10)=10(9)/2=45$$
 
 $$n/2^k\le1\Longrightarrow k\ge\log_2n$$
 
-## Solved numerical example
+### Solved numerical example
+
 Ten items create forty-five unordered pairs. A sorted 1024-entry array can be narrowed through about ten halving steps. Doubling n multiplies the dominant pair count by roughly four, but adds roughly one halving step.
 
 ### Guided teaching lab
 
 For [1,3,3,7], target three starts [lo,hi)=[0,4). Midpoint two holds three, so hi=2; midpoint one also holds three, so hi=1; midpoint zero holds one, so lo=1. Return one, the first legal insertion position. Ten elements create forty-five unordered distinct pairs.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Search input is sorted under the same comparison rule and remains unchanged during the operation. Numeric memory uses eight-byte elements in the example.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def lower_bound(values,target):
@@ -85,27 +260,6 @@ assert lower_bound([1,3],5)==2
 assert 10*9//2==45
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `lower_bound(values, target)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `(lo, hi)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Repeat while `lo < hi` is true. The body must make progress toward a stopping condition or use an intentional bound.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `mid`. This expression uses `floor-divide` on `lo + hi` and `2`; grouping and shapes determine the mathematical operation.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `lo`. This expression uses `add` on `mid` and `1`; grouping and shapes determine the mathematical operation.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `hi`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 7: Return `lo` to the caller and stop this function call; later statements in this call do not run.
-- Line 8: Check the independently stated condition `lower_bound([1, 3, 3, 7], 3) == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 9: Check the independently stated condition `lower_bound([], 2) == 0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 10: Check the independently stated condition `lower_bound([1, 3], 5) == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 11: Check the independently stated condition `10 * 9 // 2 == 45`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 values = np.array([1, 3, 3, 7])
@@ -115,94 +269,9 @@ bytes_dense = n * n * 8
 assert bytes_dense == 8000000
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `values`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Require the stated exact elementwise values and shape; this is a behavioral check.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `n`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `bytes_dense`. This expression uses `multiply` on `n * n` and `8`; grouping and shapes determine the mathematical operation.
-- Line 6: Check the independently stated condition `bytes_dense == 8000000`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Python bisect_left is a tested lower-bound implementation. Its search is logarithmic in comparisons, while inserting into a Python list still shifts a suffix and is linear.
-
 ```python
 from bisect import bisect_left
 a=[1,3,3,7]
 assert bisect_left(a,3)==1 and bisect_left(a,8)==4
 assert a==[1,3,3,7]
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from bisect import bisect_left` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `a`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Check the independently stated condition `bisect_left(a, 3) == 1 and bisect_left(a, 8) == 4`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check the independently stated condition `a == [1, 3, 3, 7]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Scratch and standard primitives agree on duplicates, empty input and out-of-range insertion positions. The dense-memory calculation states bytes only and excludes other arrays and allocator overhead.
-
-## Visualization
-```text
-problem contract -> invariant / procedure -> operation and memory counts -> edge tests -> realistic timing
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Write expected input sizes and dominant dimensions next to an algorithm choice. Avoid forming complete pairwise matrices when a blocked or approximate strategy meets the task.
-
-## Assumptions
-Search input is sorted under the same comparison rule and remains unchanged during the operation. Numeric memory uses eight-byte elements in the example.
-
-## Advantages
-Complexity reasoning identifies scaling risks independent of a particular machine and guides where profiling is most valuable.
-
-## Limitations
-Asymptotics omit constants, caches, parallelism and distribution. A theoretically better algorithm can be slower on small practical inputs.
-
-## Common mistakes
-Calling every nested loop quadratic without examining bounds, ignoring sorting cost, assuming vectorization changes growth order and confusing logarithmic search with logarithmic insertion lead to bad estimates.
-
-### Guided teaching lab
-
-Big O is an upper bound, not automatically an equality or worst-case label. bisect search is logarithmic but inserting into a list still shifts a suffix. Vectorizing a pairwise matrix does not eliminate its quadratic storage.
-
-## Comparison with alternatives
-Hash lookup has different average-case assumptions and memory tradeoffs. Sequential scans can be efficient for small contiguous arrays despite linear comparison count.
-
-## Coding exercises
-Implement membership from lower_bound. Answer: compute the returned position, check it is below length and compare that element with the target. Do not index before the bounds check.
-
-### Guided teaching lab
-
-Implement contains using lower_bound. Hint 1: position may equal len(values). Hint 2: check the bound before indexing. Worked solution: `position<len(values) and values[position]==target`; target eight returns position four and False, while target three returns one and True. Empty input returns False safely.
-
-## Mathematical exercises
-What happens to an n-by-n float64 matrix at n=10000? Answer: it needs 100000000*8=800000000 bytes before overhead, roughly 800 decimal MB.
-
-## Quiz with answer explanations
-Does Big O by itself report exact seconds on a machine? A: yes; B: no. Answer B. It bounds asymptotic growth under a stated cost model.
-
-## Real-world mini-project
-Build a search and pairwise-memory worksheet with scratch lower_bound, library equality and measured workloads. Deliver best/worst assumptions, memory estimates and benchmark environment records.
-
-## Interview questions
-Why maintain an invariant? Answer: it defines what remains possible and supports correctness. Why include output memory? Answer: producing a large result can dominate even an efficient procedure.
-
-## Revision summary
-Specify the operation, prove the procedure and count growth before timing. Include preprocessing, memory and case assumptions.
-
-## Further reading
-- [Python bisect](https://docs.python.org/3/library/bisect.html).
-- [NumPy searchsorted](https://numpy.org/doc/stable/reference/generated/numpy.searchsorted.html).

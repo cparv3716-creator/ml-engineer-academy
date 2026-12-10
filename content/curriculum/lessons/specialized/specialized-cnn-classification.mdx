@@ -1,50 +1,177 @@
 ---
 id: specialized-cnn-classification
-title: "CNN image classification: from tensor contract to held-out report"
+title: "CNN classification"
 status: published
 ---
 
-# CNN image classification: from tensor contract to held-out report
-
-## Introduction
-Image classification predicts one or more labels for an image. A CNN pipeline combines decoding, preprocessing, learned features and a prediction head. Its evaluation must reflect subjects and acquisition conditions rather than treating every file as independent.
-
-## Learning objectives
-- `specialized-cnn-classification-apply`: build a CPU-sized classifier specification, align logits and labels and design group-safe evaluation and error analysis.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `deep-learning-cnn`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# CNN classification
 
-## Why the concept exists
-A sequence of convolutional features needs a task head and training objective before it becomes a classifier. Correctly split data and compatible preprocessing determine whether its measured accuracy describes useful generalization.
+## 1. From pixels to a class decision
 
-## Real-world motivation
-A factory may classify parts as acceptable or defective. Images of the same physical part taken seconds apart should not appear across train and test sets, or the model may recognize acquisition conditions instead of defects.
+A factory inspection model receives a photo and predicts “acceptable” or “defective.” A convolutional trunk extracts local features; a pooling operation summarizes their spatial layout; a classifier head maps feature vectors to class logits. The entire pipeline includes decoding, preprocessing, labels, a compatible loss and held-out evaluation. A high test score on nearly duplicate photos of the same physical part is not evidence of generalization to new parts.
 
-## Intuitive explanation
-The convolutional trunk extracts spatial evidence; pooling summarizes it; the head compares class scores. The final label is a decision made from those scores, not proof that the relevant object was inspected.
+You will learn the full tensor path, derive global pooling and cross entropy, distinguish exclusive and multilabel tasks, train a tiny classifier on independently grouped synthetic data, compare a baseline, inspect error slices and avoid deployment shortcuts. Review the CNN and convolution lessons. All data below are locally generated stripes, not industrial defect images.
 
-### Guided teaching lab
+```text
+N x C x H x W input -> conv / activation / downsampling -> N x F x U x V
+ -> global average pool -> N x F -> linear head -> N x K logits -> loss / predicted class
+```
 
-A classifier turns spatial evidence into class scores. Global pooling summarizes each learned feature channel, and a head maps those summaries to the declared classes.
+For a real dataset, decide what one sample represents (whole image, region, subject), what the label means, whether classes are exclusive, and how split groups relate. Keep images of the same subject/scene/acquisition session together across train, validation and test. Use training-only augmentation, applying geometric changes consistently to relevant labels; don't rotate an orientation-sensitive class by 90 degrees and keep the old label. Validation/test use deterministic transforms except under a declared test-time augmentation protocol. Fit learned normalization on training data or use the pretrained checkpoint's specified transforms.
 
-## Detailed theory
-For exclusive classes, use a vector of logits and categorical cross entropy. For independent labels, use separate logits and a binary objective. Input scaling and channel order must match training. Augmentation belongs in the training branch and must preserve labels; validation transformations should be deterministic unless evaluating an explicit test-time augmentation protocol. Global average pooling aggregates each feature channel, reducing head parameters compared with flattening every location. Class imbalance requires per-class metrics and potentially loss/threshold policies. Inspect failures by camera, lighting, class and subject, including out-of-distribution examples.
+## 2. Shape and math of the classification head
 
-### Guided teaching lab
+Let $H_{icuv}$ denote feature activation at image i, channel c, spatial row u and column v in a tensor shape `(N,F,U,V)`. Global average pooling (GAP) averages over only the spatial dimensions:
 
-Exclusive classes use coupled logits/cross entropy; independent labels require a different binary-output interpretation. Match channel order and scaling. Training augmentation must preserve labels, while validation uses a declared deterministic or test-time-augmentation procedure.
+$$g_{ic}=\frac{1}{UV}\sum_{u=1}^{U}\sum_{v=1}^{V}H_{icuv}.$$
 
-## Mathematical formulation
-For channel feature map $H_{icuv}$, global average pooling gives $g_{ic}=(UV)^{-1}\sum_{u,v}H_{icuv}$. A linear head produces $z_i=Wg_i+b$ and exclusive-class probabilities are softmax of z.
+The output has shape `(N,F)`. The original one-channel map $\begin{bmatrix}1&3\\5&7\end{bmatrix}$ pools to $(1+3+5+7)/4=4$. A second channel filled with 2 pools to 2. For K classes a linear head with $W\in\mathbb R^{K\times F}$, bias $b\in\mathbb R^K$ produces
 
-## Explanation of every symbol
-i indexes images, c channels, u,v spatial positions and U,V spatial dimensions. g is the pooled vector, W,b the classifier head and z class scores. Pooling averages spatial evidence but does not guarantee correct localization.
+$$z_{ik}=\sum_{c=1}^{F}W_{kc}g_{ic}+b_k.$$
 
-## Step-by-step derivation
+K output scores per image, with K(F+1) parameters. For F=16,K=3, count 16·3+3=51. A flattened 16×8×8 map would use 3075 head parameters for 3 classes (16·8·8·3+3). GAP reduces the head's memory and dependence on spatial resolution, but may discard location, and does not guarantee the network has learned object-specific evidence.
+
+For exclusive labels $y_i\in\{0,\dots,K-1\}$, define softmax and negative log likelihood:
+
+$$p_{ik}=\frac{e^{z_{ik}}}{\sum_{j=1}^{K}e^{z_{ij}}},\quad \ell_i=-\log p_{i,y_i}.$$
+
+Subtract max logit in exponentials to compute safely; equivalent stable cross entropy is $\operatorname{logsumexp}(z_i)-z_{i,y_i}$. With g=4, two weights 1,-1 and zero bias, logits [4,-4]. Probability for first class is $1/(1+e^{-8})\approx0.999665$, and loss for first label is $\log(1+e^{-8})\approx0.0003354$. If actual class is second, loss is about 8.000335. A high softmax value need not be calibrated confidence, especially under shifts. For multiple independent labels (e.g., scratches and discoloration may both occur), use K independent logits and binary targets of shape `(N,K)`, sigmoid/BCE-with-logits rather than forcing softmax competition. Use a validation-selected threshold for each relevant decision. PyTorch `CrossEntropyLoss` takes raw logits and integer class indices; do not apply softmax first.
+
+## 3. Evaluate predictions with the right unit
+
+The confusion matrix $M_{ab}$ counts true class a predicted as b. Accuracy = diagonal sum divided by total. Class-k precision = $M_{kk}/\sum_a M_{ak}$ (predicted k denominator), recall = $M_{kk}/\sum_b M_{kb}$ (true k denominator). Define behavior when denominator zero; never silently count an absent class as perfect. Macro F1 averages per-class harmonic means. For true rows `[[90,5],[4,1]]`, accuracy 91/100, minority recall 1/5=0.2 and precision 1/6; minority F1 is $2/(2+5+4)=2/11\approx0.182$ using 2TP/(2TP+FP+FN). The apparently high accuracy conceals weak defect detection. Report per-class counts, confusion matrix, uncertainty at group level, and errors by acquisition, background and lighting. If probability calibration matters, measure reliability and choose thresholds on validation, not test. For high-stakes use, include domain-specific review and deployment safeguards.
+
+## 4. Execute from hand calculation to a learned model
+
+### Standard library: pooling and stable probabilities
+
+No dependencies. Retain the original feature map, two logits and normalized probabilities. Evaluate both possible labels. Stable softmax subtracts max score before exponentiating.
+
+```python
+import math
+feature=[[1.,3.],[5.,7.]];g=sum(map(sum,feature))/4
+z=[g,-g];m=max(z);e=[math.exp(x-m) for x in z];p=[x/sum(e) for x in e]
+loss=[m+math.log(sum(e))-x for x in z]
+print('pooled',g,'logits',z,'probability',[round(x,6) for x in p])
+print('loss if label 0/1',[round(x,6) for x in loss])
+assert g==4 and abs(sum(p)-1)<1e-12
+print('16-to-3 head parameters',16*3+3)
+```
+
+**Expected output (verified locally):**
+
+    pooled 4.0 logits [4.0, -4.0] probability [0.999665, 0.000335]
+    loss if label 0/1 [0.000335, 8.000335]
+    16-to-3 head parameters 51
+
+The loss strongly penalizes a confident wrong class. The high score is a consequence of chosen weights, not measured calibration. In a model, gradients adjust these weights and earlier features from labeled data.
+
+### Native PyTorch: group-separated training with an explicit baseline
+
+Requires PyTorch, NumPy, Matplotlib and scikit-learn. Create 60 independent generation groups, each with a common brightness/noise setting and four images (two horizontal, two vertical stripe patterns). Offset and amplitude vary independently; same group never crosses split. Each image is 16x16, one channel, float32. Groups 0–35 train, 36–47 validation, 48–59 test. Labels 0=horizontal bands (change along rows), 1=vertical bands (change along columns). This task is deliberately easy and synthetic; it tests pipeline wiring, not real classification. Compare a majority-class baseline and small CNN with one convolution, ReLU, GAP and two-class head. Fix seed, use mini-batch Adam, choose checkpoint on validation accuracy (tie retains earliest). Plot actual loss/accuracy and held-out confusion matrix. Do not tune on test.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import torch
+from torch import nn
+from sklearn.metrics import confusion_matrix,classification_report
+import matplotlib.pyplot as plt
+torch.manual_seed(23);rng=np.random.default_rng(23)
+images=[];labels=[];groups=[];rows,cols=np.indices((16,16))
+for group in range(60):
+    base=rng.uniform(.2,.55);noise=rng.uniform(.03,.12)
+    for label in [0,0,1,1]:
+        phase=rng.integers(0,4);axis=rows if label==0 else cols
+        stripe=((axis+phase)//2)%2;img=np.clip(base+.35*stripe+rng.normal(0,noise,(16,16)),0,1)
+        images.append(img);labels.append(label);groups.append(group)
+X=torch.tensor(np.array(images),dtype=torch.float32)[:,None];y=torch.tensor(labels);g=np.array(groups)
+tr=g<36;va=(g>=36)&(g<48);te=g>=48
+assert not(set(g[tr])&set(g[va]) or set(g[tr])&set(g[te]) or set(g[va])&set(g[te]))
+model=nn.Sequential(nn.Conv2d(1,8,3,padding=1),nn.ReLU(),nn.AdaptiveAvgPool2d(1),nn.Flatten(),nn.Linear(8,2))
+opt=torch.optim.Adam(model.parameters(),lr=.02);loss_fn=nn.CrossEntropyLoss();history=[];best=-1;state=None
+xt,yt=X[tr],y[tr]
+for epoch in range(25):
+    model.train();total=0.
+    for idx in torch.randperm(len(xt)).split(24):
+        opt.zero_grad();loss=loss_fn(model(xt[idx]),yt[idx]);loss.backward();opt.step();total+=loss.item()*len(idx)
+    model.eval()
+    with torch.no_grad():acc=(model(X[va]).argmax(1)==y[va]).float().mean().item()
+    history.append((total/len(xt),acc))
+    if acc>best:best=acc;best_epoch=epoch+1;state={k:v.detach().clone() for k,v in model.state_dict().items()}
+model.load_state_dict(state);model.eval()
+with torch.no_grad():pred=model(X[te]).argmax(1).numpy()
+truth=y[te].numpy();majority=int(torch.bincount(yt).argmax());cm=confusion_matrix(truth,pred,labels=[0,1])
+print('samples train/val/test',int(tr.sum()),int(va.sum()),int(te.sum()))
+print('model input',tuple(X.shape),'parameters',sum(p.numel() for p in model.parameters()))
+print('selected epoch',best_epoch,'validation accuracy',round(best,4),'majority test accuracy',round(float((truth==majority).mean()),4))
+print('test accuracy',round(float((truth==pred).mean()),4),'confusion',cm.tolist())
+print(classification_report(truth,pred,labels=[0,1],target_names=['horizontal','vertical'],zero_division=0,digits=3))
+assert cm.sum()==int(te.sum())
+fig,ax=plt.subplots(1,3,figsize=(9,3));ax[0].imshow(X[0,0],cmap='gray',vmin=0,vmax=1);ax[0].set_title('horizontal sample');ax[0].axis('off')
+ax[1].plot(np.arange(1,26),np.array(history)[:,0],label='train loss');ax[1].plot(np.arange(1,26),np.array(history)[:,1],label='val accuracy');ax[1].set_xlabel('epoch');ax[1].legend(fontsize=8)
+ax[2].imshow(cm,cmap='Blues');ax[2].set_xticks([0,1]);ax[2].set_yticks([0,1]);ax[2].set_xlabel('predicted');ax[2].set_ylabel('true');ax[2].set_title('test confusion')
+for i in range(2):
+    for j in range(2):ax[2].text(j,i,int(cm[i,j]),ha='center',va='center',color='white' if cm[i,j]>cm.max()/2 else 'black')
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    samples train/val/test 144 48 48
+    model input (240, 1, 16, 16) parameters 98
+    selected epoch 4 validation accuracy 1.0 majority test accuracy 0.5
+    test accuracy 0.9792 confusion [[24, 0], [1, 23]]
+                  precision    recall  f1-score   support
+    
+      horizontal      0.960     1.000     0.980        24
+        vertical      1.000     0.958     0.979        24
+    
+        accuracy                          0.979        48
+       macro avg      0.980     0.979     0.979        48
+    weighted avg      0.980     0.979     0.979        48
+
+The split masks are constructed by group before fitting, and the intersection assertion prevents same-group leakage. Training uses raw logits and long class labels; `model.eval()` plus no-grad evaluation disables training behavior and gradient tracking. The clone of weights at best validation epoch prevents later updates from mutating the selected checkpoint. Test runs only after restoration. Note the synthetic majority baseline is 0.5 by balanced construction. The learned result is an actual local measurement on simple stripes. It does not establish performance on novel cameras or complex scenes. A controlled 90-degree rotation swaps stripe class semantics; do not use it as label-preserving augmentation. To assess acquisition shift, add a separately predeclared test group distribution and do not tune to its outcome.
+
+## 5. Deployment and diagnostic checklist
+
+Record input resolution, color, layout, scaling/normalization, class order, output semantics and threshold rules with checkpoint. Verify shape `(N,K)` and target dtype/values; test single and batched inference agreement with eval mode. Group splits before learning preprocessing. Keep training and validation transforms distinct. Measure per-class metrics, group-level uncertainty and slices for illumination, sensor, background, subject and rare classes. Use a simple baseline and investigate failure examples; saliency may help diagnosis but does not prove causal localization. Image classification gives an image-level target. Object detection predicts boxes and instance labels; segmentation predicts pixel labels. High classification accuracy alone cannot certify either localization task.
+
+## 6. Exercises with complete solutions
+
+**1. Shape.** Feature maps `(12,32,7,9)`. GAP averages last two axes -> `(12,32)`. Five-class head has `32*5+5=165` params and logits `(12,5)`; labels shape `(12,)` integer IDs 0–4 for exclusive classes. Update mapping along with head.
+
+**2. Numerical cross entropy.** Logits [2,0], true class 1 (second). $\ell=\log(e^2+1)-0=2+\log(1+e^{-2})\approx2.126928$. If true class 0, loss 0.126928. Hint: subtract max logit before exponentiating.
+
+**3. Debug.** A training loop uses softmax then CrossEntropyLoss. CE already applies log-softmax to raw scores; passing probabilities changes the objective. Remove softmax for training, use it only to obtain probabilities if needed at inference. For multilabel targets instead BCEWithLogits and independent thresholds.
+
+**4. Leakage.** Ten repeated photos of each part were randomly split and test score is 99%. Reassign all photos from a part to one group; fit preprocessing on training only, select model on validation groups and report held-out part metrics. Investigate performance decrease rather than treating random-file test score as final evidence.
+
+**5. Metric.** Confusion rows `[[90,5],[4,1]]`: accuracy 91%, minority recall 1/5=.2, precision 1/6≈.1667, F1 2/11≈.1818. Model misses four of five minority cases. Report this even if majority accuracy is high.
+
+**6. Mini-project.** Extend the training cell with a predeclared brightness/noise-shift group test, deterministic transforms and saved class mapping. Fit baseline and model on original train, select using original validation, then evaluate both original held-out and shifted groups once. Present confusion matrices, errors, parameter count and measured latency on stated CPU. The included cell solves the core end-to-end synthetic training and test experiment; the extension tests robustness rather than promising a particular score.
+
+**Interview:** Why GAP? It reduces head dimensionality/parameters but may discard location. Why separate exclusive and multilabel loss? Different label constraints. Why group split? To avoid repeated-scene shortcuts. Does classification prove localization? No. **Revision:** align shapes/loss/labels, fit only training groups, restore validation-selected checkpoint, test held-out and inspect per-class errors.
+
+## References
+
+- [PyTorch adaptive pooling](https://docs.pytorch.org/docs/stable/generated/torch.nn.AdaptiveAvgPool2d.html)
+- [PyTorch CrossEntropyLoss](https://docs.pytorch.org/docs/stable/generated/torch.nn.CrossEntropyLoss.html)
+- [Scikit-learn classification metrics](https://scikit-learn.org/stable/modules/model_evaluation.html#classification-metrics)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-cnn-classification-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Compute feature maps with shared convolutions and activations. Average every channel over its spatial positions, retaining one scalar per channel. Apply a dense head to obtain class logits. Compare the logit vector with the observed class using a stable loss, then evaluate decisions on a held-out group-separated set.
 
 ### Guided mathematical steps
@@ -61,15 +188,21 @@ $$z=(h,-h)=(4,-4)$$
 
 $$p_0=1/(1+e^{-8})$$
 
-## Solved numerical example
+### Solved numerical example
+
 A 2-by-2 feature map [[1,3],[5,7]] pools to four. With two class-head weights [1,-1] and zero biases, logits are [4,-4]. The positive class score is larger, but confidence still needs calibration and shifted-data checks.
 
 ### Guided teaching lab
 
 Feature map [1,3;5,7] sums sixteen and averages to four. Head weights [1,-1] give logits [4,-4]. Stable softmax uses exponents [1,exp(-8)], strongly favoring class zero. That numerical concentration is not proof of real-world calibration.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Labels refer to the entire image and the task permits the chosen augmentations. Subject IDs and acquisition metadata are available for meaningful splits.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import math
@@ -81,23 +214,6 @@ p = [v / sum(e) for v in e]
 assert pooled == 4 and p[0] > 0.99 and (abs(sum(p) - 1) < 1e-12)
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import math` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `feature`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `pooled`. This expression uses `divide` on `sum(map(sum, feature))` and `4`; grouping and shapes determine the mathematical operation.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `logits`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `e`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `p`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 7: Check the independently stated condition `pooled == 4 and p[0] > 0.99 and (abs(sum(p) - 1) < 1e-12)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 H = np.array([[[[1.0, 3.0], [5.0, 7.0]], [[2.0, 2.0], [2.0, 2.0]]]])
@@ -107,100 +223,3 @@ train_subjects = {'s1', 's2'}
 test_subjects = {'s3'}
 assert train_subjects.isdisjoint(test_subjects)
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `H`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `G`. Average over the stated axis or collection. Check whether the denominator counts rows, columns or observed values.
-- Line 4: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `train_subjects`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `test_subjects`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 7: Check the independently stated condition `train_subjects.isdisjoint(test_subjects)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-This untrained PyTorch CNN tests the complete shape path without data downloads. Real performance requires training and an independent dataset.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-import torch
-model=torch.nn.Sequential(torch.nn.Conv2d(3,4,3,padding=1),torch.nn.ReLU(),torch.nn.AdaptiveAvgPool2d(1),torch.nn.Flatten(),torch.nn.Linear(4,2))
-model.eval()
-with torch.no_grad(): logits=model(torch.zeros(2,3,16,16))
-assert logits.shape==(2,2) and torch.isfinite(logits).all()
-```
-
-### Guided code walkthroughs
-
-**Optional framework example 1: read before executing.**
-
-- Line 1: Execute `import torch` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `model`. Call `torch.nn.Sequential` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 3: Switch module training/evaluation behavior; gradient recording is controlled separately.
-- Line 4: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 5: Check the independently stated condition `logits.shape == (2, 2) and torch.isfinite(logits).all()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The arithmetic verifies pooling and score normalization. The optional model verifies two output logits per image; random weights do not constitute an image classifier with measured usefulness.
-
-## Visualization
-```text
-decode + fixed preprocessing -> convolutional trunk -> spatial pooling -> class logits -> decision
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Record preprocessing and class-name order in the artifact. Track per-class precision/recall, subject-level uncertainty and acquisition shifts. Compare with a simple feature or linear baseline.
-
-## Assumptions
-Labels refer to the entire image and the task permits the chosen augmentations. Subject IDs and acquisition metadata are available for meaningful splits.
-
-## Advantages
-CNNs exploit local structure and shared filters. Global pooling keeps the head compact and supports variable spatial feature sizes within model constraints.
-
-## Limitations
-Global labels do not teach precise object localization. Spurious backgrounds, near-duplicates and lighting shifts can dominate apparent performance.
-
-## Common mistakes
-Randomly splitting near-duplicate images, using training augmentation during validation unintentionally, mismatching label order and presenting saliency maps as causal explanations overstate reliability.
-
-### Guided teaching lab
-
-A random-network shape test is not an image-classification benchmark. A high softmax score on a shifted camera/domain can be wrong. Separate subjects/scenes to avoid near-duplicate leakage.
-
-## Comparison with alternatives
-Object detection predicts boxes and classes for instances; segmentation predicts pixel-level labels. Image classification supplies a coarser target and cannot be evaluated as either task.
-
-## Coding exercises
-Change the final head from two to five classes. Answer: preserve the pooled width and change the output width to five; update class mapping and target validation together.
-
-### Guided teaching lab
-
-Expand the optional head from two classes to five. Hint 1: pooled feature width remains four there. Hint 2: change only the output width plus class contract. Worked solution: Linear(4,5) returns five logits per image; update class mapping/targets and test per-class metrics after actual training.
-
-## Mathematical exercises
-A trunk has sixteen channels. How many parameters in a three-class linear head? Answer: 16*3+3=51, independent of feature-map height and width after global pooling.
-
-## Quiz with answer explanations
-Does high image-level classification accuracy prove correct localization? A: yes; B: no. Answer B. A model can exploit background cues without identifying the intended region.
-
-## Real-world mini-project
-Create synthetic stripe images with subject-like generation groups and an optional tiny CNN. Deliver deterministic generation, group-separated splits, a measured confusion matrix when trained and tests for preprocessing and class order.
-
-## Interview questions
-Why pool before a dense head? Answer: it reduces dimensionality and parameters. Why inspect backgrounds? Answer: they may be shortcuts correlated with labels.
-
-## Revision summary
-A classifier combines feature extraction, pooling, a compatible loss and an evaluation protocol. Shape correctness is necessary; representative held-out evidence establishes usefulness.
-
-## Further reading
-- [PyTorch vision transfer learning](https://docs.pytorch.org/tutorials/beginner/transfer_learning_tutorial.html).
-- [PyTorch adaptive pooling](https://docs.pytorch.org/docs/stable/generated/torch.nn.AdaptiveAvgPool2d.html).

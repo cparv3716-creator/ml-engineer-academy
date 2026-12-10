@@ -1,50 +1,228 @@
 ---
 id: deep-learning-tensorflow-and-keras
-title: "TensorFlow and Keras: model, loss and training contracts"
+title: "TensorFlow and Keras"
 status: published
 ---
 
-# TensorFlow and Keras: model, loss and training contracts
-
-## Introduction
-Keras supplies composable layers and a high-level training API; TensorFlow is one supported computational backend. The same model can also be trained with a custom differentiation loop. Knowing both interfaces helps distinguish framework convenience from the underlying learning algorithm.
-
-## Learning objectives
-- `deep-learning-tensorflow-and-keras-apply`: build a dense Keras model, align logits and labels and verify one TensorFlow gradient against hand calculation.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `python-oop-classes-and-objects`, `deep-learning-backpropagation-and-chain-rule`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# TensorFlow and Keras
 
-## Why the concept exists
-Standard training infrastructure repeats across models: batching, callbacks, metric tracking and validation. A high-level API reduces that repeated code while custom loops retain control for unusual objectives.
+## 1. Two ways to express a training algorithm
 
-## Real-world motivation
-A tabular classifier prototype can use fit for fast iteration, then a custom loop when it needs a task-specific optimization step. Whichever interface is used, validation data and preprocessing must have an explicit ownership boundary.
+Training a classifier involves repeatedly batching data, evaluating a network, calculating a loss, computing gradients and updating weights. Keras offers layers, models, loss functions, optimizers, metrics, callbacks and a high-level `fit` interface that coordinates these operations. TensorFlow is one computational backend supported by Keras 3; TensorFlow's `GradientTape` also allows a custom loop when the objective requires extra operations. Keras and TensorFlow are related, but they are not interchangeable names for every part of the stack.
 
-## Intuitive explanation
-A layer is a transformation with state. A model connects layers, compile chooses the training recipe, and fit repeatedly applies it. GradientTape is the lower-level notebook recording the operations needed to differentiate a scalar loss.
+This lesson traces a binary dense classifier from a hand calculation to Keras `compile`/`train_on_batch`/`fit`, explains TensorFlow autodiff, and verifies shapes, logits and checkpoint semantics. Review Python classes, the sigmoid and backpropagation. The core Python and NumPy cells require no framework. Native TensorFlow examples require TensorFlow and compatible Keras 3; TensorFlow was unavailable in the authoring environment, so their expected results are explicitly mathematical predictions, not measured outputs. A separate executed Keras example uses the installed PyTorch backend. No GPU, external service or pretrained model is needed for these small examples.
 
-### Guided teaching lab
+## 2. Model, layer, compile and fit
 
-Keras layers express the model; TensorFlow’s gradient tape differentiates the recorded computation. A logits-aware loss connects the output score with the intended classification target.
+A layer consumes a tensor and returns another. For a dense layer, let $X$ be a batch with shape $(n,d)$, $W$ a kernel of shape $(d,c)$, $b$ a bias vector of length $c$ and $Z=XW+b$ an output with shape $(n,c)$. Keras Dense stores the kernel input-by-output. This differs from PyTorch Linear's output-by-input storage, though both represent the same affine map. For four input features and three output units, parameters total $4\cdot3+3=15$. Specify an input shape or call a layer before inspecting parameters; layers can create them lazily when dimensions become known.
 
-## Detailed theory
-Keras 3 can use different backends; set the intended backend before importing keras. This lesson explicitly selects TensorFlow. Build input shapes before inspecting weights, because layer parameters may be created lazily. Dense kernels use input-by-output orientation. from_logits must agree with whether the model output already includes sigmoid or softmax. fit can accept validation data, but choosing a random split may be wrong for grouped or chronological records. Metrics are observations, not necessarily the differentiable objective. TensorFlow graph compilation can improve throughput but introduces tracing and shape considerations absent from the simple eager lab.
+| Operation | Role |
+|---|---|
+| `keras.Input(shape=(d,))` | declares per-example input width, excluding batch axis |
+| `keras.layers.Dense(c)` | affine output with c units; optional activation |
+| `keras.Sequential([...])` | connects layers in order |
+| `model.compile(...)` | configures optimizer, loss and metrics; does not train |
+| `model.fit(...)` | runs training batches, optionally validation and callbacks |
+| `model.evaluate(...)` | computes metrics/loss on specified data |
+| `model.predict(...)` or `model(x, training=False)` | inference |
 
-### Guided teaching lab
+Keras 3 supports different backends. Set `KERAS_BACKEND` before importing Keras in a fresh process. TensorFlow-specific operations such as `tf.GradientTape` are not automatically portable to other backends. A custom backend-portable layer can use `keras.ops` for tensor operations. Do not silently change the backend while claiming TensorFlow execution.
 
-Set the intended Keras backend before importing it. Dense parameters may be built lazily from input shape. The binary loss here consumes raw logits and applies stable sigmoid-cross-entropy internally. A manual GradientTape derivative and a compiled train_on_batch step serve different roles.
+## 3. One binary classifier by hand
 
-## Mathematical formulation
-For one dense unit, $z=xw+b$. Binary cross entropy from logits is $L=\log(1+e^z)-yz$, giving $\partial L/\partial w=(\sigma(z)-y)x$. An optimizer step subtracts the learning rate times this gradient.
+Preserve the original example: $x=2$, initial weight $w=0$, bias $b=0$, binary label $y=1$. The score is $z=xw+b$ and the probability is $p=\sigma(z)=1/(1+e^{-z})$. The model emits a raw score; binary cross entropy from logits for one target is
 
-## Explanation of every symbol
-x is one numeric input, w the kernel weight, b the bias, z the unbounded score, y a binary target and sigma the sigmoid function. L is one-example log loss. In batched training the framework reduction must specify which examples or elements are averaged.
+$$
+\ell=\log(1+e^z)-yz.
+$$
 
-## Step-by-step derivation
+The derivative of softplus is sigmoid, so
+
+$$
+\begin{aligned}\frac{d\ell}{dz}&=\frac{e^z}{1+e^z}-y=p-y,\\\frac{\partial\ell}{\partial w}&=(p-y)x,\\\frac{\partial\ell}{\partial b}&=p-y.\end{aligned}
+$$
+
+The second and third lines use the chain rule, with affine score derivatives $x$ and 1 respectively. Substitute $z=0$, $p=0.5$, $\ell=\log2\approx0.693147$. Gradients are $dw=(0.5-1)2=-1$ and $db=-0.5$. At learning rate $\eta=0.1$, simultaneous update gives $w=0.1,b=0.05$. New logit $2(0.1)+0.05=0.25$, probability about 0.562177, loss about 0.575939. These values give a precise fixture for framework integration. A batch mean divides the sum of gradients by the number of valid examples/elements as defined by the loss interface.
+
+### Pure Python and NumPy reference cells
+
+Both cells run independently on CPU. Use the cancellation-resistant logit loss rather than taking logarithms of rounded probabilities. NumPy retains shapes `(1,1)` for inputs, kernel and targets, and a one-dimensional bias; transpose/matrix product calculates a batch weight gradient.
+
+```python
+import math
+x,w,b,y=2.,0.,0.,1.
+z=x*w+b;p=1/(1+math.exp(-z))
+loss=max(0,z)-y*z+math.log1p(math.exp(-abs(z)))
+dw=(p-y)*x;db=p-y
+print(f"loss={loss:.6f} dw={dw:.6f} db={db:.6f}")
+w-=.1*dw;b-=.1*db
+z=x*w+b;p=1/(1+math.exp(-z))
+print(f"w={w:.6f} b={b:.6f} new probability={p:.6f}")
+```
+
+**Expected output (verified locally):**
+
+    loss=0.693147 dw=-1.000000 db=-0.500000
+    w=0.100000 b=0.050000 new probability=0.562177
+
+```python
+import numpy as np
+X=np.array([[2.]]);W=np.zeros((1,1));b=np.zeros(1);Y=np.array([[1.]])
+Z=X@W+b
+if Z.shape!=Y.shape:raise ValueError("targets and logits must align")
+P=1/(1+np.exp(-Z));res=P-Y
+dW=X.T@res/len(X);db=res.mean(axis=0)
+print("logit,target shapes:",Z.shape,Y.shape)
+print("loss:",round(float((np.logaddexp(0,Z)-Y*Z).mean()),6))
+print("gradients:",dW.tolist(),db.tolist())
+W-=.1*dW;b-=.1*db
+print("updated logit:",np.round(X@W+b,6).tolist())
+```
+
+**Expected output (verified locally):**
+
+    logit,target shapes: (1, 1) (1, 1)
+    loss: 0.693147
+    gradients: [[-1.0]] [-0.5]
+    updated logit: [[0.25]]
+
+For this fixed fixture sigmoid input is small, so the NumPy exponential is safe. For arbitrary large logits prefer a stable sigmoid implementation. Change target to 0: gradients become +1 and +0.5, updated logit -0.25. This is an easy regression test for sign conventions.
+
+## 4. Native TensorFlow custom gradient and Keras training step
+
+TensorFlow 2 eager mode records operations in `tf.GradientTape`. Trainable variables used inside the tape are automatically watched in this simple model. The tape is usually consumed by one `gradient` call; a persistent tape is a separate memory-heavy option. Gradients are aligned with the variable list and should be checked for disconnected `None` values. `apply_gradients` applies the chosen optimizer; `compile` configures the built-in training path. The code below checks both mechanisms independently using fresh zero-initialized models so we do not accidentally count two updates on one model.
+
+**Native dependency:** TensorFlow and Keras 3 in a compatible isolated environment. Set the backend before imports. This cell is syntax-checked but not executed locally because TensorFlow is unavailable. The printed values below are hand-derived expectations. Codex must run it in a compatible native CPU environment. No claim of TensorFlow training or gradient execution is made here.
+
+Runtime boundary: Optional native/framework environment: keras, tensorflow. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import os
+os.environ["KERAS_BACKEND"]="tensorflow"
+import keras
+import tensorflow as tf
+
+def make_model():
+    return keras.Sequential([keras.Input(shape=(1,)),keras.layers.Dense(
+        1,kernel_initializer="zeros",bias_initializer="zeros")])
+x=tf.constant([[2.]],dtype=tf.float32);y=tf.constant([[1.]],dtype=tf.float32)
+model=make_model()
+with tf.GradientTape() as tape:
+    z=model(x,training=True)
+    loss=tf.reduce_mean(tf.nn.sigmoid_cross_entropy_with_logits(labels=y,logits=z))
+grads=tape.gradient(loss,model.trainable_variables)
+print(f"loss={float(loss.numpy()):.6f} dw={float(grads[0].numpy()[0,0]):.6f} db={float(grads[1].numpy()[0]):.6f}")
+keras.optimizers.SGD(.1).apply_gradients(zip(grads,model.trainable_variables))
+print(f"tape updated logit={float(model(x,training=False).numpy()[0,0]):.6f}")
+other=make_model()
+other.compile(optimizer=keras.optimizers.SGD(.1),loss=keras.losses.BinaryCrossentropy(from_logits=True))
+other.train_on_batch(x,y)
+print(f"compiled updated logit={float(other(x,training=False).numpy()[0,0]):.6f}")
+```
+
+**Execution status:** Not verified in this environment. Not executed: missing tensorflow
+
+    Expected stdout from hand calculation (not executed):
+    loss=0.693147 dw=-1.000000 db=-0.500000
+    tape updated logit=0.250000
+    compiled updated logit=0.250000
+
+The tape records the forward/loss expressions; `gradient` calculates derivatives of the scalar loss. Model variables are updated only by the optimizer call. The independent compiled model starts at the same zero weights. `from_logits=True` tells Keras to compute the stable sigmoid cross entropy from raw dense output. Do not apply sigmoid in the model and also claim its output is logits. For an exclusive class classifier use a class-logit vector and a sparse categorical cross entropy with integer targets (or explicitly choose the one-hot target loss). Metrics and loss have different roles; accuracy is not the continuous gradient objective.
+
+A TensorFlow `@tf.function` can trace and compile a custom training step for efficiency. It introduces shape/dtype signatures, tracing and restrictions on Python side effects. Begin with eager correctness; then profile a compiled variant. Backend-specific tensor conversion or device transfers can break a graph; do not call `.numpy()` on values needed to compute gradients inside a graph.
+
+## 5. Executed Keras 3 high-level training (PyTorch backend)
+
+The installed Keras 3 environment supports the PyTorch backend; this example explicitly selects it to exercise the portable Keras API. It is not TensorFlow execution. We first verify one compiled `train_on_batch` update on the original fixture. Then train a second model on four simple synthetic rows with linearly separable signed features and evaluate on a separately specified two-row validation set. Output scores are logits and `BinaryAccuracy(threshold=0.0)` thresholds raw logits consistently with probability 0.5. `fit` manages batching and the optimizer steps; `verbose=0` avoids progress-dependent console output. CPU only.
+
+Runtime boundary: Optional native/framework environment: keras. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import os
+os.environ["KERAS_BACKEND"]="torch"
+import keras
+import numpy as np
+import matplotlib.pyplot as plt
+keras.utils.set_random_seed(7)
+def make_model():
+    return keras.Sequential([keras.Input(shape=(1,)),keras.layers.Dense(
+        1,kernel_initializer="zeros",bias_initializer="zeros")])
+model=make_model()
+model.compile(optimizer=keras.optimizers.SGD(.1),loss=keras.losses.BinaryCrossentropy(from_logits=True))
+model.train_on_batch(np.array([[2.]],dtype="float32"),np.array([[1.]],dtype="float32"))
+W,b=model.get_weights()
+print("backend:",keras.backend.backend())
+print("one update kernel,bias:",round(float(W[0,0]),6),round(float(b[0]),6))
+print("one update logit:",round(float(model.predict(np.array([[2.]],dtype="float32"),verbose=0)[0,0]),6))
+X=np.array([[-2.],[-1.],[1.],[2.]],dtype="float32");Y=np.array([[0.],[0.],[1.],[1.]],dtype="float32")
+Xv=np.array([[-.5],[.5]],dtype="float32");Yv=np.array([[0.],[1.]],dtype="float32")
+net=make_model()
+net.compile(optimizer=keras.optimizers.SGD(.2),loss=keras.losses.BinaryCrossentropy(from_logits=True),
+            metrics=[keras.metrics.BinaryAccuracy(threshold=0.0,name="logit_accuracy")])
+h=net.fit(X,Y,validation_data=(Xv,Yv),epochs=20,batch_size=4,shuffle=False,verbose=0)
+logits=net.predict(Xv,verbose=0)
+probs=1/(1+np.exp(-logits))
+print("validation logits:",np.round(logits,5).tolist())
+print("validation probabilities:",np.round(probs,5).tolist())
+print("final validation accuracy:",round(float(h.history["val_logit_accuracy"][-1]),6))
+clone=make_model();clone.set_weights(net.get_weights())
+print("weight reload agrees:",np.allclose(clone.predict(Xv,verbose=0),logits))
+plt.figure(figsize=(5,3));plt.plot(h.history["loss"],label="train");plt.plot(h.history["val_loss"],label="validation")
+plt.xlabel("epoch (zero-based)");plt.ylabel("BCE");plt.legend();plt.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    backend: torch
+    one update kernel,bias: 0.1 0.05
+    one update logit: 0.25
+    validation logits: [[-0.6833999752998352], [0.6833999752998352]]
+    validation probabilities: [[0.33550000190734863], [0.6644999980926514]]
+    final validation accuracy: 1.0
+    weight reload agrees: True
+
+The first update is consistent with the hand fixture. The small classifier learns the simple sign pattern; validation predictions are from different numeric inputs. This toy fixture is not evidence of real generalization or calibration. The history plot shows training and validation BCE measured by actual `fit` execution. The weight copy tests inference parity in memory, not portable on-disk serialization or optimizer resumption. For a real project, save a compatible `.keras` model or model weights and a documented preprocessing/serving contract; checkpoint optimizer state and iteration when exact training continuation matters. Backend, precision and custom components affect portability, so load and verify on the intended deployment runtime.
+
+## 6. Debugging and applied choices
+
+- Set the backend before importing Keras; restart the process to change it. TensorFlow-specific custom steps require TensorFlow. Keras compile does not run a training step.
+- Confirm output and target shapes, dtypes, class encoding and `from_logits`. The metric threshold must correspond to logits or probabilities as appropriate.
+- If tape returns a disconnected gradient, inspect whether variables were used inside the tape and whether a conversion detached them. Validate a tiny hand fixture before adding tracing or distribution.
+- `training=True` and `training=False` affect layers like dropout/normalization. Use an explicit inference contract, and preserve preprocessing fit only on training data. A random validation split is not appropriate for every grouped or chronological dataset.
+- Callbacks can monitor validation loss and select a checkpoint; avoid tuning against the final test set. Record `History` values, model parameters, software versions, seed and actual dataset split. A high-level API reduces boilerplate, not the responsibility to define a sound objective and evaluation.
+
+## 7. Exercises and worked solutions
+
+**Numerical.** Original target changed to zero: p=.5; logit gradient .5; dw=1, db=.5; after eta .1, w=-.1,b=-.05,z=-.25. The new positive-class probability is about .437823. This is an independent direction test for the tape and compiled path.
+
+**Shapes.** Dense(3) with four features and batch size 8 has kernel `(4,3)`, bias `(3,)`, input `(8,4)`, output `(8,3)` and 15 trainable parameters. The batch axis does not affect parameter count.
+
+**Debugging.** A model ends with `Dense(1,activation="sigmoid")` and uses `BinaryCrossentropy(from_logits=True)`. Solution: choose either raw Dense output and from_logits=True, or sigmoid output and from_logits=False. At inference with the first choice, convert logits to probabilities explicitly. Use compatible metric thresholds. This prevents the loss from receiving the wrong representation.
+
+**Coding.** Adapt the executed Keras fixture to two exclusive classes. Reference output `Dense(2)`, targets integer `[0,1,...]` with one index per row, loss `SparseCategoricalCrossentropy(from_logits=True)`. At zero logits, initial CE is log 2 for either class. Use sparse categorical accuracy for class predictions. Test a single update and compare to the class gradient `p-one_hot` before training many epochs.
+
+**Applied project.** Build the TensorFlow and portable Keras one-layer models with identical initial weights and run the original fixture. Expected w=.1,b=.05,z=.25 within floating tolerance. Then use the separately specified train and validation rows, log actual loss curves, compare native prediction shapes and reload results. The authoring environment could execute the Keras PyTorch backend, but the TensorFlow execution must be independently supplied before claiming parity. Record any numerical differences rather than fabricating matching logs.
+
+**Interview.** What is compile versus fit? Compile selects the recipe; fit performs iterations. What does GradientTape record? Differentiable tensor operations and dependencies needed for automatic differentiation. Why can a Dense layer create weights lazily? The input dimension must be known to allocate its kernel. How does Keras kernel orientation differ from PyTorch Linear? Input-by-output versus output-by-input; transposition reconciles the same affine map.
+
+## 8. Revision
+
+Keras organizes models and training; TensorFlow can provide its tensor/autodiff backend. A high-level compiled step and a custom tape step should implement the same intended mathematics when settings match. Use explicit logits, axes, target encodings and validation boundaries. Native backend execution and portability need actual tests, not syntax checks alone.
+
+Read [Keras built-in training methods](https://keras.io/guides/training_with_built_in_methods/), [TensorFlow autodiff](https://www.tensorflow.org/guide/autodiff), and [Keras 3 migration guide](https://keras.io/guides/migrating_to_keras_3/).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-tensorflow-and-keras-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 The dense layer performs the same affine operation as the earlier NumPy model. Differentiate log-sum-exp to obtain sigmoid, subtract the target term, then multiply by the derivative of the affine score with respect to its weight. GradientTape should reproduce this local chain-rule result.
 
 ### Guided mathematical steps
@@ -69,15 +247,21 @@ $$\partial L/\partial w=-0.5(2)=-1,\quad\partial L/\partial b=-0.5$$
 
 $$w_{\mathrm{new}}=0.1,\quad b_{\mathrm{new}}=0.05,\quad z_{\mathrm{new}}=0.25$$
 
-## Solved numerical example
+### Solved numerical example
+
 For x=2, w=0, b=0 and y=1, the logit is zero, sigmoid=0.5 and loss=log(2). The weight gradient is -1 and bias gradient -0.5. At learning rate 0.1 the first update gives w=0.1 and b=0.05.
 
 ### Guided teaching lab
 
 Input two and zero weight/bias give logit zero, positive probability 0.5 and target one. Binary-logit derivative is p-y=-0.5. Weight gradient multiplies by input two to give minus one; bias gradient is minus 0.5. At step 0.1 parameters become 0.1/0.05 and the new logit is 0.25.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The selected Keras backend is TensorFlow and the labels are independent binary outcomes. The eager gradient lab contains no custom compiled graph or distributed training.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import math
@@ -92,26 +276,6 @@ assert (dw, db) == (-1.0, -0.5)
 assert (w - 0.1 * dw, b - 0.1 * db) == (0.1, 0.05)
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import math` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `w`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `b`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `y`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `p`. This expression uses `divide` on `1` and `1 + math.exp(-(x * w + b))`; grouping and shapes determine the mathematical operation.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `dw`. This expression uses `multiply` on `p - y` and `x`; grouping and shapes determine the mathematical operation.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `db`. This expression uses `subtract` on `p` and `y`; grouping and shapes determine the mathematical operation.
-- Line 9: Check the independently stated condition `(dw, db) == (-1.0, -0.5)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 10: Check the independently stated condition `(w - 0.1 * dw, b - 0.1 * db) == (0.1, 0.05)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 x = np.array([[2.0]])
@@ -123,122 +287,3 @@ loss = np.logaddexp(0, z) - y * z
 np.testing.assert_allclose(loss, [[np.log(2)]])
 assert z.shape == y.shape == (1, 1)
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `w`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `b`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `z`. This expression uses `add` on `x @ w` and `b`; grouping and shapes determine the mathematical operation.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `y`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `loss`. This expression uses `subtract` on `np.logaddexp(0, z)` and `y * z`; grouping and shapes determine the mathematical operation.
-- Line 8: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 9: Check the independently stated condition `z.shape == y.shape == (1, 1)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Requires TensorFlow and Keras 3 in an isolated environment; no GPU is needed for these small tensors. The gradient assertion is an independent hand-calculation check.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-import os
-os.environ['KERAS_BACKEND'] = 'tensorflow'
-import keras
-import tensorflow as tf
-model = keras.Sequential([keras.Input(shape=(1,)), keras.layers.Dense(1, kernel_initializer='zeros', bias_initializer='zeros')])
-x = tf.constant([[2.0]])
-y = tf.constant([[1.0]])
-with tf.GradientTape() as tape:
-    z = model(x, training=True)
-    loss = tf.reduce_mean(tf.nn.sigmoid_cross_entropy_with_logits(labels=y, logits=z))
-grads = tape.gradient(loss, model.trainable_variables)
-tf.debugging.assert_near(grads[0], tf.constant([[-1.0]]))
-model.compile(optimizer=keras.optimizers.SGD(0.1), loss=keras.losses.BinaryCrossentropy(from_logits=True))
-model.train_on_batch(x, y)
-tf.debugging.assert_near(model.layers[0].kernel, tf.constant([[0.1]]))
-```
-
-### Guided code walkthroughs
-
-**Optional framework example 1: read before executing.**
-
-- Line 1: Execute `import os` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side, then assign it to `os.environ['KERAS_BACKEND']`. This attribute/item assignment can mutate an existing object visible through other references. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Execute `import keras` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Execute `import tensorflow as tf` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `model`. Call `keras.Sequential` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `x`. Call `tf.constant` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `y`. Call `tf.constant` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 8: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `z`. Call `model` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 10: Evaluate the right-hand side and assign it to the shown name(s) `loss`. Call `tf.reduce_mean` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 11: Evaluate the right-hand side and assign it to the shown name(s) `grads`. Call `tape.gradient` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 12: Call `tf.debugging.assert_near` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 13: Call `model.compile` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 14: Call `model.train_on_batch` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 15: Call `tf.debugging.assert_near` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The executed core verifies arithmetic and target shapes. The optional framework example checks automatic differentiation and one high-level update. TensorFlow execution is not asserted by merely compiling the Python source.
-
-## Visualization
-```text
-Input -> Dense logits -> from_logits loss -> tape / fit -> optimizer
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Pin a tested environment, record the backend and specify input/target dtypes. Keep validation callbacks separate from the final test evaluation. Export preprocessing contracts together with the model.
-
-## Assumptions
-The selected Keras backend is TensorFlow and the labels are independent binary outcomes. The eager gradient lab contains no custom compiled graph or distributed training.
-
-## Advantages
-The high-level API provides batching and training utilities; custom loops expose the same mathematical machinery for specialized cases.
-
-## Limitations
-Backend portability is not automatic for arbitrary TensorFlow-specific operations. Serialization and serving formats require explicit compatibility testing.
-
-## Common mistakes
-Setting backend after imports, applying sigmoid while also claiming raw logits, changing shapes across traced calls unintentionally and treating training metrics as test estimates are common errors.
-
-### Guided teaching lab
-
-from_logits must match the model output. Do not apply sigmoid twice. The optional TensorFlow/Keras block requires those packages and is not recorded as executed by the core example runner.
-
-## Comparison with alternatives
-PyTorch uses explicit training loops as a common starting point. Keras fit abstracts those steps, while GradientTape restores lower-level control; neither removes the need to understand the loss.
-
-## Coding exercises
-Change the target to zero and repeat the first gradient. Answer: weight gradient becomes +1 and bias gradient +0.5, so the update lowers the logit instead of raising it.
-
-### Guided teaching lab
-
-Switch target to zero from the same initial parameters. Hint 1: probability stays 0.5 before the update. Hint 2: p-y becomes positive. Worked solution: gradients one/0.5, new parameters -0.1/-0.05, new logit -0.25. The direction reverses; neither scenario changes weights until an update is applied.
-
-## Mathematical exercises
-How many parameters does Dense(3) have for four input features? Answer: the kernel contains 4*3=12 weights and the bias has three entries, totaling fifteen.
-
-## Quiz with answer explanations
-Does from_logits=True match a final raw Dense score? A: yes; B: no. Answer A. It tells the loss to perform the stable probability normalization internally.
-
-## Real-world mini-project
-Create matching NumPy and Keras one-layer models with copied weights. Deliver forward and gradient equality tests, a tiny training script, environment instructions and reload checks. Label all unexecuted optional runs in the README.
-
-## Interview questions
-Why do parameters sometimes appear only after building a model? Answer: dimensions are needed to allocate layer state. What does compile specify? Answer: optimizer, loss and training metrics, rather than performing learning immediately.
-
-## Revision summary
-Keras organizes models and training, TensorFlow computes tensor operations and gradients. Preserve shape, backend and logits contracts across both interfaces.
-
-## Further reading
-- [Keras training guide](https://keras.io/guides/training_with_built_in_methods/).
-- [TensorFlow autodiff](https://www.tensorflow.org/guide/autodiff).

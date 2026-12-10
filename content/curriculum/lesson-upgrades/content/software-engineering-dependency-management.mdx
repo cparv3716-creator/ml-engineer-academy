@@ -1,63 +1,233 @@
 ---
 id: software-engineering-dependency-management
-title: "Dependency management: reproducible environments and compatibility"
+title: "Dependency management"
 status: published
 ---
 
-# Dependency management: reproducible environments and compatibility
-
-## Introduction
-A Python project depends on an interpreter, packages and often native libraries. Dependency management records what is required and how an environment was actually resolved. Reproducibility needs more than a list of top-level package names.
-
-## Learning objectives
-- `software-engineering-dependency-management-apply`: distinguish compatibility ranges from resolved versions, inspect installed metadata and document optional heavyweight dependencies.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `development-package-management`, `python-modules-and-packages`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Dependency management
 
-## Why the concept exists
-The same source can behave differently across library versions or hardware builds. Isolated environments and explicit dependency records reduce accidental coupling between projects and make failures diagnosable.
+## Reproducibility is a dependency contract, not a long pip list
 
-## Real-world motivation
-A model artifact trained with one estimator version may not load reliably under another. A CPU tutorial should not silently require CUDA, external model weights or optional Excel engines.
+A model pipeline works locally but fails in CI because its Python version, NumPy build, or optional inference framework differs. The earlier development lessons introduced venv and pip. Here we focus on engineering a maintainable dependency specification, resolving conflicts, recording actual installed versions and validating artifact compatibility across environments.
 
-## Intuitive explanation
-A recipe lists acceptable ingredients; a shopping receipt records exactly what was bought. Compatibility ranges are the recipe, while a resolved environment record is the receipt for a particular platform.
+You will distinguish direct and transitive dependencies, ranges and resolved locks, understand wheel/platform compatibility, separate core and optional features, and design a clean recreation and smoke-test process. All executed examples inspect installed local packages; no package index is contacted.
 
-### Guided teaching lab
+## Describe the dependency graph
 
-A requirement range is a set of allowed versions; an environment record describes the versions actually installed. Reproducibility needs the latter as well as compatibility intent.
+```text
+ML application
+  |-- core feature library (direct)
+  |     |-- numeric runtime (transitive)
+  |-- model library (direct)
+  |     |-- numeric runtime (transitive, another constraint)
+  |-- optional service stack (only for serving)
+  +-- test tools (development, not necessarily production)
+```
 
-## Detailed theory
-Virtual environments isolate Python package installation from other projects, though system libraries and hardware still matter. Use the chosen interpreter to invoke pip so installation targets the intended environment. Top-level requirements and transitive dependencies are different; a complete resolution includes both. A version range expresses compatibility intent, not a tested promise for every combination. Lock formats and hash policies depend on the packaging tool and platform. Native wheels have interpreter/platform/architecture tags; CPU and GPU builds can differ. Record Python version, OS, critical package versions and model artifact compatibility. Optional dependencies should be separated so a lightweight core can run without every framework.
+A direct requirement is one the project intentionally depends on. A transitive requirement belongs to a dependency. Multiple libraries can constrain the same distribution. The resolver seeks a compatible candidate satisfying all relevant requirements, Python version, platform markers, artifact availability and other metadata. If the constraints do not intersect, arbitrarily forcing one install can break the other library. Inspect the resolver's conflict explanation and find a supported version combination, upgrade/downgrade reviewed components, or separate incompatible workflows into different environments.
 
-### Guided teaching lab
+A version range expresses compatibility intent, not a tested promise for every possible version. An exact pin records a chosen release; a lockfile can record a full resolution, sometimes including hashes and platform markers depending on the tool. A freeze of an already installed environment is an observation, not automatically a platform-independent lock. System libraries, drivers, build variants and artifact availability also matter.
 
-Invoke package tools through the intended Python interpreter. A virtual environment separates project package installations but not every host library or hardware property. Distribution names and import names can differ. Optional dependency groups keep core examples lighter than full framework environments.
+### Worked constraint example
 
-## Mathematical formulation
-No domain mathematics is needed. The key relation is compatibility: a requirement range accepts a set of versions, while a concrete environment selects one version/build for each resolved package. Equality of version strings alone may still omit platform and native-library differences.
+Suppose one direct dependency requires a hypothetical common numerical distribution in `>=2,<3`, while another requires `>=2.5,<2.8`. For ordinary stable releases, their intersection has lower bound 2.5 inclusive and upper bound 2.8 exclusive. Version 2.6 satisfies both. Version 2.4 fails the second lower bound; 2.8 fails its upper bound. These are hypothetical version candidates, not a claim that the corresponding releases exist in a particular index. Actual packaging rules include pre-releases, epochs, local versions, markers and more; use a standards-aware library.
 
-## Explanation of every symbol
-In an example requirement `numpy>=2,<3`, numpy is the distribution name and the comparisons define an allowed major-version interval. Distribution names and import module names can differ, as scikit-learn and sklearn demonstrate.
+### Evaluate compatible candidates without contacting an index
 
-## Step-by-step derivation
+**Requires:** packaging.
+
+```python
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+
+first = SpecifierSet(">=2,<3")
+second = SpecifierSet(">=2.5,<2.8")
+for candidate in ["2.4", "2.5", "2.6", "2.8", "3.0"]:
+    v = Version(candidate)
+    print(candidate, v in first, v in second, v in first and v in second)
+```
+
+**Expected stdout:**
+
+```text
+2.4 True False False
+2.5 True True True
+2.6 True True True
+2.8 True False False
+3.0 False False False
+```
+
+Each membership check evaluates one constraint set using the packaging standard. The last column is the intersection. No resolution against actual package availability occurs; this is a version-policy demonstration.
+
+## Separate optional and development dependencies
+
+A lightweight core feature module should not require a web service or GPU library merely to import. A package can declare project dependencies and optional groups/extras in `pyproject.toml`, while a deployment environment may consume a separate reviewed requirements or lock file. The following is an illustrative fragment, not a change to the academy repository:
+
+```text original-language=toml
+[project]
+name = "academy-example"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2,<3"]
+
+[project.optional-dependencies]
+serve = ["fastapi", "uvicorn"]
+test = ["pytest>=8,<10"]
+```
+
+The ranges and unpinned optional names illustrate separation only; they are not a complete tested package or lock. A build system and packaging layout would also be needed for a distributable project. A serving deployment should declare and test compatible versions of its complete stack. Optional GPU builds may require platform-specific installation instructions, drivers and device availability. Avoid installing every heavy dependency for a core-only task. Test that optional imports fail with useful instructions when the feature is not installed, not on unrelated core imports.
+
+## Environment recreation and artifact compatibility
+
+A wheel is a built Python distribution artifact; its tags describe compatibility with interpreter, ABI and platform. Some wheels are pure Python and broadly compatible; others contain native compiled code for particular architectures or runtimes. Source builds may require compiler and system libraries. CPU and accelerator-enabled builds may have different native dependencies. A successful package installation is not proof that a GPU kernel is usable or a model artifact can load.
+
+For a project, choose a supported Python version and platform, create a fresh venv, install a reviewed dependency resolution from trusted sources, then verify declared compatibility and run known-result tests. Use the selected interpreter's `-m pip`. Example commands for a fresh POSIX project directory with an approved `requirements.txt`:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip check
+.venv/bin/python -m pip freeze
+.venv/bin/python -m pytest -q
+```
+
+On Windows, use `.venv\Scripts\python.exe -m pip` or the verified activated interpreter, with environment creation using the installed launcher. These are learner recreation instructions; remote downloads and cross-platform recreation were not performed for this lesson. pip check checks declared dependency relationships; it does not establish security or runtime numerical correctness. pip freeze records what is installed, including unrelated distributions if the environment was not clean. Apply appropriate hash/provenance policies, never commit private index credentials, and run meaningful tests after changes.
+
+A model artifact should record its format, feature/schema version, fitted state or weights, training configuration and relevant library compatibility. Pickle/joblib formats can execute code and may not be portable between versions. Only load trusted artifacts under the approved format/runtime policy. A matching library name does not imply an old model is supported.
+
+## Record actual runtime evidence
+
+The distribution `scikit-learn` is imported as `sklearn`; the distribution name and import name are not interchangeable. Use metadata to record the installed distribution version, and execute a small actual import and numerical operation. The next lab uses the packages already installed locally.
+
+### Inspect the actual CPU ML environment and smoke test
+
+**Requires:** numpy, scikit-learn.
+
+Runtime boundary: Environment-dependent output; runtime identity/version is not a portable exact-output fixture. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import platform
+import sys
+from importlib.metadata import version, packages_distributions
+import numpy as np
+import sklearn
+from sklearn.preprocessing import StandardScaler
+
+record = {"python": platform.python_version(), "os": platform.system(),
+          "numpy": version("numpy"), "scikit-learn": version("scikit-learn")}
+print("Python 3:", sys.version_info.major == 3)
+print("metadata present:", all(record.values()))
+print("sklearn import:", bool(sklearn.__version__))
+print("mapping:", "scikit-learn" in packages_distributions().get("sklearn", []))
+X = np.array([[8.0], [12.0]])
+scaler = StandardScaler().fit(X)
+output = scaler.transform([[14.0]])
+print("known transform:", float(output[0, 0]))
+assert output.shape == (1, 1) and float(output[0, 0]) == 2.0
+```
+
+**Expected stdout:**
+
+```text
+Python 3: True
+metadata present: True
+sklearn import: True
+mapping: True
+known transform: 2.0
+```
+
+The selected distributions are installed in the actual runtime, and the imports succeed. Training [8,12] gives mean 10 and population scale 2; 14 transforms to 2. The version values vary by environment, so the lesson checks their presence and records actual versions in execution evidence. The mapping check describes conventional installed metadata; unusual editable installations may report differently. No GPU or model accuracy is inferred.
+
+## Practice with full solutions
+
+### 1. Diagnose incompatible constraints
+
+Library A requires `>=2,<3` of a shared dependency; library B requires `>=3,<4`. Can the same conventional environment satisfy both on a single version?
+
+**Solution.** No ordinary stable release satisfies both because A excludes 3 and above while B requires 3 or above. Consult compatible versions of A/B and resolve deliberately; alternatively split workflows into environments if their boundaries allow it. Do not override constraints and call that validated compatibility.
+
+### 2. Distribution versus import identity
+
+Record the installed scikit-learn distribution and the Python import name separately, then verify the module import.
+
+### Worked metadata record
+
+**Requires:** scikit-learn.
+
+```python
+from importlib.metadata import version
+import sklearn
+import json
+
+record = {"distribution": "scikit-learn", "import": "sklearn",
+          "distribution_version": version("scikit-learn"), "module_version": sklearn.__version__}
+restored = json.loads(json.dumps(record))
+print(restored["distribution"], restored["import"])
+print("versions recorded:", bool(restored["distribution_version"]) and bool(restored["module_version"]))
+```
+
+**Expected stdout:**
+
+```text
+scikit-learn sklearn
+versions recorded: True
+```
+
+The metadata lookup uses the distribution name; the import uses sklearn. The actual runtime versions are recorded, not assumed from the package name. This example uses no network.
+
+### 3. Explain a portability failure
+
+A frozen Linux environment includes native wheels. A colleague copies its `.venv` directory to Windows and the interpreter or imports fail. Why?
+
+**Solution.** Environment paths, interpreter layout, binary wheels, ABI and native dependencies are platform-specific. Recreate the environment using a supported Python installation and a compatible platform-aware resolution, not a copied generated directory. Verify the actual interpreter/prefix and run smoke and integration tests, including artifact reload where applicable.
+
+### 4. ML mini-project: maintain a minimal reproducible CPU environment
+
+**Worked plan.** Declare direct core requirements and separate test/serving or accelerator extras. Select a supported Python/OS combination, resolve dependencies through approved tooling and indexes, record the actual resolved versions and relevant native requirements. Recreate in a clean venv, check declared compatibility and run the known StandardScaler transform above, a unit suite, and a trusted artifact reload test. Record actual command/exit/output and package versions. Review security and provenance separately. For another platform, perform an independent supported recreation; do not claim portability or accelerator validation until tested. Keep the lock/dependency declarations and small synthetic fixtures in Git, not the environment directory or private index credentials.
+
+## Interview and revision
+
+- Direct dependencies express intent; transitive requirements constrain the full resolution.
+- A range is not a lock; a freeze is an observed installation, and platform-specific artifacts matter.
+- Use the intended interpreter with `-m pip`; do not copy venv directories between platforms.
+- Separate core, optional and development dependencies to control environment scope.
+- Test known numerical and artifact behavior in the actual resolved environment; installation success alone is insufficient.
+
+References: [Python Packaging User Guide](https://packaging.python.org/), [Version specifiers](https://packaging.python.org/en/latest/specifications/version-specifiers/), [Platform compatibility tags](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/), [scikit-learn model persistence](https://scikit-learn.org/stable/model_persistence.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-dependency-management-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Create an isolated environment with an explicit interpreter. Install declared core requirements, resolve dependencies and record the actual result. Run the meaningful content/model checks. Test recreation in a fresh environment before claiming reproducibility. Label optional frameworks and downloads separately and avoid installing them into a shared application environment.
 
-## Solved numerical example
+### Solved numerical example
+
 A requirement accepting versions from 2.0 up to but excluding 3.0 allows multiple possible NumPy releases. Two machines can satisfy that range with different builds; only an actual resolved record tells which was used.
 
 ### Guided teaching lab
 
 `numpy>=2,<3` admits many releases; the metadata lookup records the installed distribution’s actual version rather than asserting a universal one. scikit-learn is the distribution name while sklearn is the import module. pip check checks declared installed dependency consistency, not all scientific correctness.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
 
-```python
+The interpreter and package index are explicitly selected. Metadata inspection runs in the same environment as the examples being described.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Runtime boundary: Environment-dependent output; runtime identity/version is not a portable exact-output fixture. Retained as a labelled optional demonstration, not a portable core execution claim.
+
+```python optional-runtime
 import sys
 from importlib import metadata
 record={'python':sys.version.split()[0],'numpy':metadata.version('numpy')}
@@ -67,23 +237,6 @@ requirements=['numpy>=2,<3','pytest>=8,<10']
 assert requirements[0].startswith('numpy')
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import sys` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from importlib import metadata` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `record`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Check the independently stated condition `record['python'] and record['numpy']`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `metadata.packages_distributions().get('numpy')`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `requirements`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 7: Check the independently stated condition `requirements[0].startswith('numpy')`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 X=np.array([1.,2.,3.],dtype=np.float64)
@@ -92,95 +245,3 @@ np.testing.assert_allclose(X.mean(),2.)
 # A numeric smoke test checks one contract, not every version combination.
 assert np.isfinite(X).all()
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `X`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Check the independently stated condition `X.dtype.itemsize == 8`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 5: Author note: A numeric smoke test checks one contract, not every version combination.
-- Line 6: Check the independently stated condition `np.isfinite(X).all()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Use the packaging tools through the intended Python executable. These commands are instructions for a learner-created environment; this lesson does not claim they ran or modify shared root configuration.
-
-```text
-python -m venv .venv
-.venv/Scripts/python.exe -m pip install -r requirements.txt
-.venv/Scripts/python.exe -m pip check
-.venv/Scripts/python.exe -m pip freeze
-```
-
-On Unix-like systems use .venv/bin/python. Freeze output is an environment observation, not universally portable across operating systems.
-
-### Guided code walkthroughs
-
-**Environment commands**
-
-- Line 1: Create a learner-owned virtual environment at .venv using the selected Python interpreter.
-- Line 2: Install the learner requirements with that environment’s interpreter; this is a package mutation to perform only in the intended practice environment.
-- Line 3: Check declared installed dependency compatibility; this does not test model quality.
-- Line 4: List the observed installed resolution for documentation; this is not a universal cross-platform lock.
-
-## Output interpretation
-The executable block obtains real installed metadata without inventing version numbers. A successful numeric smoke test provides narrow evidence; the final project must record broader checks and recreation results.
-
-## Visualization
-```text
-declared requirements -> isolated resolver + platform -> concrete installed environment -> validation -> reproducibility record
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Separate core, development and heavyweight optional dependencies. Store exact tested versions in run evidence and keep model/checkpoint loading compatibility documented. Use trusted package sources and never place credentials in committed URLs.
-
-## Assumptions
-The interpreter and package index are explicitly selected. Metadata inspection runs in the same environment as the examples being described.
-
-## Advantages
-Isolation prevents accidental cross-project changes. Concrete environment records make version-specific failures easier to reproduce.
-
-## Limitations
-A package list alone does not capture OS libraries, data, model weights or nondeterministic hardware behavior. Locks may be platform-specific.
-
-## Common mistakes
-Using pip from another interpreter, calling a loose range an exact lock, hiding optional GPU requirements and assuming package name equals import name confuse environment setup.
-
-### Guided teaching lab
-
-A freeze file is an environment observation, not a cross-platform guarantee. Installing with a different pip can target another interpreter. Do not require optional heavyweight frameworks to run a lightweight arithmetic example.
-
-## Comparison with alternatives
-Requirements ranges express supported intent; lock/resolution records express a concrete environment. Containers add a system packaging boundary but still need image and hardware provenance.
-
-## Coding exercises
-Inspect the scikit-learn distribution version and import sklearn. Answer: use metadata.version("scikit-learn") for the installed distribution; the import module is sklearn. Record both concepts correctly.
-
-### Guided teaching lab
-
-Record the scikit-learn distribution and selected interpreter. Hint 1: use metadata.version("scikit-learn"). Hint 2: compare sys.executable with the environment path you intended. Worked solution: save the observed strings without hard-coding another machine’s versions; import sklearn separately. Platform-specific wheels and GPU builds need separate compatibility checks.
-
-## Mathematical exercises
-Can two environments both satisfy `numpy>=2,<3` while differing? Answer: yes. Different accepted versions or platform builds satisfy the same range.
-
-## Quiz with answer explanations
-Does a successful install prove the model artifact is compatible and predictions correct? A: yes; B: no. Answer B. Run reload and prediction contracts in the resolved environment.
-
-## Real-world mini-project
-Create a separate minimal CPU ML environment and a recreation record. Deliver requirements, resolved versions, interpreter/OS details, actual smoke checks and optional framework notes. Do not call a failed download a successful framework validation.
-
-## Interview questions
-Why invoke python -m pip? Answer: it ties pip to the chosen interpreter. Why list optional dependencies separately? Answer: users can run lightweight work without unrelated heavy installations.
-
-## Revision summary
-Distinguish intended compatibility from observed resolution. Isolate environments, record real versions and test recreation and artifact behavior.
-
-## Further reading
-- [Python packaging environments](https://packaging.python.org/en/latest/guides/installing-using-pip-and-virtual-environments/).
-- [Python importlib metadata](https://docs.python.org/3/library/importlib.metadata.html).

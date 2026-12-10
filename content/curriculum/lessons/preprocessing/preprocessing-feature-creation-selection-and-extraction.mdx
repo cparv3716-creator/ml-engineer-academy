@@ -4,47 +4,277 @@ title: "Feature creation, selection and extraction"
 status: published
 ---
 
-# Feature creation, selection and extraction
-
-## Introduction
-Feature creation constructs new quantities, selection retains a subset of existing ones, and extraction mixes inputs into new coordinates. Each changes what a model can express or observe.
-
-## Learning objectives
-- `preprocessing-feature-creation-selection-and-extraction-apply`: distinguish the three operations with explicit matrix maps and identify supervised-selection leakage
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `evaluation-train-validation-test-splitting`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Feature creation, selection and extraction
 
-## Why the concept exists
-Adding, removing and combining columns are different interventions. A smaller feature count does not automatically mean less information leakage or better generalization.
+Raw data rarely arrives in the most useful representation. A transaction table may contain price and quantity, from which total purchase amount is useful. A sensor table may have a constant diagnostic field that can be removed. Several correlated measurements may be summarized by a smaller set of coordinates. These are three distinct operations: creation, selection and extraction. They can improve representation or efficiency, but each can lose information, introduce leakage or make interpretation harder.
 
-## Real-world motivation
-A ratio of flower measurements is an engineered feature; retaining only length columns is selection; projecting all measurements onto a principal axis is extraction. Each needs its own fit and interpretation policy.
+## Learning objectives
 
-## Intuitive explanation
-Creation writes new columns, selection chooses columns, extraction changes the coordinate system. The operations can be combined, but their effects should remain traceable.
+- Distinguish feature creation, selection and extraction mathematically and operationally.
+- Design safe derived features with domain and prediction-time constraints.
+- Compare filter, wrapper and embedded selection, and fit selection only within training folds.
+- Derive an orthogonal projection, explain PCA and recognize information loss and instability.
 
-### Guided teaching lab
+**Prerequisite:** Train, validation and test splitting. Review vector inner products, means and variance. This lesson introduces feature extraction geometrically; a complete derivation of PCA eigenvectors is developed in the dedicated dimensionality-reduction material.
 
-Creation builds a new measurement, selection keeps existing coordinates, and extraction combines them into a new representation. These operations may produce numbers with very different meanings.
+## Three operations on the same input
 
-## Detailed theory
-Selection can be filter-based, wrapper-based or embedded in fitting. Supervised filters use labels and must be refit within training folds. Unsupervised variance filters can still leak distributional information if fitted globally. Extraction may preserve or discard dimensions; an invertible basis change can preserve all information while making coordinate interpretation harder.
+Let $x=(x_1,x_2)=(2,3)$.
 
-### Guided teaching lab
+| Operation | Map | Result |
+|---|---|---|
+| Creation | Add product $x_1x_2$ | (2,3,6) |
+| Selection | Retain only second coordinate | (3) |
+| Extraction | Project onto unit direction $u=(1,1)/\sqrt2$ | $5/\sqrt2\approx3.536$ |
 
-A new product feature encodes an interaction. Selection preserves coordinate identity. Projection can retain a useful direction while discarding others. Supervised selection learns from labels and must be fitted inside training folds; even unsupervised filters can learn held-out distributional information.
+Creation adds deterministic transformations of available inputs; it can give a restricted model access to interactions without new raw information. Selection retains a subset of original feature coordinates. Extraction builds new coordinates by combining or transforming existing ones; it may reduce dimension or simply change basis. A full-rank invertible basis change preserves the original information, whereas a lower-dimensional projection generally cannot be inverted exactly.
 
-## Mathematical formulation
-Creation may map $x\mapsto(x_1,x_2,x_1x_2)$. Selection is $z=x_S$ for index subset S. Linear extraction is $z=W^Tx$. A variance filter retains j when $n^{-1}\sum_i(x_{ij}-\mu_j)^2>\tau$.
+```python
+from math import sqrt
+x1, x2 = 2., 3.
+print('Created:', [x1, x2, x1 * x2])
+print('Selected:', [x2])
+print('Extracted:', round((x1 + x2) / sqrt(2), 3))
+```
 
-## Explanation of every symbol
-$x$ is an input feature vector, $x_j$ coordinate j, S selected indices, W projection matrix, z new representation, n training count, $\mu_j$ training mean and $\tau$ a chosen variance threshold.
+Expected output:
 
-## Step-by-step derivation
+```text
+Created: [2.0, 3.0, 6.0]
+Selected: [3.0]
+Extracted: 3.536
+```
+
+The product is nonlinear in the original inputs; the projection is linear in the two coordinates; the selected feature has its original units. A machine-learning model sees these numbers, not the business meaning, so document names, units, and availability.
+
+## Creation: derive information available at inference
+
+Common operations include ratios, differences, logarithms, interactions, elapsed time, and cyclic time representations. For hour $h$ in a 24-hour cycle, map to $(\sin(2\pi h/24),\cos(2\pi h/24))$. At hours 0 and 24 the coordinates coincide, reflecting periodicity; hours 23 and 0 are near each other, unlike integer difference 23. For a ratio $r=a/b$, $b=0$ is undefined and small denominators may be unstable. Use a declared missing/fallback policy rather than silently adding arbitrary epsilon to every denominator. In temporal problems, aggregation windows must end before prediction and account for data availability lag. For customer histories, never compute a row's feature from future transactions or a target event. Row-wise deterministic operations can be applied to each split independently; aggregate/statistical features that learn from data need a fitted training state.
+
+```python
+import numpy as np
+import pandas as pd
+raw = pd.DataFrame({'price': [10., 20., 5.], 'quantity': [2., 0., 3.], 'spend': [20., 0., 15.]})
+out = raw.assign(total=raw.price * raw.quantity)
+out['unit_spend'] = out.spend / out.quantity.where(out.quantity != 0)
+print('Total:', out.total.tolist())
+print('Unit spend:', out.unit_spend.fillna(-1).tolist())
+print('Undefined ratio:', out.unit_spend.isna().tolist())
+```
+
+Expected output:
+
+```text
+Total: [20.0, 0.0, 15.0]
+Unit spend: [10.0, -1.0, 5.0]
+Undefined ratio: [False, True, False]
+```
+
+`where` converts a zero denominator to NaN; the printed -1 is display-only and not an imputation recommendation. Validate that spend is available at prediction time; if predicting checkout spend before payment, actual realized spend is future information. Retain missingness and compute features from legitimate inputs. Totals and their components may be redundant; deterministic relations can make coefficients hard to interpret even if prediction improves.
+
+## Selection: choose a subset of existing columns
+
+Let training matrix $X\in\mathbb R^{n\times p}$, and $S\subseteq\{1,\ldots,p\}$. Selection yields $X_{:,S}$ with $|S|$ columns. It can reduce memory, estimation variance and complexity. It is not automatically a causal or scientific importance ranking.
+
+| Type | Mechanism | Examples and caveats |
+|---|---|---|
+| Filter | Rank/threshold statistics before estimator fitting | VarianceThreshold, univariate scores; can ignore joint effects |
+| Wrapper | Search subsets using model performance | Recursive feature elimination, sequential selection; costly, needs nested validation |
+| Embedded | Selection induced by estimator fit | L1 regularization; correlated alternatives can be unstable |
+
+A population-style empirical training variance filter removes column $j$ when $v_j\le t$, where
+
+$$v_j=\frac1n\sum_i(X_{ij}-\mu_j)^2,\quad \mu_j=\frac1n\sum_iX_{ij}.$$
+
+For column [1,2,3], mean 2 and variance $(1+0+1)/3=2/3$. Constant [7,7,7] variance 0; threshold zero keeps only positive-variance columns. Variance depends on units, and a low-variance feature may carry rare but important information. A supervised filter uses labels, e.g. an ANOVA F statistic for numerical features by class; its assumptions and score interpretation matter. Two variables might be individually uninformative but jointly predictive (XOR). Univariate selection can miss that joint signal. Always fit even unsupervised data-dependent filters on training only.
+
+### NumPy and sklearn: remove a constant training feature
+
+```python
+import numpy as np
+from sklearn.feature_selection import VarianceThreshold
+X = np.array([[1., 7., 4.], [2., 7., 8.], [3., 7., 12.]])
+selector = VarianceThreshold(threshold=0.).fit(X)
+print('Variance:', np.round(X.var(axis=0), 3).tolist())
+print('Mask:', selector.get_support().tolist())
+print('Held-out:', selector.transform([[4., 99., 16.]]).tolist())
+```
+
+Expected output:
+
+```text
+Variance: [0.667, 0.0, 10.667]
+Mask: [True, False, True]
+Held-out: [[4.0, 16.0]]
+```
+
+The test constant column changed to 99, but the fitted selection mask is not changed. This is a drift concern; it does not justify relearning from held-out data. The retained columns are perfectly correlated in this toy fixture; variance filtering does not eliminate all redundancy. If no column satisfies the threshold, sklearn raises rather than silently fitting a zero-column model.
+
+### Supervised selection belongs inside cross-validation
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import StratifiedKFold, cross_validate
+X, y = load_iris(return_X_y=True)
+pipe = make_pipeline(SelectKBest(f_classif, k=2), StandardScaler(), LogisticRegression(max_iter=1000))
+cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=7)
+result = cross_validate(pipe, X, y, cv=cv, return_estimator=True)
+print('Fold count:', len(result['test_score']))
+print('Selected counts:', [int(est[0].get_support().sum()) for est in result['estimator']])
+print('Finite scores:', bool(np.isfinite(result['test_score']).all()))
+```
+
+Expected output:
+
+```text
+Fold count: 3
+Selected counts: [2, 2, 2]
+Finite scores: True
+```
+
+The measured Iris dataset is used for a mechanics example. `cross_validate` clones the whole pipeline; each selector learns scores only from its own fold's training targets. For a real comparison, choose k and model hyperparameters inside an inner CV or holdout and evaluate once on a separate test. Inspect score variability and selection stability across folds; do not infer causal significance from selected columns. For wrappers that themselves perform CV, learned preprocessing needs the same nested boundary.
+
+## Extraction: projection and PCA intuition
+
+Let $u$ be a unit column vector, $u^Tu=1$. The coordinate of $x$ along $u$ is $z=x^Tu$. Its reconstructed vector is $\hat x=zu$. To derive the closest point on the line through the origin, minimize squared distance to an arbitrary scalar multiple $a u$:
+
+$$L(a)=\|x-au\|^2=x^Tx-2a u^Tx+a^2 u^Tu.$$
+
+With unit $u$, derivative $L'(a)=-2u^Tx+2a$. The stationary point $a=u^Tx=z$ is a minimum because $L''(a)=2>0$. The residual $x-zu$ is orthogonal to $u$, since $u^Tx-z u^Tu=z-z=0$.
+
+For $x=(2,3)$ and $u=(1,1)/\sqrt2$, $z=5/\sqrt2$, reconstruction $(2.5,2.5)$ and residual $(-0.5,0.5)$. Squared reconstruction error is 0.5. One coordinate does not recover the orthogonal information. PCA fits orthonormal directions on centered training data to maximize captured variance; the first direction maximizes projected variance, subsequent directions are orthogonal and capture as much remaining variance as possible. Standardizing beforehand may be appropriate if original units are incomparable, but changes what variance means. PCA ignores targets; low-variance directions can still contain label signal. Component signs are arbitrary, so verify sign-invariant quantities rather than hard-coding signs.
+
+```python
+import numpy as np
+x = np.array([2., 3.])
+u = np.ones(2) / np.sqrt(2)
+z = x @ u
+recovered = z * u
+residual = x - recovered
+print('Coordinate:', round(float(z), 3))
+print('Reconstruction:', np.round(recovered, 3).tolist())
+print('Squared error:', round(float(residual @ residual), 3))
+print('Orthogonal residual:', bool(np.isclose(residual @ u, 0)))
+```
+
+Expected output:
+
+```text
+Coordinate: 3.536
+Reconstruction: [2.5, 2.5]
+Squared error: 0.5
+Orthogonal residual: True
+```
+
+### Fit a PCA extractor on a rank-one fixture
+
+```python
+import numpy as np
+from sklearn.decomposition import PCA
+X = np.array([[1., 2.], [2., 4.], [3., 6.]])
+p = PCA(n_components=1).fit(X)
+z = p.transform(X)
+print('Component shape:', p.components_.shape, 'training shape:', z.shape)
+print('Explained variance fraction:', np.round(p.explained_variance_ratio_, 6).tolist())
+print('Train reconstruction exact within tolerance:', bool(np.allclose(p.inverse_transform(z), X)))
+print('Held-out shape:', p.transform([[4., 9.]]).shape)
+```
+
+Expected output:
+
+```text
+Component shape: (1, 2) training shape: (3, 1)
+Explained variance fraction: [1.0]
+Train reconstruction exact within tolerance: True
+Held-out shape: (1, 1)
+```
+
+All centered training rows lie on a single line, so one direction retains all training variance. The held-out point need not lie on that line; reconstruction may lose information. For general data a PCA component is a weighted combination, not a selected original feature. Reconstruction error and explained variance are not supervised accuracy.
+
+### Visualize a projection and its residual
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(figsize=(5, 4.5))
+ax.plot([0, 4], [0, 4], linestyle='--', label='Unit direction span')
+ax.scatter([2], [3], s=70, label='Original x')
+ax.scatter([2.5], [2.5], s=70, marker='s', label='Projection')
+ax.plot([2, 2.5], [3, 2.5], label='Orthogonal residual')
+ax.set(xlim=(0,4), ylim=(0,4), aspect='equal', xlabel='Feature 1', ylabel='Feature 2',
+       title='Extraction onto one direction')
+ax.legend(); ax.grid(alpha=.25); fig.tight_layout()
+print('Reconstruction error squared:', 0.5)
+plt.show()
+```
+
+Expected output:
+
+```text
+Reconstruction error squared: 0.5
+```
+
+Equal aspect ratio makes the residual visibly perpendicular to the projection line. The example's direction is deliberately specified rather than learned from this one point.
+
+## Practice and complete solutions
+
+**Hints before checking the worked solutions:** Keep the product, retained coordinate and projection separate. Compute the dot product against the unit direction, multiply the resulting coordinate by that direction to reconstruct, then subtract from the input.
+
+**Calculation.** For $x=(3,1)$ and $u=(1,1)/\sqrt2$, creation product 3; selection of second feature 1; coordinate $4/\sqrt2$; reconstruction (2,2); residual (1,−1), squared error 2.
+
+**Coding.** Drop a constant appended feature from measured data using a training-only selector.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.feature_selection import VarianceThreshold
+X = np.column_stack([load_iris().data, np.ones(150)])
+s = VarianceThreshold().fit(X[:100])
+print('Mask:', s.get_support().tolist())
+print('Transformed shape:', s.transform(X[100:]).shape)
+```
+
+Expected output:
+
+```text
+Mask: [True, True, True, True, False]
+Transformed shape: (50, 4)
+```
+
+This ordered slice is solely a transform fixture, not a valid classification performance split; the Iris rows are sorted by class. Use stratification or the appropriate grouped/time split for evaluation.
+
+**Debugging.** Global feature selection before train/test split can see held-out labels or distributions. Put the selector inside the model's training pipeline. Do not select features with a test score, even if no transformer explicitly fits on test rows.
+
+**Application.** Create a customer rolling average based on transactions available before each prediction, select features by cross-validated pipeline, compare with an extraction alternative and audit costs, time availability, stability and interpretability. A high training variance or high fitted coefficient is not proof of causal relevance.
+
+**Interview.** Why can PCA hurt classification despite preserving 99% of variance? The discarded low-variance direction might contain class separation; variance is an unsupervised criterion. Validate predictive value rather than relying on reconstruction alone.
+
+## Revision and references
+
+Creation changes the basis/features, selection retains original coordinates, extraction combines coordinates. Fit learned state inside training folds, verify availability of every raw and derived input, and compare alternatives against a baseline with the same valid evaluation design.
+
+- [Scikit-learn feature selection](https://scikit-learn.org/stable/modules/feature_selection.html).
+- [Scikit-learn PCA](https://scikit-learn.org/stable/modules/generated/sklearn.decomposition.PCA.html).
+- [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `preprocessing-feature-creation-selection-and-extraction-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Selecting coordinates is multiplication by columns of the identity, so each output corresponds to one original feature. A general projection W can mix several inputs into every output. If W has fewer columns than the input dimension, it necessarily loses some input directions. Creation can expand the representation with nonlinear terms that a linear model could not previously express. None of these facts says whether lost or added directions matter for the target.
 
 ### Guided mathematical steps
@@ -61,15 +291,21 @@ $$x_{\mathrm{selected}}=(3)$$
 
 $$u=(1,1)^T/\sqrt2,\quad u^Tx=5/\sqrt2$$
 
-## Solved numerical example
+### Solved numerical example
+
 For $(2,3)$, an interaction feature is 6, selecting the second coordinate gives 3, and projection onto unit direction $(1,1)$ gives $5/\sqrt2$. The three outputs have different meanings even if all are stored as numbers.
 
 ### Guided teaching lab
 
 Input [2,3] becomes [2,3,6] after interaction creation. Selecting the second coordinate yields [3]. Projecting onto the unit [1,1] direction yields 5/sqrt(2), about 3.5355. These are not interchangeable simply because they are numeric.
 
-## Python implementation from scratch
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+### Assumptions
+
+Created formulas require valid domains and units. Projection losses depend on rank. A variance threshold is a descriptive rule, not proof that a retained feature predicts a label.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -82,27 +318,6 @@ np.testing.assert_allclose(selected, [3.])
 np.testing.assert_allclose(extracted, 5/np.sqrt(2))
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `created`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `selected`. Select the indicated key/index/slice; label, position and view/copy semantics follow the source object's API.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `extracted`. This expression uses `matrix-multiply` on `x` and `np.ones(2) / np.sqrt(2)`; grouping and shapes determine the mathematical operation.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 8: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
-
-## Professional library implementation
-The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -113,78 +328,3 @@ Z = selector.transform(X[100:])
 assert Z.shape == (50, 4)
 np.testing.assert_array_equal(selector.get_support(), [True, True, True, True, False])
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.datasets import load_iris` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from sklearn.feature_selection import VarianceThreshold` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `X`. Combine the supplied vectors into columns, retaining the same row correspondence.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `selector`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `Z`. Apply already-fitted transformation state; this should not refit on validation or inference rows.
-- Line 7: Check the independently stated condition `Z.shape == (50, 4)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Require the stated exact elementwise values and shape; this is a behavioral check.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
-
-## Visualization
-Draw three arrows from a labeled feature table: append an interaction column, cross out unwanted columns, and rotate axes into a smaller coordinate plot. Keep original feature names attached to selection outputs.
-
-## Practical implications
-Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
-
-## Assumptions
-Created formulas require valid domains and units. Projection losses depend on rank. A variance threshold is a descriptive rule, not proof that a retained feature predicts a label.
-
-## Advantages
-Selection can reduce measurement cost; extraction can compress correlated inputs; creation can expose useful nonlinear relationships. Dense projection costs $O(ndk)$ for d inputs and k outputs.
-
-## Limitations
-Selection can be unstable among correlated alternatives. Extraction reduces interpretability and may discard low-variance predictive directions. Creation can increase complexity and overfitting.
-
-## Common mistakes
-Do not select features using the full dataset before cross-validation. Do not interpret large variance as causal importance. Do not generate ratios with undefined denominators without a policy.
-
-### Guided teaching lab
-
-Feature importance is estimator- and representation-dependent. A target-derived feature unavailable at prediction time is leakage, regardless of a pipeline’s use. An invertible basis change can preserve information without preserving interpretability.
-
-## Comparison with alternatives
-PCA is unsupervised variance-based extraction; supervised selection uses a label criterion; lasso performs selection through a fitting penalty. Their objectives need not choose the same information.
-
-## Coding exercises
-Add a constant feature to the worked vector dataset and apply a zero-variance filter. Answer: the constant is removed under the strict positive-variance rule; document that it could duplicate an intercept.
-
-### Guided teaching lab
-
-Add a constant feature to several rows and select strictly positive-variance columns. Hint 1: compute variance per column. Hint 2: distinguish an intentional intercept from a data feature. Worked solution: the constant column is removed by that filter; preserve an intercept separately if the estimator needs one. Fit the rule only on training observations.
-
-## Mathematical exercises
-Can a linear extraction from four dimensions to two have a two-sided inverse? Answer: no, rank is at most two and some input directions are lost.
-
-## Quiz with answer explanations
-Does selecting columns create mixed new coordinates?
-
-A: Yes
-
-B: No, extraction can do that
-
-Answer: B. Selection retains original coordinates; extraction forms new combinations.
-
-## Real-world mini-project
-Build three Iris representations with explicit provenance: an engineered ratio, a selected subset and a projection. Compare schema, units and training-fold fitting requirements before running any model comparison.
-
-## Interview questions
-Why can low-variance features matter? Answer: small variation can still align strongly with the target. Why nest feature selection? Answer: selecting with held-out labels adapts the representation to evaluation noise.
-
-## Revision summary
-Name the representation operation precisely, trace its information loss or expansion and fit every data-dependent choice inside evaluation boundaries.
-
-## Further reading
-- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
-- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

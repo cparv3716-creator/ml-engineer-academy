@@ -4,59 +4,187 @@ title: "Type hints"
 status: published
 ---
 
-# Type hints
-
-## Introduction
-Type hints describe interfaces for readers, editors and static checkers. They help catch incompatible data shapes before execution, but they do not replace runtime input validation.
-
-## Learning objectives
-- `python-type-hints-apply`: apply type hints to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `python-functions`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Type hints
 
-## Why the concept exists
-Document feature-processing boundaries and validate external configuration before numerical code uses it. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+## Introduction and objectives
 
-## Real-world motivation
-Document feature-processing boundaries and validate external configuration before numerical code uses it.
+A teammate calls `average` with a tuple, a list of strings or an empty sequence. Which is intended? Type hints document expected inputs and outputs and let static analysis tools detect many mismatches before runtime. They do not automatically validate real CSV rows or API requests.
 
-## Intuitive explanation
-An annotation is a contract written beside a name, not an automatic guard attached to its value.
+You know functions and collections. Learn parameter/return annotations, generic containers, unions, optional values, abstract interfaces, TypedDict, static analysis and runtime validation. The examples target Python 3.12+; no external checker is necessary for the core execution.
 
-### Guided teaching lab
+## Read and write annotations
 
-Annotations are a written agreement that tools can inspect. They do not act as an automatic gatekeeper for values arriving at runtime.
+`def average(values: list[float]) -> float:` documents a list of floats and a float result. The colon annotates a parameter; the arrow annotates the return. `list[float]`, `dict[str,int]` and `tuple[int,str]` describe element or field types. `tuple[int,...]` describes a variable-length homogeneous tuple. `float | None` is a union: either a float or the absence sentinel. `Optional[float]` is an alternative spelling of the same union, not permission to omit an argument; omission requires a default such as `value: float | None = None`.
 
-## Detailed theory
-Function annotations describe parameters and return values. `list[float]` expresses a homogeneous list contract; `float | None` permits a missing value that callers must handle. Static checking can narrow a union after an explicit None check. A TypedDict describes required keys for a mapping without constructing a special runtime container. Prefer abstract interfaces such as Sequence when callers need only indexing and length, rather than demanding a mutable list. Avoid using Any simply to silence a meaningful mismatch: it opts out of checks. Runtime CSV and API data still arrive as untrusted strings or objects and require validation at the boundary. Annotations do not verify array dimensions, units, distribution assumptions or model accuracy. Document these separately. Use precise names and narrow return types so downstream code knows whether an operation can fail or return no value.
+Prefer an abstract interface when the operation needs only its capabilities. `collections.abc.Sequence[float]` supports length/indexing and iteration and accepts tuples as well as lists; `Iterable[float]` promises iteration but not len or repeatability. A function requiring a sequence should not silently accept an arbitrary generator and consume it twice. `Any` disables meaningful type checking for that value; use it only at a carefully justified boundary. A Protocol can describe methods an object must provide without requiring inheritance. Type aliases clarify complex signatures, but neither aliases nor annotations encode units or array shapes automatically.
 
-### Guided teaching lab
+```text
+source annotations --> editor/static checker --> earlier mismatch feedback
+external payload ----> runtime parser/validator --> actual validated values
+                                            \--> typed numerical function
+```
 
-Sequence[float] permits callers that provide the indexing/length/iteration interface, including a tuple. The return annotation describes the intended result. A union with None requires a branch that gives absence a meaning. Conversion and domain validation remain explicit operations at the boundary.
+Type checking analyzes code without necessarily executing it. Python generally permits calling an annotated function with the wrong type; its operations may fail or produce unintended results. Runtime validators enforce the actual boundary. Static types do not guarantee positivity, finiteness, matching feature dimensions, ordering, units or predictive quality.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: For 2.0 and 4.0, the sum is 6.0 and the count is 2, producing 3.0. The type float describes representation, not whether the values are measured in milliseconds or seconds.
+## A typed numerical function
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+The average of 2.0 and 4.0 is (2.0+4.0)/2=3.0. The return annotation says float but does not prove the formula or whether the numbers represent seconds or milliseconds. A docstring specifies semantics and a guard rejects the undefined empty case. A union-valued label needs explicit narrowing: after `if value is None`, a static checker knows the other branch handles a string.
 
-## Step-by-step derivation
+### Annotate a sequence and a nullable value
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from collections.abc import Sequence
+
+def average(values: Sequence[float]) -> float:
+    """Return the arithmetic mean of a nonempty numeric sequence."""
+    if not values:
+        raise ValueError("empty input")
+    return sum(values) / len(values)
+
+def safe_label(value: str | None) -> str:
+    if value is None:
+        return "unknown"
+    return value.strip()
+
+print(average((2.0, 4.0)))
+print(safe_label(None), safe_label("  cat "))
+try:
+    average([])
+except ValueError as error:
+    print(error)
+```
+
+**Expected stdout:**
+
+```text
+3.0
+unknown cat
+empty input
+```
+
+Sequence permits the tuple in the first call. The guard protects the denominator, not every possible invalid numeric input. The None check narrows the union, so strip is applied only on the intended string branch. In production validate external input before passing it to a typed computation.
+
+## Mapping contracts and non-enforcement
+
+TypedDict describes keys and value types for static tools, without constructing a special validated dictionary at runtime. A missing required key may still cause KeyError. For runtime schemas use an explicit validator or a suitable framework, covered later in FastAPI and Pydantic. The next intentionally mismatched call demonstrates ordinary Python behavior; it is **not** a static-checker-clean program.
+
+### TypedDict plus a deliberate static mismatch
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from typing import TypedDict
+
+class Run(TypedDict):
+    name: str
+    loss: float
+
+def summary(run: Run) -> str:
+    return f"{run['name']}:{run['loss']:.2f}"
+
+print(summary({"name": "baseline", "loss": 0.25}))
+
+def identity(value: int) -> int:
+    return value
+
+print(identity("annotations are not enforcement"))
+```
+
+**Expected stdout:**
+
+```text
+baseline:0.25
+annotations are not enforcement
+```
+
+Run documents required keys; summary formats a valid record. The last call violates the identity annotation but prints the string because Python does not enforce that annotation on a call. A checker should report this argument-type mismatch. Do not copy the mismatch into typed production code.
+
+## Use a static checker and a runtime parser together
+
+Save a static-checker-clean example as `typed_features.py`. If your project has mypy installed as a development dependency, run `python -m mypy typed_features.py` from its activated environment. Alternatively use an approved Pyright setup. Install tools only into your own environment with a documented version and network/package-index policy. The core native examples do not depend on those tools; this optional checker command is not executed in the lesson evidence. A successful static check is not a substitute for runtime tests and does not prove behavior.
+
+## Practice with full solutions
+
+1. Which signature permits None but still requires an argument? Solution: `def f(x: float | None) -> float:`. Add `= None` if omission should be accepted. A nonoptional float annotation alone does not reject None at runtime.
+2. Numerical: average of [1.0,5.0,6.0] is (1+5+6)/3=4.0. A `Sequence[float]` contract does not specify whether milliseconds or seconds are being averaged. Document a consistent unit or use explicitly named fields.
+3. Debug a function annotated `values: Iterable[float]` that calls len(values). Solution: if length/indexing are required, specify Sequence; if only iteration is required, accumulate count and total in a single pass. A generator may not have len and may not be reusable. Test a tuple, empty input, and a one-shot generator where appropriate.
+4. **ML mini-project:** parse an external configuration field for positive batch size, then use it in a typed calculation. Hint: convert text, reject zero/negative and malformed syntax; the typed computation accepts already validated integers. The worked solution also rejects a Boolean in the runtime computation rather than assuming annotations are enforced.
+
+### Worked typed configuration boundary
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def positive_count(text: str) -> int:
+    count = int(text)
+    if count <= 0:
+        raise ValueError("positive count required")
+    return count
+
+def full_batches(records: int, size: int) -> int:
+    if type(records) is not int or records < 0 or type(size) is not int or size <= 0:
+        raise ValueError("invalid counts")
+    return records // size
+
+for text in ["3", "0", "bad"]:
+    try:
+        size = positive_count(text)
+        print(size, full_batches(10, size))
+    except ValueError:
+        print("invalid configuration")
+```
+
+**Expected stdout:**
+
+```text
+3 3
+invalid configuration
+invalid configuration
+```
+
+The boundary function returns a precise int only after successful conversion and range check. full_batches validates exact integer counts even when called directly, rejecting bool. Ten records with size three give three full batches and a remainder of one; this function intentionally returns only the full count. The caller translates expected invalid inputs into a controlled diagnostic.
+
+5. **Interview:** why not replace troublesome annotations with Any? Solution: doing so disables checks precisely where a contract may be unclear. Identify the actual accepted type, narrow unions and validate untrusted values at their boundary. Use Any sparingly for genuinely dynamic interfaces with tests.
+
+## Revision and references
+
+Annotations communicate interfaces and support static analysis. Prefer capabilities over unnecessarily concrete containers, narrow unions explicitly, and validate external values at runtime. Shapes, units, finite domains and algorithm correctness require documentation and tests beyond types.
+
+- [Python typing](https://docs.python.org/3/library/typing.html)
+- [collections.abc](https://docs.python.org/3/library/collections.abc.html)
+- [mypy documentation](https://mypy.readthedocs.io/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-type-hints-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 For 2.0 and 4.0, the sum is 6.0 and the count is 2, producing 3.0. The type float describes representation, not whether the values are measured in milliseconds or seconds. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 For 2.0 and 4.0, the sum is 6.0 and the count is 2, producing 3.0. The type float describes representation, not whether the values are measured in milliseconds or seconds.
 
 ### Guided teaching lab
 
 average((2.0,4.0)) checks nonemptiness, computes six divided by two, and returns 3.0. safe_label(None) returns unknown; safe_label(" HIGH ") returns HIGH because this function strips but does not lowercase. positive_count("3") converts then validates and returns integer three.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 from collections.abc import Sequence
@@ -68,27 +196,6 @@ def safe_label(value: str | None) -> str:
     return "unknown" if value is None else value.strip()
 assert safe_label(None) == "unknown"
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from collections.abc import Sequence` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Define `average(values: Sequence[float])`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 3: Test `not values` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 4: Return `sum(values) / len(values)` to the caller and stop this function call; later statements in this call do not run.
-- Line 5: Check the independently stated condition `average((2.0, 4.0)) == 3.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Define `safe_label(value: str | None)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 7: Return `'unknown' if value is None else value.strip()` to the caller and stop this function call; later statements in this call do not run.
-- Line 8: Check the independently stated condition `safe_label(None) == 'unknown'`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Docstrings explain meaning; annotations express machine-readable interfaces; runtime checks validate actual input. Use them together. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
 
 ```python
 from typing import TypedDict
@@ -102,66 +209,6 @@ def annotated(value: int) -> int: return value
 assert annotated("annotations are not enforcement") == "annotations are not enforcement"
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from typing import TypedDict` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Define class `Run` and its attribute/method behavior; constructing an object is a later operation.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `name`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `loss`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Define `summary(run: Run)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 6: Return `f"{run['name']}:{run['loss']:.2f}"` to the caller and stop this function call; later statements in this call do not run.
-- Line 7: Check the independently stated condition `summary({'name': 'baseline', 'loss': 0.25}) == 'baseline:0.25'`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Define `annotated(value: int)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 9: Check the independently stated condition `annotated('annotations are not enforcement') == 'annotations are not enforcement'`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The mean is 3.0 and the formatted run is baseline:0.25. The deliberately wrong-type call executes, demonstrating absence of runtime enforcement; a static checker should flag that call.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-For 2.0 and 4.0, the sum is 6.0 and the count is 2, producing 3.0. The type float describes representation, not whether the values are measured in milliseconds or seconds. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Document feature-processing boundaries and validate external configuration before numerical code uses it. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-An annotation is a contract written beside a name, not an automatic guard attached to its value. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Static types do not prove correct units, array shapes or absence of missing values. The lesson demonstrates runtime semantics; it does not claim a type-checker run.
-
-## Common mistakes
-Do not confuse Optional with an optional argument default. Do not hide schema errors behind Any. Distinguish a runnable illustration from a static-checker-clean example.
-
-### Guided teaching lab
-
-Do not infer array shape, physical units or probability range from float alone. Annotating int does not automatically reject bool or a string at runtime. Document and validate the stronger contract where needed.
-
-## Comparison with alternatives
-Docstrings explain meaning; annotations express machine-readable interfaces; runtime checks validate actual input. Use them together.
-
-## Coding exercises
-Parse an external string into a positive integer with an annotated boundary function.
-
-Answer: Convert explicitly, then validate the range before returning a precisely typed result.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 def positive_count(text: str) -> int:
     count = int(text)
@@ -173,45 +220,3 @@ for text in ["0", "bad"]:
     except ValueError: pass
     else: raise AssertionError("invalid external value accepted")
 ```
-
-### Guided teaching lab
-
-Predict positive_count("0") and positive_count("bad"). Hint 1: conversion happens before range validation. Hint 2: identify which stage can fail. Worked solution: zero converts but fails the positive-domain check; bad fails int conversion itself. Both raise ValueError, for different reasons. A type annotation alone would perform neither check.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `positive_count(text: str)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `count`. Convert to an integer under Python's conversion rules, including truncation toward zero for floats.
-- Line 3: Test `count <= 0` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 4: Return `count` to the caller and stop this function call; later statements in this call do not run.
-- Line 5: Check the independently stated condition `positive_count('3') == 3`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Visit `['0', 'bad']` one item at a time, binding `text`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 7: Call `positive_count` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 8: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 9: Raise `AssertionError('invalid external value accepted')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: For 2.0 and 4.0, the sum is 6.0 and the count is 2, producing 3.0. The type float describes representation, not whether the values are measured in milliseconds or seconds.
-
-Answer: For 2.0 and 4.0, the sum is 6.0 and the count is 2, producing 3.0. The type float describes representation, not whether the values are measured in milliseconds or seconds. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Does annotating a parameter int reject a string automatically? A: yes; B: no.
-
-Answer B. Annotations are metadata. Runtime validation or a separate checker supplies enforcement in its own context.
-
-## Real-world mini-project
-Document feature-processing boundaries and validate external configuration before numerical code uses it. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not confuse Optional with an optional argument default. Do not hide schema errors behind Any. Distinguish a runnable illustration from a static-checker-clean example. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Type hints describe interfaces for readers, editors and static checkers. They help catch incompatible data shapes before execution, but they do not replace runtime input validation. Remember the checked outcome: The mean is 3.0 and the formatted run is baseline:0.25. The deliberately wrong-type call executes, demonstrating absence of runtime enforcement; a static checker should flag that call. The main caution is: Static types do not prove correct units, array shapes or absence of missing values. The lesson demonstrates runtime semantics; it does not claim a type-checker run.
-
-## Further reading
-- [Python typing](https://docs.python.org/3.12/library/typing.html).

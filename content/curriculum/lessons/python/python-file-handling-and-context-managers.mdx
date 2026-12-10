@@ -1,64 +1,220 @@
 ---
 id: python-file-handling-and-context-managers
-title: "Files and context managers: resources with a lifetime"
+title: "File handling and context managers"
 status: published
 ---
 
-# Files and context managers: resources with a lifetime
-
-## Introduction
-A file handle is a resource with a lifetime. Opening a file and forgetting to close it can exhaust resources, delay writes and make errors difficult to reproduce. A context manager makes entry and cleanup explicit even when the work raises an exception.
-
-## Learning objectives
-- `python-files-apply`: read/write UTF-8 text with explicit modes and verify cleanup after failure.
-- Distinguish paths, file contents, working directories and resource ownership.
-
-## Prerequisites
 Required lesson IDs: `python-exception-handling`, `python-modules-and-packages`.
 
-Review strings, loops and dictionaries. These examples create only temporary teaching files; none overwrites an existing project file.
+# File handling and context managers
 
-## Why the concept exists
-Operating systems limit open handles. Correct data processing must release a file when finished, including on an error path. A `with` block replaces repetitive cleanup code with a visible lifetime boundary.
+## Introduction and objectives
 
-## Real-world motivation
-A training-data audit streams a large text file instead of loading it all at once. An output job must also choose whether replacing an existing report is allowed. File mode and path choice are therefore part of the contract, not minor syntax choices.
+Most ML work begins and ends with files: raw records, model artifacts, configuration and reports. A file handle represents an open operating-system or runtime resource; leaving handles open can exhaust resources or leave output buffered. A context manager expresses a resource lifetime so cleanup happens even when processing fails.
 
-## Intuitive explanation
-Entering a context checks out a resource; leaving the block returns it. The block may finish normally or with an error. Cleanup still occurs, but successful cleanup does not mean the data computation succeeded or that a write was durable after power loss.
+You know modules and exceptions. Learn text versus binary I/O, file modes, paths and current working directory, streaming reads, `with`, ownership, exclusive creation and failure-safe reporting. All examples create synthetic files in temporary directories. No real dataset or credentials are required.
 
-### Guided teaching lab
+## Paths, modes and encodings
 
-A file handle is a borrowed resource with a lifetime. The with block makes that lifetime visible even when parsing fails partway through a file.
+`pathlib.Path` represents a location, not its contents. Relative paths resolve against the process current working directory, which may differ from the source file directory. Set a deliberate data root or use a module-relative resource path when appropriate; do not hardcode a colleague's machine path. The file may not exist, be inaccessible, or change between a check and open. Catch actual open failures where recovery is meaningful.
 
-## Detailed theory
-`open(path, mode='r', encoding='utf-8')` returns a text file object. `r` reads and requires the file to exist. `w` creates or truncates a file. `a` appends, while `x` creates exclusively and raises FileExistsError if the path already exists. Binary modes use bytes and do not take a text encoding. A `Path` describes a filesystem location, not the file's contents.
+| Mode | Behavior |
+|---|---|
+| `r` | Read existing file; missing file fails |
+| `w` | Create or truncate immediately; dangerous for existing reports |
+| `a` | Append, creating file if needed |
+| `x` | Exclusive create; existing path raises FileExistsError |
+| `rb`, `wb` | Binary bytes rather than text |
 
-Relative paths resolve against the process working directory, which can differ from the script directory. Specify a data root or derive a module-relative resource location deliberately. Iterating over a text file yields lines, often retaining their line terminators; `.strip()` removes other whitespace too, so choose transformations carefully.
+Text mode decodes bytes using an encoding such as UTF-8; specify it explicitly. Binary mode handles bytes and does not accept an encoding argument. Text iteration yields lines, often including line terminators. `strip()` removes surrounding whitespace including tabs/spaces; do not use it indiscriminately when whitespace matters. For CSV use `newline=""` and `csv` parsing. Large files are better streamed line by line than read entirely into memory when the algorithm permits.
 
-The context-manager protocol calls `__enter__` at entry and `__exit__` on exit. A truthy result from `__exit__` can suppress an exception; standard file cleanup does not ordinarily suppress your application error. A closed handle cannot be used for further IO. If a function opens a file, it usually owns closing it; a function receiving an already-open stream should document who owns its lifetime.
+## Context managers and ownership
 
-### Guided teaching lab
+A context manager defines `__enter__` and `__exit__`. `with manager as resource:` obtains the resource, runs the block, and invokes exit as control leaves the block under normal execution. `__exit__` receives exception information; returning truthy can suppress an exception, but ordinary file cleanup does not intentionally suppress application failures. After exit, a file handle is closed; attempts to read/write it fail. If your function opens a resource, it normally owns closing it. A function accepting an already-open stream should document whether it closes it (usually the caller retains ownership).
 
-The outer temporary-directory context owns the practice directory. The inner file contexts own their handles. Exclusive creation x avoids overwriting an existing file. Iterating the input streams one line at a time; it does not require loading the complete file into memory. Closing a handle is separate from validating complete output.
+```text
+open file --> with block --> read/process --> close
+                    | error                 |
+                    +-----------------------+
+                             error propagates
+```
 
-## Mathematical formulation
-No new formula is required for resource lifetime. For a streaming sum, maintain an invariant: after k valid lines, `total` equals the sum of the first k parsed values. Count observed records separately from bytes or characters read.
+Closure flushes normal Python buffers but does not alone guarantee crash durability or atomic publication. A partial output file can remain after an error. For important outputs, write to a separate staging file, validate it, then publish according to an explicit overwrite policy. Atomic replacement and durability need platform/filesystem-specific handling; exclusive creation avoids accidental overwrite but not partial writes.
 
-## Explanation of every symbol
-k counts successfully processed values. `total` is the running sum, not the number of lines. Text characters, encoded bytes and physical storage blocks are different quantities; non-ASCII UTF-8 characters may occupy multiple bytes.
+## Worked streaming statistic
 
-## Step-by-step derivation
+A text file contains three lines: 2, 0, 4. Initialize total=0 and count=0, convert one line at a time, add values and increment count. The sum is 2+0+4=6; count=3; mean=6/3=2. Zero is a real observation. An invalid fourth line must be rejected or counted explicitly, not silently ignored. For an empty file the denominator is zero; report None or a specified error.
+
+### Create and stream a temporary UTF-8 file
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native Python or compatible virtual filesystem; browser files are not the learner’s local disk.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "values.txt"
+    with path.open("x", encoding="utf-8") as writer:
+        writer.write("2\n0\n4\n")
+    print("writer closed:", writer.closed)
+    total, count = 0, 0
+    with path.open("r", encoding="utf-8") as reader:
+        for line in reader:
+            total += int(line)
+            count += 1
+    print("reader closed:", reader.closed)
+    print(total, count, total / count if count else None)
+```
+
+**Expected stdout:**
+
+```text
+writer closed: True
+reader closed: True
+6 3 2.0
+```
+
+The temporary directory owns the fixture. `x` creates a new file and refuses overwrite; the writer closes at the end of its with block. Read mode opens the same path, and iteration avoids constructing a list of all lines. `int` accepts the line terminator as surrounding whitespace. The final output shows both handles closed and the correct mean. This fixed fixture contains only valid integer lines; a general parser must handle malformed lines explicitly.
+
+### Cleanup on failure and exclusive creation
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native Python or compatible virtual filesystem; no real project files touched.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "report.txt"
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write("partial report")
+            raise ValueError("processing failure")
+    except ValueError as error:
+        print(error, "closed:", handle.closed)
+    print("partial contents:", path.read_text(encoding="utf-8"))
+    try:
+        with path.open("x", encoding="utf-8"):
+            pass
+    except FileExistsError:
+        print("existing report not overwritten")
+```
+
+**Expected stdout:**
+
+```text
+processing failure closed: True
+partial contents: partial report
+existing report not overwritten
+```
+
+The raised error leaves the with block, closing the handle, but the partial contents remain. A second exclusive open refuses to overwrite. Do not call a partial report complete simply because it is closed. The temporary directory removes the demonstration files when done.
+
+## Binary versus text and practical commands
+
+`Path.read_bytes()` returns bytes. Decoding with the correct encoding produces text. A malformed UTF-8 byte sequence can raise UnicodeDecodeError; choose an explicit rejection policy rather than silently ignoring bytes. For model binary artifacts, use their trusted documented serialization format; never load untrusted pickle files. To inspect a new local directory without changing files, use `pwd` and `ls` on POSIX, or `Get-Location` and `Get-ChildItem` on PowerShell. Use the selected Python environment to run a saved script; relative file paths resolve from that shell's working directory.
+
+## Practice and full solutions
+
+1. Which mode avoids accidental overwrite of a final report? Solution: `x`; `w` truncates an existing file. `a` preserves existing content but may create duplicate report lines. Choose the policy intentionally.
+2. Numerical: lines 5,0,7. Solution: sum 12,count 3, mean 4. If the file is empty, count zero and mean None under our reporting contract.
+3. Debug returning `reader` from inside `with path.open(...) as reader:` and iterating it later. Solution: the context closed the file before the caller uses it. Either consume data inside the context, return a fully materialized result, or define a generator that owns the context over its iteration (covered later). Document who closes a passed stream.
+4. **ML mini-project:** parse nonempty integer lines, reject malformed lines, and write a report only after successful processing. Hint: parse before opening the final output with exclusive creation. The complete solution uses small files and tests an invalid source. It does not claim atomic publishing if writing itself fails.
+
+### Worked file-processing report
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native Python or compatible virtual filesystem; creates only temporary files.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+def report(source, destination):
+    total, count = 0, 0
+    with source.open(encoding="utf-8") as reader:
+        for number, line in enumerate(reader, 1):
+            if not line.strip():
+                continue
+            try:
+                value = int(line)
+            except ValueError as error:
+                raise ValueError(f"invalid integer on line {number}") from error
+            total += value
+            count += 1
+    mean = total / count if count else None
+    with destination.open("x", encoding="utf-8") as writer:
+        writer.write(f"count={count}, mean={mean}\n")
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    source = root / "input.txt"
+    destination = root / "report.txt"
+    source.write_text("2\n\n0\n4\n", encoding="utf-8")
+    report(source, destination)
+    print(destination.read_text(encoding="utf-8").strip())
+    source.write_text("2\nwrong\n", encoding="utf-8")
+    try:
+        report(source, root / "rejected.txt")
+    except ValueError as error:
+        print(error)
+    print("rejected report exists:", (root / "rejected.txt").exists())
+```
+
+**Expected stdout:**
+
+```text
+count=3, mean=2.0
+invalid integer on line 2
+rejected report exists: False
+```
+
+A blank line is skipped under the explicit policy. An invalid numeric line raises with its line number before the destination is opened. The successful path writes once with exclusive creation. Missing source and invalid encoding propagate as file/decoding errors. Test them by using a nonexistent temporary path or writing bytes `b"\xff"` in a separate fixture. For huge inputs use a bounded numeric domain and safe accumulation; publication after all processing still needs a robust production write protocol.
+
+5. **Interview:** does with guarantee atomic durable output? Solution: no. It manages resource cleanup. A write can be partial or a machine can crash; use appropriate staging/rename and durability controls when required, and test filesystem semantics. Closing a file is not the same as committing a database transaction.
+
+## Revision and references
+
+A path is a location; a handle has a lifetime. Choose modes and encoding explicitly, stream when possible, and keep zero distinct from missing. Use context managers to close resources and document ownership. Distinguish cleanup from successful report publication.
+
+- [Reading and writing files](https://docs.python.org/3/tutorial/inputoutput.html#reading-and-writing-files)
+- [pathlib](https://docs.python.org/3/library/pathlib.html)
+- [Context manager types](https://docs.python.org/3/library/stdtypes.html#context-manager-types)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-files-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Choose the path and overwrite policy. Enter a context, then read or write using the declared encoding. Validate each record before adding it to a summary. Leave the context before claiming the local operation finished. If validation raises, allow the exception to propagate while the context closes the handle.
 
-## Solved numerical example
+### Solved numerical example
+
 A UTF-8 file contains lines `2`, `0` and `4`. Streaming conversion yields three observations with total 6 and mean 2. The zero must not be filtered by truthiness. An invalid fourth line must cause rejection or a separately counted quarantine event rather than silently preserving the same “three-row” report.
 
 ### Guided teaching lab
 
 The stored lines represent two, zero and four. Accumulator states (total,count) are (2,1), (2,2), (6,3); total/count is two. The zero line increases count even though it leaves total unchanged. Both handles are closed after their own with suites.
 
-## Python implementation from scratch
+### Assumptions
+
+The process has permission to create a temporary directory and files. The example data uses UTF-8 and integer lines. The teaching parser does not accept blank lines as missing values; that would require a different declared contract.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
 ```python
 import tempfile
 from pathlib import Path
@@ -75,33 +231,6 @@ with tempfile.TemporaryDirectory() as directory:
     assert source.closed
     assert (total, count, total/count) == (6, 3, 2)
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import tempfile` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from pathlib import Path` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `path`. This expression uses `divide` on `Path(directory)` and `'values.txt'`; grouping and shapes determine the mathematical operation.
-- Line 5: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 6: Call `handle.write` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Check the independently stated condition `handle.closed`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `(total, count)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 9: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 10: Visit `source` one item at a time, binding `line`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 11: Update `total` using `int(line)`. This augmented operation can mutate an array/object in place; other aliases may observe it.
-- Line 12: Update `count` using `1`. This augmented operation can mutate an array/object in place; other aliases may observe it.
-- Line 13: Check the independently stated condition `source.closed`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 14: Check the independently stated condition `(total, count, total / count) == (6, 3, 2)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-Array loaders can be convenient for a homogeneous numeric file, but the lifetime principle remains the same. For mixed CSV with quoting, use a CSV parser or Pandas rather than treating delimiter splitting as equivalent. A full-array load also changes memory requirements compared with streaming.
-
-## Professional library implementation
-`contextlib` helps compose resources, and ordinary `with open(...)` is the standard file solution. This block verifies the important error path and exclusive creation policy.
 
 ```python
 import tempfile
@@ -124,86 +253,3 @@ with tempfile.TemporaryDirectory() as directory:
     else:
         raise AssertionError('existing report overwritten')
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import tempfile` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from pathlib import Path` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `path`. This expression uses `divide` on `Path(directory)` and `'report.txt'`; grouping and shapes determine the mathematical operation.
-- Line 5: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
-- Line 6: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 7: Call `handle.write` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 8: Raise `ValueError('deliberate processing failure')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-- Line 9: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 10: Check the independently stated condition `handle.closed`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 11: Run this try-else suite only if the protected try suite completed without an exception; it is separate from the exception handlers.
-- Line 12: Raise `AssertionError('failure was swallowed')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-- Line 13: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
-- Line 14: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 15: Perform no operation in this branch; the surrounding handler or class still has the stated control-flow meaning.
-- Line 16: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 17: Perform no operation in this branch; the surrounding handler or class still has the stated control-flow meaning.
-- Line 18: Run this try-else suite only if the protected try suite completed without an exception; it is separate from the exception handlers.
-- Line 19: Raise `AssertionError('existing report overwritten')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Assertions complete silently. The first report is numerically correct and its handles are closed. The second file is closed but still contains partial output: closing alone does not make a multi-step report transactional. A production output policy may write to a temporary file and replace the final destination only after successful validation.
-
-## Visualization
-```text
-choose path/mode → enter context → process records → exit/close
-                                      failure ↘ exit/close → propagate error
-```
-
-## Practical implications
-Record encoding, newline/delimiter rules and path provenance. Use temporary outputs plus a documented atomic-replacement strategy where partial files are unacceptable; durability, cross-filesystem moves and platform semantics need separate consideration. Keep permissions and private data handling in view.
-
-## Assumptions
-The process has permission to create a temporary directory and files. The example data uses UTF-8 and integer lines. The teaching parser does not accept blank lines as missing values; that would require a different declared contract.
-
-## Advantages
-Context managers keep cleanup near acquisition, reduce handle leaks and make error paths testable. Streaming can bound the memory needed for line processing.
-
-## Limitations
-Cleanup is not a database transaction or a guarantee of durable storage. Some context managers intentionally suppress errors. A counter or vocabulary retained during streaming can still grow with the dataset.
-
-## Common mistakes
-Using `w` when exclusive creation was intended, assuming relative paths are script-relative, operating on a closed handle, mixing bytes and text, and returning an iterator over a file that has already been closed are common failures.
-
-### Guided teaching lab
-
-Opening with w truncates before the first write. Never demonstrate it on a valuable file. Relative paths depend on the process working directory; print or resolve the intended data root when diagnosing a missing fixture.
-
-## Comparison with alternatives
-Manual try/finally works but repeats boilerplate. `Path.read_text` is concise for a bounded file; iteration is preferable for large streams. A database transaction provides stronger multi-record semantics than closing an ordinary text file.
-
-## Coding exercises
-`files-coding`: count nonempty UTF-8 lines while preserving internal whitespace and closing the file on parsing failure. Answer: open in a with block, test an explicit blank-line policy, increment a counter and let unexpected errors propagate. Include an empty file and a deliberately invalid line.
-
-### Guided teaching lab
-
-Replace the middle line with bad text in a temporary fixture. Hint 1: int raises ValueError on that line. Hint 2: inspect source.closed after catching the error outside the with. Worked solution: parsing stops before the last line and source.closed is True. Cleanup happens, but no complete three-row summary should be published.
-
-## Mathematical exercises
-`files-reasoning`: the stream contains 0, missing, 8 under an ignore-missing contract. What count belongs in its mean? Answer: two observed numbers, giving 8/2=4. The number of physical lines remains three and should be reported separately.
-
-## Quiz with answer explanations
-`files-quiz`: does a closed output file prove the report is complete? A: yes; B: no. Answer B. Cleanup may follow a failure after only partial output was written; completion must be a separate contract.
-
-## Real-world mini-project
-Implement a file-processing report that refuses accidental overwrite, labels partial results and tests missing files, invalid UTF-8 and malformed numeric lines. Deliver commands and a documented resource-ownership policy.
-
-## Interview questions
-Why can returning a generator over a file inside a completed with block fail? Answer: lazy iteration starts after the file has closed. Keep the context inside the generator or have the caller own the open stream explicitly.
-
-## Revision summary
-Choose modes and paths deliberately. A context manager bounds resource lifetime across success and failure; it does not validate data or guarantee transactional completion.
-
-## Further reading
-- [Python file IO](https://docs.python.org/3.12/tutorial/inputoutput.html#reading-and-writing-files).
-- [contextlib](https://docs.python.org/3.12/library/contextlib.html).

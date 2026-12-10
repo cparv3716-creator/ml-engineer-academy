@@ -1,0 +1,296 @@
+---
+id: evaluation-class-imbalance-and-class-weights
+title: "Class imbalance and class weights"
+status: published
+---
+
+# Class imbalance and class weights
+
+## Introduction
+Class imbalance changes baseline accuracy, precision and optimization incentives. Class weights modify the loss being minimized; they are not a free correction that preserves probability interpretation.
+
+## Learning objectives
+- `evaluation-class-imbalance-and-class-weights-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `supervised-precision-recall-and-f1`, `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Balanced weights are inverse class frequency under a chosen convention.
+
+## Real-world motivation
+Compare weighted and unweighted Iris binary models with original-prevalence held-out rows, reporting PR behavior, log loss and decision cost. Do not rebalance the final evaluation merely to improve a metric.
+
+## Intuitive explanation
+Charge more for mistakes on one class, but recognize that the fitted probability target may shift when examples receive unequal weights.
+
+With 990 negatives and 10 positives, predicting every row negative gives 99% accuracy but catches no positive event. Weighting assigns more loss to rare-class mistakes during fitting. It changes the fitted objective, not the real evaluation population or number of distinct positive examples.
+
+## Detailed theory
+Balanced weights are inverse class frequency under a chosen convention. They can help decision performance while changing the effective training prior. Metrics must still reflect the intended evaluation population. Weighting cannot create examples of unobserved rare behaviors or fix label quality.
+
+Class imbalance is about label frequency; asymmetric cost is about consequences. They need not align. Balanced inverse-frequency weights give each class equal total training weight, but a business may prefer another policy based on false-negative/false-positive cost. Sample weights can additionally express sampling or exposure design. Distinguish weights inside the objective from a prediction threshold afterward: weighting can alter the learned ranking; threshold changes only the action given frozen scores.
+
+Weighted cross-entropy targets a modified conditional probability in the ideal unrestricted model. A weighted logistic classifier's raw probabilities need not be calibrated for natural prevalence. Ideal inverse-weight correction is valid only under the specified weighting model; finite capacity, regularization and distribution shift may violate it. Evaluate on representative, unweighted held-out data unless the evaluation target itself defines sampling weights. Report class counts, precision, recall, PR behavior, cost and probability metrics; precision changes with prevalence. Accuracy alone hides rare-class misses. No weighting strategy manufactures missing rare patterns.
+
+## Mathematical formulation
+$L=-w_1p\log q-w_0(1-p)\log(1-q)$ has minimum $q^*=w_1p/(w_1p+w_0(1-p))$. Balanced weight for class c is $n/(K n_c)$.
+
+## Explanation of every symbol
+p population event probability at an input, q fitted Bernoulli output, w 0/w 1 positive class weights, n total training count, K class count and n c class count.
+
+## Step-by-step derivation
+1. Differentiate weighted cross entropy: $-w_1p/q+w_0(1-p)/(1-q)$.
+
+2. Set to zero and collect q terms to obtain the displayed weighted-probability optimum.
+
+3. If $w_1=9$, $w_0=1$ and p=0.1, substitute to get q=0.5.
+
+4. To recover the original conditional probability under this ideal model, normalize $q/w_1$ against $(1-q)/w_0$; real misspecification still requires calibration assessment.
+
+### Derive the weighted Bernoulli optimum and reverse it
+
+**Step 1.** p is true event probability at fixed input, q model probability, positive weights w_1,w_0 for the two classes.
+
+$$
+L(q)=-w_1p\log q-w_0(1-p)\log(1-q)
+$$
+
+**Step 2.** Differentiate both log terms on 0 &lt; q &lt; 1.
+
+$$
+\frac{dL}{dq}=-\frac{w_1p}{q}+\frac{w_0(1-p)}{1-q}
+$$
+
+**Step 3.** Set derivative to zero and multiply by q(1-q).
+
+$$
+w_1p(1-q)=w_0(1-p)q
+$$
+
+**Step 4.** Collect q terms. Second derivative is positive for interior p, so this is the minimum; p=0 or 1 gives the corresponding endpoint.
+
+$$
+q^*=\frac{w_1p}{w_1p+w_0(1-p)}
+$$
+
+**Step 5.** The ideal odds are multiplied by the class-weight ratio.
+
+$$
+\frac{q^*}{1-q^*}=\frac{w_1}{w_0}\frac{p}{1-p}
+$$
+
+**Step 6.** Reverse the odds shift under the ideal assumptions. For q=.5,w_1=9,w_0=1 this gives (.5/9)/(.5/9+.5)=.1.
+
+$$
+p=\frac{q/w_1}{q/w_1+(1-q)/w_0}
+$$
+
+## Solved numerical example
+For 90 negative and 10 positive training rows, balanced weights are $100/(2*90)=5/9$ and $100/(2*10)=5$, a ratio of nine. Equal weighted class mass does not make the real event prevalence one half.
+
+For 90 negative and 10 positive rows, weights 5/9 and 5 give class totals 50 and 50. With p=.2 and ratio w1/w0=9, q*=1.8/(1.8+.8)=.6923, not .2. At a weighted q threshold .5, the ideal original probability threshold is .1. This does not guarantee a finite fitted model has that exact mapping.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+counts = np.array([90., 10.])
+weights = counts.sum()/(2*counts)
+np.testing.assert_allclose(weights, [5/9, 5.])
+np.testing.assert_allclose(weights*counts, [50., 50.])
+p = .1
+q = 9*p/(9*p+1-p)
+np.testing.assert_allclose(q, .5)
+recovered = (q/9)/((q/9)+(1-q))
+np.testing.assert_allclose(recovered, p)
+```
+
+**Code walkthrough.** Class counts produce weights under an explicitly stated convention. Weighted counts demonstrate equal class mass. The next scalar example derives the shifted probability optimum and algebraically reverses it, making clear why a weighted model output needs separate probability interpretation.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Compute inverse-frequency weights and verify equal class mass.
+- Lines 6–8: Transform p=.1 into the weighted ideal optimum.
+- Lines 9–10: Reverse the ideal shift and verify p is recovered.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+`counts` has one entry per class, and `weights*counts` is elementwise weighted mass, not a matrix multiplication. Keep class order `[0,1]` consistent with probability columns. Use a mask for positive rows and compute confusion counts with aligned labels and scores.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.utils.class_weight import compute_class_weight
+from sklearn.linear_model import LogisticRegression
+X, y = load_iris(return_X_y=True)
+y = (y==0).astype(int)
+w = compute_class_weight('balanced', classes=np.array([0,1]), y=y)
+np.testing.assert_allclose(w, [.75, 1.5])
+model = LogisticRegression(class_weight='balanced', max_iter=1000).fit(X, y)
+assert np.isfinite(model.predict_proba(X)).all()
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–6: Load Iris and define binary label from the first species.
+- Lines 7–8: Check balanced weights for counts 100 negatives and 50 positives.
+- Lines 9–10: Fit weighted logistic model and check finite probabilities; not held-out assessment.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Compare class weighting under original prevalence
+
+Synthetic rare-event binary classification with 1,000 rows, seed 7, fixed stratified 70/30 split. Compare fixed unweighted and balanced logistic recipes with train-only scaling. Holdout is not resampled.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import make_classification
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import confusion_matrix,precision_recall_curve,average_precision_score,log_loss
+X,y=make_classification(n_samples=1000,n_features=5,n_informative=3,n_redundant=0,weights=[.94,.06],flip_y=.02,random_state=7)
+a,b=train_test_split(np.arange(len(y)),test_size=.3,stratify=y,random_state=7)
+print('Train/test positive counts:',int(y[a].sum()),int(y[b].sum()))
+# Verify inverse-weight arithmetic independently.
+p=.2;q=9*p/(9*p+1-p)
+assert np.isclose(q,1.8/2.6) and np.isclose((q/9)/(q/9+1-q),p)
+fig,ax=plt.subplots(figsize=(6.3,4))
+for name,w in [('Unweighted',None),('Balanced','balanced')]:
+    m=make_pipeline(StandardScaler(),LogisticRegression(class_weight=w,max_iter=1000)).fit(X[a],y[a])
+    p=m.predict_proba(X[b])[:,1];pred=(p>=.5).astype(int)
+    tn,fp,fn,tp=confusion_matrix(y[b],pred,labels=[0,1]).ravel()
+    assert tn+fp+fn+tp==len(b)
+    ap=average_precision_score(y[b],p);ll=log_loss(y[b],p,labels=[0,1])
+    print(f'{name}: TP={tp}, FP={fp}, FN={fn}, TN={tn}, AP={ap:.3f}, log loss={ll:.3f}')
+    precision,recall,_=precision_recall_curve(y[b],p)
+    ax.plot(recall,precision,label=f'{name} AP={ap:.2f}')
+ax.axhline(y[b].mean(),ls='--',color='gray',label='Held-out prevalence')
+ax.set(xlabel='Recall',ylabel='Precision',xlim=(0,1),ylim=(0,1.05),title='Original-prevalence holdout');ax.legend();fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–14: Generate a documented rare-event fixture, split once and verify ideal inverse-weight arithmetic.
+- Lines 15–22: Fit each fixed pipeline on train, predict original-prevalence holdout, compute confusion counts, AP and log loss.
+- Lines 23–26: Plot precision-recall curves and prevalence baseline, keeping the same cases.
+
+**Observed output in the recorded environment.**
+
+```text
+Train/test positive counts: 50 21
+Unweighted: TP=10, FP=4, FN=11, TN=275, AP=0.559, log loss=0.175
+Balanced: TP=18, FP=51, FN=3, TN=228, AP=0.471, log loss=0.457
+```
+
+AP summarizes ranking/precision-recall behavior; log loss evaluates probability quality. At a fixed .5 cutoff, weighting may trade false positives for fewer misses. There is no universal improvement. Do not tune class weights using this held-out comparison and still call it a final test.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare weighted and unweighted Iris binary models with original-prevalence held-out rows, reporting PR behavior, log loss and decision cost. Do not rebalance the final evaluation merely to improve a metric.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Weights must reflect a stated training or decision objective. The ideal correction formula assumes weighting is the only distribution change and a correctly modeled conditional probability.
+
+## Advantages
+Weighting avoids storing synthetic rows and changes error emphasis.
+
+## Limitations
+Weighting avoids storing synthetic rows and changes error emphasis; it can distort calibration and increase variance for rare cases. Threshold selection may be a simpler action change.
+
+## Common mistakes
+Do not use accuracy alone, rebalance validation merely to improve scores, assume equal weighted mass changes real prevalence or interpret weighted output as automatically calibrated. Do not mix threshold tuning with an untouched test.
+
+## Comparison with alternatives
+Weighting avoids storing synthetic rows and changes error emphasis; it can distort calibration and increase variance for rare cases. Threshold selection may be a simpler action change. **Computational cost:** Weighted gradient passes retain the estimator’s order, typically O(np) for a linear model.
+
+## Coding exercises
+Use equal weights in the probability formula. Hint: Cancel the shared factor. Answer: The optimum returns q=p, recovering ordinary cross entropy.
+
+## Mathematical exercises
+Can 99 percent accuracy coexist with zero positive recall? Hint: Consider a one-percent event rate. Answer: Yes; an always-negative classifier achieves those values and is useless for finding positives.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: accuracy trap
+
+**Hint 1.** Count positives missed by all-negative rule.
+
+**Hint 2.** 990 negatives, 10 positives.
+
+**Worked solution.** Accuracy=.99, recall=0/10=0. Precision for zero predicted positives is undefined or explicitly set to zero. Use counts and decision costs.
+
+### 2. Calculation: balanced class weights
+
+**Hint 1.** n=100, counts 80 and 20.
+
+**Hint 2.** Divide n by twice each count.
+
+**Worked solution.** Weights .625 and 2.5; masses 50 each, ratio 4. For p=.2, q*=.8/(.8+.8)=.5 under the ideal objective.
+
+### 3. Engineering: probabilities after weighting
+
+**Hint 1.** Separate action cost and probability calibration.
+
+**Hint 2.** Use representative calibration data, never the test for tuning.
+
+**Worked solution.** Fit weighting inside training folds. On held-out or cross-fitted natural-prevalence scores, evaluate Brier/log loss and calibrate if required. Tune cost threshold on separate development information and assess the frozen rule on an untouched natural-prevalence test.
+
+## Quiz with answer explanations
+Does balanced training imply deployment prevalence is balanced?
+
+A: Yes
+
+B: No
+
+Answer: B. Weights alter the fitting objective, not the population that generates future cases.
+
+## Real-world mini-project
+Compare weighted and unweighted Iris binary models with original-prevalence held-out rows, reporting PR behavior, log loss and decision cost. Do not rebalance the final evaluation merely to improve a metric. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does balanced training imply deployment prevalence is balanced? Answer: Weights alter the fitting objective, not the population that generates future cases. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Class imbalance changes baseline accuracy, precision and optimization incentives. Class weights modify the loss being minimized; they are not a free correction that preserves probability interpretation. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Distinguish class frequency, error costs, weighted objective, ranking, calibration and final action. Keep evaluation population explicit.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/model_selection.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

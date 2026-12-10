@@ -4,48 +4,234 @@ title: "Functions"
 status: published
 ---
 
-# Functions
-
-## Introduction
-Repeated experiment logic should be reusable and independently testable instead of copied between notebook cells.
-
-## Learning objectives
-- Design functions with explicit inputs, return values, validation and testable behavior. Objective ID: `python-functions-apply`.
-- Explain the expected output before running the example, then change one input and predict the effect.
-
-## Prerequisites
 Required lesson IDs: `python-lists`.
 
-## Why the concept exists
-Repeated experiment logic should be reusable and independently testable instead of copied between notebook cells.
+# Functions
 
-## Real-world motivation
-Implement validation and mean functions; write assertions for normal input, a single value and empty input. Use the result as a small auditable step in an ML workflow, and keep raw inputs available for investigation.
+## Introduction and objectives
 
-## Intuitive explanation
-A function is a named computation. Parameters describe the inputs; arguments provide concrete values at a call.
+You have already written loops that compute a mean. If a training script, validation report and interactive notebook all need the same calculation, copying the loop three times invites inconsistent behavior. A function names a reusable operation and defines a contract: what inputs it accepts, what it returns and what happens for invalid inputs.
 
-### Guided teaching lab
+You know lists, types and conditions. Learn function definitions, parameters and arguments, return values, local scope, default arguments, side effects and decomposition. By the end you can implement a small metric and verify its input contract independently of a model.
 
-A function turns a repeated procedure into an explicit input/output contract. Returning a value is different from printing it or mutating a caller-owned object.
+## Define and call
 
-## Detailed theory
-def name(parameters): defines a function. return expression supplies its result and stops the call; falling off the end returns None. Positional and keyword arguments bind parameters; defaults supply omitted values. Default expressions are evaluated once when the definition executes. Local assignments do not rebind caller names, but functions can mutate passed objects. Type hints document expectations but do not enforce them at runtime.
+`def` creates a function object and binds its name. Its body does not execute until a call. In `def mean(values):`, values is a parameter, a name local to the call. In `mean([2,4,6])`, the list is an argument. The function receives a reference to that object. `return` evaluates its expression and exits the call; reaching the end without a return gives None. Printing is not returning: print writes text to stdout and returns None itself.
 
-### Guided teaching lab
+```text
+caller                           function call frame
+mean([2,4,6]) ------------------> values -> [2,4,6]
+                                  total = 12
+                                  count = 3
+result = 4.0 <------------------ return total / count
+```
 
-Definition creates the function; its body executes on a call. Parameters bind arguments locally. return stops the call; falling through returns None. Default expressions are evaluated when the definition runs, which explains shared mutable defaults.
+Each invocation has its own local parameter bindings and local variables. Names not found locally can be resolved in enclosing and global scopes, and then built-ins. An assignment inside a function normally makes that name local; reading it before local assignment can raise `UnboundLocalError`. Avoid using `global` to communicate results; explicit arguments and return values make tests and reuse easier. A function can mutate an object that a caller also references, so local scope does not guarantee absence of side effects.
 
-## Mathematical formulation
-This is a programming lesson. Its relevant numerical or logical question is: For values 2,4,6, derive their arithmetic mean. No unrelated calculus is required.
+## Parameters and contracts
 
-## Explanation of every symbol
-Code names refer to the values shown in the example. `=` binds a name, `==` compares values, parentheses call functions or group expressions, and square brackets construct or index sequences. Topic-specific notation is explained in the theory above.
+A positional argument is matched by position; a keyword argument is matched by parameter name. Default values supply omitted arguments. In `def greet(name="learner")`, `greet()` uses the default and `greet(name="Ada")` overrides it. A required parameter cannot normally follow a defaulted positional-or-keyword parameter. A keyword-only parameter after `*` can express configuration clearly, e.g. `def train(data, *, epochs=3)`; call `train(data, epochs=5)`. `*args` collects extra positional arguments in a tuple, and `**kwargs` extra keywords in a dictionary. Prefer explicit parameters when the contract is known; arbitrary keyword bags can hide misspellings. Type hints can aid tooling, but ordinary Python does not validate them automatically.
 
-## Step-by-step derivation
+A useful function contract specifies types, units and shapes, empty-input behavior, side effects, and output meaning. A docstring as the first string in a function documents it. Keep functions small enough to explain in one sentence, not artificially tiny when a coherent operation needs several steps.
+
+## Derive the arithmetic mean
+
+Let x_i be observation i and n be the positive number of observations. Equal weighting gives each observation weight 1/n, so the mean is
+
+$$
+\bar{x}=\sum_{i=1}^{n}\frac{x_i}{n}=\frac{\sum_{i=1}^{n}x_i}{n}.
+$$
+
+The common constant 1/n can be factored out of the sum. For 2,4,6:
+
+$$
+\bar{x}=\frac{2+4+6}{3}=\frac{12}{3}=4.
+$$
+
+The empty case has no valid denominator and should not silently return zero. This small contract assumes a nonempty list of finite numbers; real validation may also reject unsupported types or nonfinite values. A pure computation returns a result without modifying input or printing, so different callers can present it differently.
+
+### A reusable mean function
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def mean(values):
+    """Return the mean of a nonempty list of numbers."""
+    if not values:
+        raise ValueError("mean needs at least one value")
+    total = sum(values)
+    count = len(values)
+    return total / count
+
+print(mean([2, 4, 6]))
+print(mean([7]))
+try:
+    mean([])
+except ValueError as error:
+    print(error)
+```
+
+**Expected stdout:**
+
+```text
+4.0
+7.0
+mean needs at least one value
+```
+
+The definition records a callable, not a computation. The guard rejects an undefined denominator. `sum` and `len` operate on the input sequence; return sends the computed float to the caller. The caller chooses to print it. The `try`/`except` preview handles the deliberate invalid case; exceptions are covered in a later lesson.
+
+## Mutable default arguments and side effects
+
+Defaults are evaluated when the definition executes, not on every call. A default empty list would be one shared object. This can contaminate experiment results across calls. Use None as a sentinel and create a fresh list inside the call when needed. Also distinguish a caller-supplied list from an independent return value.
+
+### Diagnose and repair a mutable default
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def bad_add(value, items=[]):
+    items.append(value)
+    return items
+
+print(bad_add(1))
+print(bad_add(2))
+
+def add(value, items=None):
+    if items is None:
+        items = []
+    else:
+        items = items.copy()
+    items.append(value)
+    return items
+
+original = [9]
+print(add(1), add(2))
+print(add(3, original), original)
+```
+
+**Expected stdout:**
+
+```text
+[1]
+[1, 2]
+[1] [2]
+[9, 3] [9]
+```
+
+The second bad call reuses the first call's default list. The repaired function constructs a fresh list for omitted inputs and copies supplied lists before appending. This is a shallow copy, sufficient for the demonstrated append; mutating nested items requires another policy.
+
+## Practical metric: mean squared error
+
+For aligned actual values y_i and predicted values p_i, define the error e_i=y_i-p_i. The mean squared error (MSE) is
+
+$$
+\mathrm{MSE}=\frac{1}{n}\sum_{i=1}^{n}(y_i-p_i)^2.
+$$
+
+Each squared error is nonnegative. The unit is the square of the target unit, not the original unit. For actual [1,3] and predicted [2,3], errors are -1 and 0; squares are 1 and 0. Add and divide by two to obtain 0.5. Swapping actual and predicted preserves squared error, but row alignment is essential. Do not silently truncate unequal sequences. Evaluate metrics on the intended held-out split; model selection uses validation, not the final test set.
+
+### Scratch MSE and library comparison
+
+**Requires:** numpy.
+
+```python
+import numpy as np
+
+def mse(actual, predicted):
+    if len(actual) == 0 or len(actual) != len(predicted):
+        raise ValueError("aligned nonempty inputs required")
+    total = 0.0
+    for a, p in zip(actual, predicted, strict=True):
+        total += (a - p) ** 2
+    return total / len(actual)
+
+actual = [1, 3]
+predicted = [2, 3]
+print(mse(actual, predicted))
+a = np.asarray(actual, dtype=float)
+p = np.asarray(predicted, dtype=float)
+print(float(np.mean((a - p) ** 2)))
+try:
+    mse([1, 2], [1])
+except ValueError as error:
+    print(error)
+```
+
+**Expected stdout:**
+
+```text
+0.5
+0.5
+aligned nonempty inputs required
+```
+
+The function itself is pure Python, with no NumPy calls. The optional comparison imports NumPy, converts the fixed inputs to one-dimensional float arrays and reduces their squared differences. With general arrays, check exact shapes before subtracting to prevent accidental broadcasting. Inputs here are finite scalar numbers; large numbers and nonfinite values need a documented numerical policy.
+
+## Practice with complete solutions
+
+1. What happens if a function prints 4 but has no return? Hint: output and return are separate. Solution: stdout contains 4, and the call result is None; assigning the result does not assign 4. Use `return 4` for computation and let the caller print it.
+2. Calculate MSE for actual [2,4], predicted [2,6]. Solution: squared errors 0 and 4, sum 4, divide by 2 to obtain 2.0. With two exact predictions MSE is zero; empty inputs are undefined.
+3. Debug `def add(x, items=[]): items.append(x); return items`. Solution: the list is shared across omitted-argument calls; use the repaired None-default implementation above. Test two calls and a caller-provided list.
+4. **ML mini-project:** separate validation, calculation and reporting for a nonempty numeric sequence. Validate before computing; retain zero and reject nonfinite readings. This complete solution reports a single-item input and an invalid one.
+
+### Worked validation and summary exercise
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+def validate(values):
+    if not values or any(type(x) not in (int, float) or
+                         not math.isfinite(x) for x in values):
+        raise ValueError("expected nonempty finite measurements")
+
+def summarize(values):
+    validate(values)
+    return {"count": len(values), "mean": sum(values) / len(values)}
+
+for values in [[0, 4, 8], [7], []]:
+    try:
+        print(summarize(values))
+    except ValueError as error:
+        print(error)
+```
+
+**Expected stdout:**
+
+```text
+{'count': 3, 'mean': 4.0}
+{'count': 1, 'mean': 7.0}
+expected nonempty finite measurements
+```
+
+Validation has one responsibility and raises on unsupported inputs; summarize computes and returns a dictionary. The reporting loop handles expected errors. For very large integer magnitudes, `math.isfinite` may overflow when converting to float; this exercise assumes ordinary bounded measurements, and production must specify ranges.
+
+5. **Interview:** why are pure functions often easier to test? Solution: their result depends on explicit inputs, not hidden mutable global state, and they do not modify caller state. You can construct a small fixture, call twice and compare results and input preservation. Not every useful operation can be pure; file I/O and logging should have explicit boundaries.
+
+## Revision and references
+
+A function definition creates a callable. Calls bind arguments, execute a local frame, and return results. Use explicit contracts, reject undefined denominators, avoid shared mutable defaults, and separate computation from presentation. Use libraries after verifying the mathematical contract.
+
+- [Defining functions](https://docs.python.org/3/tutorial/controlflow.html#defining-functions)
+- [Python execution model](https://docs.python.org/3/reference/executionmodel.html)
+- [NumPy mean](https://numpy.org/doc/stable/reference/generated/numpy.mean.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-functions-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Trace the input, evaluate the expression on the right of each assignment, then update the binding or object. At a branch choose the first matching block; at a loop repeat its body per visited item. The numerical reasoning for this lesson is: Add to obtain 12; divide by the count 3 to obtain 4. Every observation receives weight 1/3.
 
-## Solved numerical example
+### Solved numerical example
+
 Question: For values 2,4,6, derive their arithmetic mean.
 
 Solution: Add to obtain 12; divide by the count 3 to obtain 4. Every observation receives weight 1/3.
@@ -54,8 +240,13 @@ Solution: Add to obtain 12; divide by the count 3 to obtain 4. Every observation
 
 mean([2,4,6]) sums twelve over three items and returns 4.0. mean([]) deliberately raises instead of inventing zero. greet() uses its default learner string and returns Hello, learner.
 
-## Python implementation from scratch
-Run this complete block under Python 3. It has no third-party dependencies.
+### Assumptions
+
+Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def mean(values):
@@ -68,102 +259,3 @@ def greet(name="learner"):
     return f"Hello, {name}"
 print(greet())
 ```
-
-Expected standard output:
-
-```text
-4.0
-Hello, learner
-```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `mean(values)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Test `not values` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 3: Raise `ValueError('mean needs at least one value')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-- Line 4: Return `sum(values) / len(values)` to the caller and stop this function call; later statements in this call do not run.
-- Line 6: Write these values to standard output; print returns None rather than a transformed value.
-- Line 7: Define `greet(name='learner')`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 8: Return `f'Hello, {name}'` to the caller and stop this function call; later statements in this call do not run.
-- Line 9: Write these values to standard output; print returns None rather than a transformed value.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy is unnecessary for this language feature. First learn the Python semantics here; compare numeric lists with typed arrays in `data-tools-broadcasting-and-vectorization`. Do not replace heterogeneous records with an array merely to use NumPy.
-
-## Professional library implementation
-The example uses Python's supported language and standard-library interfaces. A function is called directly, such as len(items). A method belongs to an object’s interface, such as items.append(x). Pure functions are easier to test than functions with hidden state. For this lesson a third-party framework adds no useful abstraction.
-
-## Output interpretation
-mean returns a float because / divides. The explicit exception gives empty input a deliberate contract instead of an accidental divide-by-zero.
-
-## Visualization
-```text
-arguments → validation → computation → return value
-```
-Read the diagram alongside the example; reproduce each intermediate state on paper.
-
-## Practical implications
-Design functions with explicit inputs, return values, validation and testable behavior. In a real pipeline, record the input contract and test the boundary conditions before processing a full dataset.
-
-## Assumptions
-Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
-
-## Advantages
-A function is a named computation. Parameters describe the inputs; arguments provide concrete values at a call. Making these semantics explicit helps explain and debug the program rather than relying on trial and error.
-
-## Limitations
-A function is called directly, such as len(items). A method belongs to an object’s interface, such as items.append(x). Pure functions are easier to test than functions with hidden state. The example demonstrates one bounded task; it does not validate arbitrary external input.
-
-## Common mistakes
-def add(x, items=[]): shares one list across calls. Prefer items=None and allocate inside. Printing a value is different from returning it.
-
-### Guided teaching lab
-
-Type hints do not enforce runtime validation by themselves. Check public input assumptions explicitly, and avoid silently catching all exceptions to return an arbitrary number.
-
-## Comparison with alternatives
-A function is called directly, such as len(items). A method belongs to an object’s interface, such as items.append(x). Pure functions are easier to test than functions with hidden state.
-
-## Coding exercises
-1. `python-functions-coding`: Write mse(actual, predicted) that checks equal nonzero lengths and returns average squared error.
-2. `python-functions-debug`: Change one line in the example to trigger the mistake described above. Explain the cause and repair it. Preserve the original passing example.
-
-Worked solution for exercise 1: Reject empty or unequal lengths; return sum((a-p)**2 for a,p in zip(actual,predicted)) / len(actual). For [1,3] and [2,3] the result is 0.5.
-
-Debugging guidance: def add(x, items=[]): shares one list across calls. Prefer items=None and allocate inside. Printing a value is different from returning it. Your repair must preserve the stated input/output contract; include the failing case and a corrected assertion.
-
-### Guided teaching lab
-
-Repair a function using items=[] as a growing default. Hint 1: the same default is reused. Hint 2: allocate per call only when missing. Worked solution: use items=None, then create [] inside when items is None. Test two calls separately.
-
-## Mathematical exercises
-`python-functions-reasoning`: For values 2,4,6, derive their arithmetic mean.
-
-Answer and reasoning: Add to obtain 12; divide by the count 3 to obtain 4. Every observation receives weight 1/3.
-
-## Quiz with answer explanations
-`python-functions-quiz`: Why is a mutable default argument dangerous?
-
-Answer: The same object is reused across calls that omit the argument.
-
-Explanation: Defaults are evaluated at definition time, not each time the function is called.
-
-## Real-world mini-project
-Implement validation and mean functions; write assertions for normal input, a single value and empty input. Deliver a runnable script, one normal input, one boundary input and a paragraph explaining the result. Assessment: correct result (40%), edge handling (30%), clarity (20%), reproducibility (10%). This is a practice brief, not a completed library project.
-
-## Interview questions
-What makes a function contract useful in an ML pipeline?
-
-Answer guidance: use the exact behavior in this lesson, give a concrete counterexample and describe a test that would catch the mistake.
-
-## Revision summary
-Design functions with explicit inputs, return values, validation and testable behavior. def add(x, items=[]): shares one list across calls. Prefer items=None and allocate inside. Printing a value is different from returning it.
-
-## Further reading
-- [Official Python tutorial](https://docs.python.org/3/tutorial/): authoritative syntax and language behavior; consult the relevant control-flow, data-structures or input/output chapter.
-- [Built-in functions](https://docs.python.org/3/library/functions.html): signatures and return contracts.
-- Local reference: `references/python-builtins.md`.

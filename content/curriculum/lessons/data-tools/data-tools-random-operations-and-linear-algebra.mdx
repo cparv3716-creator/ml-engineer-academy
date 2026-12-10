@@ -4,48 +4,309 @@ title: "Random operations and linear algebra"
 status: published
 ---
 
-# Random operations and linear algebra
-
-## Introduction
-Random generators support reproducible experiments; linear algebra solves relationships between arrays. Learn to control generator state and solve systems without forming an explicit inverse.
-
-## Learning objectives
-- `data-tools-random-operations-and-linear-algebra-apply`: apply tools random operations and linear algebra to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-aggregation-and-matrix-operations`, `mathematics-dot-products-and-matrix-multiplication`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Random operations and linear algebra
 
-## Why the concept exists
-Build reproducible synthetic fixtures and solve small coefficient systems with residual checks. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+A machine learning engineer often needs two different tools in the same experiment: randomness to generate test cases or divide observations, and linear algebra to solve equations connecting features to outputs. Both operations become easier to inspect with NumPy. This lesson starts with small examples whose answers can be checked without a computer, then introduces the routines used in real numerical work.
 
-## Real-world motivation
-Build reproducible synthetic fixtures and solve small coefficient systems with residual checks.
+## Learning objectives
 
-## Intuitive explanation
-A seeded generator is a reproducible stream of draws. A solver finds an unknown vector whose matrix product matches the known right-hand side.
+- Use an independent random generator, distinguish reproducibility from identical repeated draws, and sample with and without replacement.
+- Explain common random distributions and why seed, call order and software versions matter.
+- Solve a square linear system, check its residual and detect singularity.
+- Formulate least squares, derive a simple fitted line and interpret rank and singular values.
+- Diagnose ill-conditioning and choose a solver without forming an unnecessary inverse.
 
-### Guided teaching lab
+Prerequisites: array dimensions, matrix multiplication and dot products. Examples are synthetic and require only Python and NumPy. No external data, GPU or network access is needed.
 
-A seeded generator is a reproducible stream with a cursor, not a constant that returns the same draw forever. A linear solve asks which unknown values satisfy all equations together.
+## 1. Random generators: a reproducible sequence, not a constant
 
-## Detailed theory
-np.random.default_rng(seed) creates an independent Generator. Recreating a generator with the same seed reproduces its sequence within the relevant implementation; repeated calls on one generator advance its state. Do not re-seed inside every sampling iteration. Reproducibility also depends on versions, call order and algorithms, not only one seed. Generator.choice can sample without replacement when replace=False, subject to population size. For a square nonsingular system A x = b, np.linalg.solve computes a solution more directly than inv(A)@b. A singular matrix raises an error; an ill-conditioned matrix may produce a sensitive solution without raising. Use a residual check A@x-b and inspect conditioning where appropriate. Least squares handles rectangular systems but answers a different optimization problem. Numerical linear algebra uses tolerances, because exact equality is generally inappropriate after floating-point operations.
+A pseudorandom generator is a deterministic procedure with internal state. A seed initializes that state. A draw produces a value and advances the state. Creating a new generator with the same seed starts a new sequence from the same state; calling the original generator again advances it. This is useful for reproducing a debugging experiment, but resetting the seed inside a simulation loop can accidentally repeat the same experiment over and over.
 
-### Guided teaching lab
+```text
+seed 42 --> state A --> draw 1 --> state B --> draw 2 --> state C
+seed 42 --> state A --> draw 1 --> state B --> draw 2 --> state C
+```
 
-Two generators initialized alike and given the same call history reproduce corresponding draws in the relevant implementation. Each call advances its generator. solve targets a square system; residual and conditioning checks answer different questions about numerical reliability.
+The same sequence is reproduced under the same relevant generator implementation and draw schedule. Do not promise that every version, parallel worker or hardware library uses identical algorithms or floating-point arithmetic. Record seed, package version, data ordering and generator method. These pseudorandom tools are not intended for cryptographic secrets.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: The diagonal equations 2*x=6 and 4*y=8 give x=3, y=2. Predictions 1+2*t at t=1,2,3 are 3,5,7, so the least-squares residual can be zero.
+```python
+import numpy as np
+first = np.random.default_rng(42)
+second = np.random.default_rng(42)
+a = first.integers(0, 100, size=5)
+b = second.integers(0, 100, size=5)
+print(np.array_equal(a, b))
+next_a = first.integers(0, 100, size=5)
+next_b = second.integers(0, 100, size=5)
+print(np.array_equal(next_a, next_b))
+print(a.shape, np.all((a >= 0) & (a < 100)))
+```
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+Expected output:
 
-## Step-by-step derivation
+```text
+True
+True
+(5,) True
+```
+
+Both generators make the same first and second calls. The half-open integer range includes 0 and excludes 100. We check reproducibility and the allowed range rather than freezing particular random values in the lesson. `size=(4,2)` would create four rows of two draws. Repeated values remain possible.
+
+## 2. Distributions and sampling
+
+A distribution describes how outcomes are allocated probability. `rng.uniform(0,1)` draws from a continuous uniform distribution on the unit interval, `rng.normal(loc=0, scale=1)` from a standard normal distribution, `rng.integers(0,10)` from ten equally likely integer positions, and `rng.choice` selects items from a population. For normal draws, `loc` specifies the mean and `scale` the standard deviation; neither is guaranteed to equal the realized sample statistic exactly.
+
+Sampling with replacement allows a selected item to return to the pool. Sampling without replacement selects distinct *positions*, so it gives distinct values only when the input positions have distinct values. Consider four IDs A, B, C and D. For two draws without replacement the probability of first A then B is
+
+$$
+P(A\text{ then }B)=\frac14\cdot\frac13=\frac1{12}.
+$$
+
+The second denominator is 3 because A has already been removed. For the unordered pair containing both A and B, add the disjoint reverse order:
+
+$$
+P(\{A,B\})=\frac1{12}+\frac1{12}=\frac16.
+$$
+
+With replacement, the second draw still has four possibilities and the probability of A twice is $1/4\cdot1/4=1/16$. Without replacement that probability is zero. A bootstrap sample usually uses replacement; a simple train/test partition without repeated observation IDs does not.
+
+```python
+import numpy as np
+rng = np.random.default_rng(7)
+ids = np.array(['A', 'B', 'C', 'D'])
+order = rng.permutation(len(ids))
+train, test = ids[order[:3]], ids[order[3:]]
+print(len(train), len(test), len(set(train) & set(test)))
+sample = rng.choice(ids, size=4, replace=False)
+print(len(sample), len(set(sample)))
+normal = rng.normal(loc=0, scale=1, size=(4, 2))
+print(normal.shape, bool(np.isfinite(normal).all()))
+```
+
+Expected output:
+
+```text
+3 1 0
+4 4
+(4, 2) True
+```
+
+One permutation partitions all four IDs without overlap. Apply that same permutation to features, labels and metadata. A random split is not automatically appropriate for time series or repeated records from the same person: use temporal or group-aware splitting instead. Never fit a preprocessing transform on the held-out partition.
+
+## 3. Solving a system of linear equations
+
+Suppose two unknown coefficients $x_1,x_2$ satisfy
+
+$$
+2x_1=6,\qquad 4x_2=8.
+$$
+
+Let $A$ be the coefficient matrix, $x$ the unknown column vector and $b$ the right-hand side:
+
+$$
+A=\begin{bmatrix}2&0\\0&4\end{bmatrix},\quad x=\begin{bmatrix}x_1\\x_2\end{bmatrix},\quad b=\begin{bmatrix}6\\8\end{bmatrix}.
+$$
+
+The system $Ax=b$ is simply the two equations written in matrix form. Divide each equation by its nonzero coefficient:
+
+$$
+x_1=6/2=3,\qquad x_2=8/4=2.
+$$
+
+Substituting gives $Ax=(2\cdot3,4\cdot2)^T=(6,8)^T=b$. The residual is $r=Ax-b$, which is zero in exact arithmetic for this example.
+
+For a non-diagonal 2-by-2 system, elimination makes the mechanism clearer. Solve $2x+y=7$ and $x-y=2$. Add the equations to eliminate $y$: $3x=9$, hence $x=3$. Substitution into the second yields $y=x-2=1$. NumPy's dense square solver uses numerical linear algebra routines rather than symbolic elimination written by the user.
+
+```python
+# Pure Python reference for the two-variable elimination above
+x = (7 + 2) / 3
+y = x - 2
+print(x, y)
+print(2*x + y, x - y)
+```
+
+Expected output:
+
+```text
+3.0 1.0
+7.0 2.0
+```
+
+This code is a transparent solution to the specified two equations, not a general-purpose solver. For larger systems use a tested numerical library and explicitly check the residual.
+
+```python
+import numpy as np
+A = np.array([[2., 1.], [1., -1.]])
+b = np.array([7., 2.])
+x = np.linalg.solve(A, b)
+print(x.round(8).tolist())
+print((A @ x - b).round(8).tolist())
+print(round(float(np.linalg.det(A)), 6))
+try:
+    np.linalg.solve([[1., 2.], [2., 4.]], [3., 6.])
+except np.linalg.LinAlgError:
+    print('singular: no unique solution')
+```
+
+Expected output:
+
+```text
+[3.0, 1.0]
+[0.0, 0.0]
+-3.0
+singular: no unique solution
+```
+
+`solve` expects a square, nonsingular coefficient matrix. The second example has proportional rows and a consistent right-hand side, so infinitely many solutions satisfy it. A singular system may instead be inconsistent; neither case permits a unique solution. A determinant of zero identifies exact singularity in mathematics, but in floating point a determinant magnitude alone is not a reliable conditioning test. Prefer `solve(A,b)` to `inv(A) @ b`: you need the solution, not every entry of an inverse.
+
+## 4. Least squares: when not every equation can be satisfied
+
+Suppose observed outputs at times $t=1,2,3$ are $y=2,5,8$. A straight line $\hat y=a+bt$ fits these perfectly with intercept $a=-1$ and slope $b=3$. Real data often do not lie exactly on a line. For a slightly noisy dataset $t=(1,2,3)$ and $y=(3,5,8)$, choose coefficients to minimize squared errors.
+
+Let $X$ be a design matrix with rows $(1,t_i)$, $\beta=(a,b)^T$ and $y$ the observation vector. The residual vector is $r=X\beta-y$. The least-squares objective is
+
+$$
+J(\beta)=\|X\beta-y\|_2^2=\sum_{i=1}^{3}(a+bt_i-y_i)^2.
+$$
+
+Here the squared Euclidean norm adds squared residuals in the output units squared. Setting the partial derivative with respect to $a$ to zero gives
+
+$$
+\frac{\partial J}{\partial a}=2\sum_i(a+bt_i-y_i)=0.
+$$
+
+Divide by 2 and substitute the sums $\sum_i t_i=6$, $\sum_i y_i=16$:
+
+$$
+3a+6b=16.
+$$
+
+Similarly setting the derivative with respect to $b$ to zero multiplies each residual by its time:
+
+$$
+\frac{\partial J}{\partial b}=2\sum_i t_i(a+bt_i-y_i)=0.
+$$
+
+Since $\sum t_i^2=14$ and $\sum t_iy_i=3+10+24=37$,
+
+$$
+6a+14b=37.
+$$
+
+Subtract twice the first normal equation from the second:
+
+$$
+2b=37-32=5,\qquad b=2.5.
+$$
+
+Substitution gives $3a=16-15=1$, so $a=1/3$. The fitted outputs are $17/6,16/3,47/6$; residuals $X\beta-y$ are $-1/6,1/3,-1/6$. Squared residual sum is
+
+$$
+J=1/36+1/9+1/36=1/6.
+$$
+
+Because the squared objective is convex, a stationary point is a global minimizer; full column rank makes it unique. These normal equations illustrate the mathematics, not the preferred implementation: forming $X^TX$ can worsen conditioning. A numerical least-squares solver based on stable decompositions is preferable.
+
+```python
+import numpy as np
+X = np.array([[1., 1.], [1., 2.], [1., 3.]])
+y = np.array([3., 5., 8.])
+coef, residuals, rank, singular = np.linalg.lstsq(X, y, rcond=None)
+pred = X @ coef
+print(coef.round(6).tolist(), int(rank))
+print(pred.round(6).tolist())
+print(round(float(np.sum((pred-y)**2)), 6))
+print(bool(np.all(singular > 0)))
+```
+
+Expected output:
+
+```text
+[0.333333, 2.5] 2
+[2.833333, 5.333333, 7.833333]
+0.166667
+True
+```
+
+`lstsq` handles rectangular matrices and rank-deficient systems. Its residuals return array can be empty for rank-deficient or non-overdetermined cases, so compute `X @ coef - y` when you need a general residual check. Rank estimates independent directions; singular values measure how strongly the matrix stretches orthogonal directions. A rank-deficient design can have nonunique coefficients even when predictions are determined; NumPy returns a minimum-norm least-squares solution.
+
+## 5. Conditioning: small residual does not mean stable parameters
+
+For a nonsingular square matrix, the 2-norm condition number is $\kappa_2(A)=s_{\max}/s_{\min}$, where the $s$ values are the largest and smallest singular values. When the smallest is near zero, small data perturbations can cause large changes in the solution. A residual near zero only shows that the computed solution satisfies the supplied system, not that the system is well determined.
+
+```python
+import numpy as np
+A = np.diag([1., 0.001])
+b = np.array([1., 0.001])
+perturbed = np.array([1., 0.002])
+print(round(float(np.linalg.cond(A)), 1))
+print(np.linalg.solve(A, b).tolist())
+print(np.linalg.solve(A, perturbed).tolist())
+```
+
+Expected output:
+
+```text
+1000.0
+[1.0, 1.0]
+[1.0, 2.0]
+```
+
+The second coefficient doubles when the second right-hand side changes by only 0.001. The condition number is $1/0.001=1000$. In model training, collinear features can create similar instability. Consider feature scaling, removing redundant features, regularization or a decomposition-based solver; these change the problem in different ways. Do not choose an arbitrary threshold without considering precision and application error tolerance.
+
+## 6. Practice and solutions
+
+**Conceptual.** Why is seeding inside every simulation iteration harmful? Hint: think about generator state. Solution: recreating the generator with the same seed resets its sequence, so each iteration can use identical draws instead of distinct simulated samples. Initialize once and draw repeatedly; use spawned independent streams when parallelizing.
+
+**Numerical.** Solve $3x=12,5y=15$ and give the residual. Solution: divide by 3 and 5 to get $x=4,y=3$. Substitution gives $(12,15)$, hence residual $(0,0)$. The diagonal matrix has full rank because both diagonal entries are nonzero.
+
+**Coding.** Verify a perfect straight line at times 1,2,3 with outputs 3,5,7. Hint: add a column of ones. Solution:
+
+```python
+import numpy as np
+X = np.column_stack((np.ones(3), [1, 2, 3]))
+y = np.array([3., 5., 7.])
+coef = np.linalg.lstsq(X, y, rcond=None)[0]
+print(coef.round(6).tolist())
+print(np.allclose(X @ coef, y))
+```
+
+Expected output:
+
+```text
+[1.0, 2.0]
+True
+```
+
+The intercept column represents a constant contribution. Substituting 1+2t yields 3,5,7 and zero residual up to floating-point precision.
+
+**Debugging.** `solve` raises a singular-matrix error. A colleague proposes returning a vector of zeros. Solution: zeros generally do not satisfy $Ax=b$. Determine whether rows or features are dependent and whether the problem is square. If least-squares coefficients are the intended quantity, use `lstsq` and report rank; if a unique exact solution is required, reject the input. Do not quietly change the mathematical objective.
+
+**Applied.** For customer IDs A through F, create a reproducible four-train/two-test partition. A valid solution generates one six-element permutation, takes its first four positions for training and last two for testing, checks disjointness and complete coverage, and uses those positions for every aligned table. If a customer occurs multiple times, split groups instead of individual rows.
+
+**Interview.** Why avoid explicitly inverting $A$? `solve` computes the requested solution directly, typically with less work and better numerical practice than constructing an entire inverse. It still cannot cure ill-conditioning. Check the residual and condition as separate properties.
+
+## Revision and references
+
+Use independent generators, preserve generator state and record experiment configuration. Solve square nonsingular systems with `solve`; use `lstsq` for least-squares designs, not as a silent replacement for a unique exact solution. Rank and condition number explain stability, while residual checks explain fit to the supplied data.
+
+- [NumPy random Generator](https://numpy.org/doc/stable/reference/random/generator.html)
+- [NumPy solve](https://numpy.org/doc/stable/reference/generated/numpy.linalg.solve.html)
+- [NumPy lstsq](https://numpy.org/doc/stable/reference/generated/numpy.linalg.lstsq.html)
+- [NumPy condition number](https://numpy.org/doc/stable/reference/generated/numpy.linalg.cond.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-random-operations-and-linear-algebra-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 The diagonal equations 2*x=6 and 4*y=8 give x=3, y=2. Predictions 1+2*t at t=1,2,3 are 3,5,7, so the least-squares residual can be zero. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
 ### Guided mathematical steps
@@ -62,15 +323,21 @@ $$x_1=6/2=3,\quad x_2=8/4=2$$
 
 $$r=Ax-b=(6,8)^T-(6,8)^T=(0,0)^T$$
 
-## Solved numerical example
+### Solved numerical example
+
 The diagonal equations 2*x=6 and 4*y=8 give x=3, y=2. Predictions 1+2*t at t=1,2,3 are 3,5,7, so the least-squares residual can be zero.
 
 ### Guided teaching lab
 
 The diagonal equations are 2*x1=6 and 4*x2=8, yielding [3,2]. Substituting gives [6,8], so the residual is zero. The singular example’s second equation doubles its first: infinitely many solutions satisfy x1+2*x2=3, so no unique vector can be selected by a nonsingular solve.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -85,29 +352,6 @@ solution = np.linalg.solve(matrix, rhs)
 np.testing.assert_allclose(solution, [3., 2.])
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `a`. Create a local seeded random generator so the example does not depend on hidden global RNG state.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `b`. Create a local seeded random generator so the example does not depend on hidden global RNG state.
-- Line 4: Check the independently stated condition `a.integers(0, 100, size=5).tolist() == b.integers(0, 100, size=5).tolist()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `sample`. Call `np.random.default_rng(7).choice` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Check the independently stated condition `len(set(sample.tolist())) == 4`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `matrix`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `rhs`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `solution`. Call `np.linalg.solve` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 10: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-Generator, solve and lstsq are tested directly. Assertions concern reproducibility and algebraic invariants, not a hard-coded random sequence tied to an implementation.
-
-## Professional library implementation
-solve addresses a square system; lstsq minimizes residuals for a more general design matrix. Sampling with replacement and without replacement answer different questions. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 import numpy as np
 a = np.array([[1., 1.], [1., 2.], [1., 3.]])
@@ -118,64 +362,6 @@ np.testing.assert_allclose(a@coefficients, b, atol=1e-12)
 assert rank == 2
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `a`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `b`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `(coefficients, residuals, rank, singular_values)`. Solve least squares using a numerical decomposition rather than explicitly inverting normal equations.
-- Line 5: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Check the independently stated condition `rank == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Equal-seeded independent generators agree on their first draws. The diagonal system solves to [3,2], and the overdetermined straight-line example has intercept 1 and slope 2.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-The diagonal equations 2*x=6 and 4*y=8 give x=3, y=2. Predictions 1+2*t at t=1,2,3 are 3,5,7, so the least-squares residual can be zero. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Build reproducible synthetic fixtures and solve small coefficient systems with residual checks. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A seeded generator is a reproducible stream of draws. A solver finds an unknown vector whose matrix product matches the known right-hand side. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Random fixtures are synthetic evidence, not real dataset findings. Near-singular systems require conditioning analysis and potentially a different model.
-
-## Common mistakes
-Do not reset the seed for every draw, assume a seed guarantees identical results across every version, or treat a tiny residual as proof of an insensitive solution.
-
-### Guided teaching lab
-
-Do not reseed inside every sampling iteration; it can repeat the same sequence prefix. A linear solve can be sensitive without raising, so absence of an exception is not a conditioning guarantee.
-
-## Comparison with alternatives
-solve addresses a square system; lstsq minimizes residuals for a more general design matrix. Sampling with replacement and without replacement answer different questions.
-
-## Coding exercises
-Detect a singular system and report that it lacks a unique solution.
-
-Answer: Catch the specific linear algebra error and avoid replacing it with a fabricated zero vector.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 import numpy as np
 a = np.array([[1., 2.], [2., 4.]])
@@ -183,41 +369,3 @@ try: np.linalg.solve(a, [3., 6.])
 except np.linalg.LinAlgError: pass
 else: raise AssertionError("singular system accepted as unique")
 ```
-
-### Guided teaching lab
-
-Construct another solution to the singular example. Hint 1: choose x2 freely. Hint 2: solve x1=3-2*x2. Worked solution: [3,0] and [1,1] both satisfy the two equations. A fabricated zero vector satisfies neither. Explain why a small residual alone cannot establish uniqueness.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `a`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Call `np.linalg.solve` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 5: Raise `AssertionError('singular system accepted as unique')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: The diagonal equations 2*x=6 and 4*y=8 give x=3, y=2. Predictions 1+2*t at t=1,2,3 are 3,5,7, so the least-squares residual can be zero.
-
-Answer: The diagonal equations 2*x=6 and 4*y=8 give x=3, y=2. Predictions 1+2*t at t=1,2,3 are 3,5,7, so the least-squares residual can be zero. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Which is preferred for a square nonsingular system? A: explicitly invert A first; B: call solve(A,b).
-
-Answer B. A solve targets the required result without constructing an unnecessary inverse.
-
-## Real-world mini-project
-Build reproducible synthetic fixtures and solve small coefficient systems with residual checks. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not reset the seed for every draw, assume a seed guarantees identical results across every version, or treat a tiny residual as proof of an insensitive solution. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Random generators support reproducible experiments; linear algebra solves relationships between arrays. Learn to control generator state and solve systems without forming an explicit inverse. Remember the checked outcome: Equal-seeded independent generators agree on their first draws. The diagonal system solves to [3,2], and the overdetermined straight-line example has intercept 1 and slope 2. The main caution is: Random fixtures are synthetic evidence, not real dataset findings. Near-singular systems require conditioning analysis and potentially a different model.
-
-## Further reading
-- [NumPy user guide](https://numpy.org/doc/stable/user/basics.html).

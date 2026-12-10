@@ -4,48 +4,192 @@ title: "Missing data"
 status: published
 ---
 
-# Missing data
-
-## Introduction
-Missingness is part of the data-generating and recording process. Describe its pattern before choosing deletion, imputation or further collection.
-
-## Learning objectives
-- `eda-missing-data-apply`: apply missing data to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Missing data
 
-## Why the concept exists
-Write a missing-data audit with group rates, semantic missing codes and a sensitivity note for two plausible handling policies. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+Missing data is not one problem with one solution. A missing measurement may reflect an instrument failure, a survey refusal, a late ingestion, or a field that is not applicable. The first task in EDA is to describe how much is missing, where it occurs and what can reasonably be inferred. Decisions about imputation come later and depend on the analytical goal.
 
-## Real-world motivation
-Write a missing-data audit with group rates, semantic missing codes and a sensitivity note for two plausible handling policies.
+## Learning objectives
 
-## Intuitive explanation
-An empty measurement tells you that a recording event is incomplete, but not why the measurement is absent.
+- Distinguish missingness, zero, invalid sentinel codes and not-applicable fields.
+- Compute missingness counts, rates, subgroup denominators and co-occurrence patterns.
+- Explain MCAR, MAR and MNAR as assumptions about the missingness process.
+- Compare complete-case analysis, missingness indicators and train-only imputation without claiming bias is solved.
 
-### Guided teaching lab
+Prerequisites: pandas DataFrames, Boolean masks and basic conditional probabilities. Examples require pandas, NumPy, Matplotlib and scikit-learn. All records are synthetic.
 
-A blank value can mean not measured, not applicable or an ingestion failure. Its recording process matters before any replacement strategy is chosen.
+## 1. Meaning comes before representation
 
-## Detailed theory
-MCAR means missingness is independent of observed and unobserved values under the stated model. MAR allows dependence on observed information, while MNAR includes dependence on unobserved missing values after conditioning on observed data. Observed tables alone generally cannot prove MAR or rule out MNAR. Compare missingness rates by time, source and relevant groups to find operational patterns, while avoiding causal conclusions from those patterns. Complete-case analysis changes the analyzed sample and can bias estimates. Simple imputation changes distributions and can understate uncertainty; a missingness indicator can retain recording information but may encode unstable source behavior. For predictive evaluation, estimate imputation parameters from training data only. Explain whether a missing value means not applicable, not measured, failed ingestion or unknown. These meanings may require different representations instead of one shared NaN.
+A missing value is an absence of an observation under the data contract. `None`, `NaN`, `pd.NA` and `NaT` are common Python/pandas representations. An empty string or a sentinel like -999 may require explicit normalization, but only if the source documentation identifies it as missing. In some data -999 is a genuine measured value. Zero is not generally missing. Distinguish a question that is not applicable from a question whose answer was not recorded; these can have different statistical meanings.
 
-### Guided teaching lab
+Let $R_i=1$ if the value for row i is missing and 0 otherwise. For n attempted rows, missing count is $M=\sum_i R_i$ and rate is $M/n$ for n>0. For source group g, $M_g/n_g$ describes that group's rate. A global rate weights groups by row count, not by giving each group equal weight.
 
-An indicator marks the observable event that a field is absent. Group missingness rates describe patterns in that event. They cannot by themselves prove MCAR, MAR or MNAR, which concern relations with observed and unobserved values under a model. Imputation statistics must respect evaluation boundaries.
+| source | observed value | R |
+|---|---:|---:|
+| A | 1 | 0 |
+| A | missing | 1 |
+| B | 2 | 0 |
+| B | 3 | 0 |
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: One missing value among four rows is 25%; within A it is one of two, or 50%. A group denominator and the overall denominator answer different questions.
+Overall missingness is $1/4=25\%$. Source A is $1/2=50\%$; source B is $0/2=0\%$. The rates identify an operational pattern worth investigating, not the cause.
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+```python
+import pandas as pd
+df = pd.DataFrame({'source':['A','A','B','B'],'value':[1.,None,2.,3.]})
+df['missing'] = df.value.isna()
+report = df.groupby('source').missing.agg(['size','sum','mean'])
+print(report.to_string())
+print('Overall rate:',float(df.missing.mean()))
+```
 
-## Step-by-step derivation
+Expected output:
+
+```text
+        size  sum  mean
+source                 
+A          2    1   0.5
+B          2    0   0.0
+Overall rate: 0.25
+```
+
+`size` counts all rows, `sum` counts True flags, `mean` is the fraction True. For subgroup analysis, consider missing group keys explicitly (e.g. `dropna=False`). Report group sizes because a 100% rate in one observation is very different evidence from a 100% rate in 1000.
+
+## 2. Patterns across columns and time
+
+Column rates can conceal co-occurrence. If two columns each have one missing value in four rows, the missing values might belong to the same row or to different rows. A complete-case sample may retain three or two rows depending on overlap. Make a Boolean mask matrix and count patterns. Missingness should be interpreted at the intended grain; a session with missing duration is not necessarily a learner with all durations missing.
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import pandas as pd
+import matplotlib.pyplot as plt
+df = pd.DataFrame({'duration':[10,None,20,None],'score':[None,80,90,None]})
+mask = df.isna()
+print('Missing per column:',mask.sum().to_dict())
+print('Rows missing either:',int(mask.any(axis=1).sum()))
+print('Rows missing both:',int(mask.all(axis=1).sum()))
+print('Complete rows:',int((~mask.any(axis=1)).sum()))
+fig, ax = plt.subplots(figsize=(4,3))
+ax.imshow(mask.astype(int),cmap='Blues',vmin=0,vmax=1,aspect='auto')
+ax.set(xticks=[0,1],xticklabels=mask.columns,yticks=list(range(len(df))),ylabel='Row',title='Missingness mask (dark = missing)')
+plt.show()
+```
+
+Expected output:
+
+```text
+Missing per column: {'duration': 2, 'score': 2}
+Rows missing either: 3
+Rows missing both: 1
+Complete rows: 1
+```
+
+The diagram is a matrix of missingness, not the observed values themselves. Sort records by source or time to look for blocks of missingness. For large datasets, group by period or relevant source and show both counts and rates; avoid exposing row-level sensitive information. Missingness can change over time as collection software changes, so monitor after deployment as well.
+
+## 3. What mechanism could explain missingness?
+
+Write $X_{obs}$ for observed variables and $X_{mis}$ for potentially unobserved variables. For a specified missingness pattern R:
+
+- Missing completely at random (MCAR): $P(R\mid X_{obs},X_{mis})=P(R)$. The mechanism does not depend on measured or unmeasured data under the assumed model. An unrelated random instrument outage is a possible example, if genuinely independent of all relevant measurements.
+- Missing at random (MAR): $P(R\mid X_{obs},X_{mis})=P(R\mid X_{obs})$. Once conditioned on observed information, missingness does not depend on the missing values. For example, recording failures might depend on observed device type, not actual duration after conditioning on device type.
+- Missing not at random (MNAR): missingness depends on unobserved values even after conditioning on observed information. High unrecorded income may be less likely to be reported, for instance.
+
+These are assumptions about a joint data-generating process, not labels a library can automatically infer from a mask. Observed associations between missingness and source can contradict simple independence models, but cannot generally prove MAR or exclude MNAR. Learn the collection process, seek additional data and perform sensitivity analysis where decisions depend on assumptions. The dedicated preprocessing lesson explores these mechanisms further.
+
+## 4. Complete-case analysis changes the sample
+
+```python
+import pandas as pd
+df = pd.DataFrame({'x':[1,None,3],'optional_note':[None,None,'ok']})
+complete = df.dropna(subset=['x'])
+print('Original:',len(df))
+print('Complete for x:',len(complete))
+print('Optional notes still missing:',int(complete.optional_note.isna().sum()))
+print('Dropping every missing field:',len(df.dropna()))
+```
+
+Expected output:
+
+```text
+Original: 3
+Complete for x: 2
+Optional notes still missing: 1
+Dropping every missing field: 1
+```
+
+The complete-case rule should be specific to variables required for the analysis. Deleting every row containing any null discards a row that is usable for the x-only question. Even if retained sample size is adequate, complete-case estimates may be biased if missingness depends on relevant variables; under MCAR the retained cases may be representative in expectation but precision is reduced. Certain more general conditions can justify particular complete-case estimands; do not treat MCAR as the only possible valid case or assume it automatically holds.
+
+## 5. Imputation is a modelling decision
+
+For a training feature [1,3,missing], observed median is (1+3)/2=2. Replacing missing with 2 creates a value that was not measured. A held-out [100,missing] should receive the same training median, not 100. This supports consistency and prevents held-out distribution information leaking into fitting. A missingness indicator may retain information about whether a value was recorded, but its usefulness may change if the recording process changes.
+
+```python
+import numpy as np
+from sklearn.impute import SimpleImputer
+train = np.array([[1.],[3.],[np.nan]])
+test = np.array([[100.],[np.nan]])
+imp = SimpleImputer(strategy='median',add_indicator=True).fit(train)
+print('Learned median:',imp.statistics_.tolist())
+print('Train transformed:',imp.transform(train).tolist())
+print('Held-out transformed:',imp.transform(test).tolist())
+```
+
+Expected output:
+
+```text
+Learned median: [2.0]
+Train transformed: [[1.0, 0.0], [3.0, 0.0], [2.0, 1.0]]
+Held-out transformed: [[100.0, 0.0], [2.0, 1.0]]
+```
+
+The additional column marks missingness for this feature because it was missing in training. `add_indicator=True` does not generally create an indicator for every feature that never had missing values during fit. Plan inference-time schema and unseen missingness policy. Simple imputation reduces apparent variation and can distort correlations; a single imputed value does not represent uncertainty about missing observations. Model-based or multiple imputation can be appropriate for some purposes but require assumptions and validation. Never impute held-out labels to manufacture evaluation ground truth.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Weight group missingness by the number of records in each group. For co-occurrence, create one Boolean mask for each field and combine them row by row rather than adding their marginal counts.
+
+**Conceptual.** A missingness table shows 50% missing for A and 0% for B. Does it establish MAR? No. It shows association with observed source; the dependence on missing values remains unknown.
+
+**Numerical.** A has 20 missing of 40; B has 5 missing of 100. Overall rate $(20+5)/(40+100)=25/140\approx17.86\%$, not the unweighted mean (50%+5%)/2=27.5%. State the denominator for each report.
+
+**Coding.** Compute co-occurrence and identify rows missing a required pair of fields.
+
+```python
+import pandas as pd
+f = pd.DataFrame({'id':['a','b','c'],'x':[1,None,3],'y':[None,2,4]})
+missing_required = f[['x','y']].isna().any(axis=1)
+print('Rejected IDs:',f.loc[missing_required,'id'].tolist())
+print('Retained:',f.loc[~missing_required,'id'].tolist())
+```
+
+Expected output:
+
+```text
+Rejected IDs: ['a', 'b']
+Retained: ['c']
+```
+
+**Debugging.** An analyst replaces every zero with NaN because zero is a sentinel in one column. Apply only the documented column-specific policy; another column's zero may mean a real absence of activity. Track conversion counts and preserve provenance.
+
+**Applied.** Investigate a new spike in missing sensor readings. Compare rates and counts by device, software version and time; verify ingestion logs and source semantics; separate not-applicable from failure. Use a training-only baseline imputation, compare held-out metrics and subgroup impacts with alternatives, and monitor recording changes. For inferential estimates, run sensitivity analyses rather than treating filled data as observed.
+
+**Interview.** Why might deleting incomplete rows bias estimates? If missingness depends on measured or unmeasured characteristics relevant to the question, retained records can differ systematically from the target population. Lower sample size also increases uncertainty.
+
+## References
+
+[Pandas missing data](https://pandas.pydata.org/docs/user_guide/missing_data.html), [scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html), [NIST EDA handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm), Rubin (1976), *Inference and missing data*, Biometrika 63(3), 581-592.
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `eda-missing-data-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 One missing value among four rows is 25%; within A it is one of two, or 50%. A group denominator and the overall denominator answer different questions. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
 ### Guided mathematical steps
@@ -58,15 +202,21 @@ $$r_A=1/2=0.5,\quad r_B=0/2=0$$
 
 $$r=(1+0)/(2+2)=0.25$$
 
-## Solved numerical example
+### Solved numerical example
+
 One missing value among four rows is 25%; within A it is one of two, or 50%. A group denominator and the overall denominator answer different questions.
 
 ### Guided teaching lab
 
 Source A has one missing among two records: 50%. Source B has zero among two: 0%. Overall, one among four gives 25%. In the complete-case fixture, only x is required, so two of three rows remain even though an optional note can still be missing.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import pandas as pd
@@ -76,25 +226,6 @@ rates = data.groupby("source")["missing"].mean()
 assert rates.to_dict() == {"A":0.5,"B":0.0}
 assert data["missing"].mean() == 0.25
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import pandas as pd` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `data`. Construct a labeled table from the supplied records/columns; row and column labels matter.
-- Line 3: Evaluate the right-hand side, then assign it to `data['missing']`. This attribute/item assignment can mutate an existing object visible through other references. Call `data['value'].isna` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `rates`. Average over the stated axis or collection. Check whether the denominator counts rows, columns or observed values.
-- Line 5: Check the independently stated condition `rates.to_dict() == {'A': 0.5, 'B': 0.0}`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check the independently stated condition `data['missing'].mean() == 0.25`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Deletion, simple imputation, model-based imputation and further collection involve different assumptions and costs. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
 
 ```python
 import numpy as np
@@ -106,64 +237,6 @@ assert imputer.statistics_.tolist() == [2.]
 assert imputer.transform(test).tolist() == [[100.],[2.]]
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.impute import SimpleImputer` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `train`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `test`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `imputer`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 6: Check the independently stated condition `imputer.statistics_.tolist() == [2.0]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Check the independently stated condition `imputer.transform(test).tolist() == [[100.0], [2.0]]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Source A has 50% missingness and B has none in this fixture. This difference does not establish a missingness mechanism. Training-only median imputation fills the held-out gap with 2.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-One missing value among four rows is 25%; within A it is one of two, or 50%. A group denominator and the overall denominator answer different questions. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Write a missing-data audit with group rates, semantic missing codes and a sensitivity note for two plausible handling policies. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-An empty measurement tells you that a recording event is incomplete, but not why the measurement is absent. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-The synthetic examples illustrate mechanics only. Missingness assumptions require domain knowledge and sensitivity analysis; no imputation method automatically removes bias.
-
-## Common mistakes
-Do not equate missing with zero, drop every row missing an optional field, or impute before separating training and evaluation data.
-
-### Guided teaching lab
-
-A missingness difference by source suggests an investigation, not a proven causal mechanism. Filling every blank with zero changes the distribution and may erase not-applicable distinctions.
-
-## Comparison with alternatives
-Deletion, simple imputation, model-based imputation and further collection involve different assumptions and costs.
-
-## Coding exercises
-Report the change in sample size under complete-case analysis.
-
-Answer: Count rows before and after dropping only the analysis-required columns.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 import pandas as pd
 data = pd.DataFrame({"x":[1,None,3],"optional_note":[None,None,"ok"]})
@@ -171,42 +244,3 @@ complete = data.dropna(subset=["x"])
 assert len(data) == 3 and len(complete) == 2
 assert complete["optional_note"].isna().sum() == 1
 ```
-
-### Guided teaching lab
-
-What changes if optional_note is accidentally included in dropna? Hint 1: count rows whose x is present. Hint 2: inspect which of those also have a note. Worked solution: x-only analysis keeps two rows, but dropping rows missing either field keeps only the final row. That changes the analyzed sample without an x-specific reason.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import pandas as pd` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `data`. Construct a labeled table from the supplied records/columns; row and column labels matter.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `complete`. Call `data.dropna` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Check the independently stated condition `len(data) == 3 and len(complete) == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `complete['optional_note'].isna().sum() == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: One missing value among four rows is 25%; within A it is one of two, or 50%. A group denominator and the overall denominator answer different questions.
-
-Answer: One missing value among four rows is 25%; within A it is one of two, or 50%. A group denominator and the overall denominator answer different questions. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Can a source-wise missingness table alone prove that data are MAR? A: yes; B: no.
-
-Answer B. Missingness mechanisms involve assumptions about unobserved values, which the table cannot fully identify.
-
-## Real-world mini-project
-Write a missing-data audit with group rates, semantic missing codes and a sensitivity note for two plausible handling policies. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not equate missing with zero, drop every row missing an optional field, or impute before separating training and evaluation data. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Missingness is part of the data-generating and recording process. Describe its pattern before choosing deletion, imputation or further collection. Remember the checked outcome: Source A has 50% missingness and B has none in this fixture. This difference does not establish a missingness mechanism. Training-only median imputation fills the held-out gap with 2. The main caution is: The synthetic examples illustrate mechanics only. Missingness assumptions require domain knowledge and sensitivity analysis; no imputation method automatically removes bias.
-
-## Further reading
-- [Pandas exploratory operations](https://pandas.pydata.org/docs/user_guide/basics.html).
-- [NIST exploratory data analysis handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm).

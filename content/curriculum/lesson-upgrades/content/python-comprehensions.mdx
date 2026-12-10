@@ -4,48 +4,201 @@ title: "Comprehensions"
 status: published
 ---
 
-# Comprehensions
-
-## Introduction
-Data preparation often transforms or filters a collection. Comprehensions express simple operations compactly.
-
-## Learning objectives
-- Write readable list, set and dictionary comprehensions without hiding complex control flow. Objective ID: `python-comprehensions-apply`.
-- Explain the expected output before running the example, then change one input and predict the effect.
-
-## Prerequisites
 Required lesson IDs: `python-functions`, `python-dictionaries`, `python-sets`.
 
-## Why the concept exists
-Data preparation often transforms or filters a collection. Comprehensions express simple operations compactly.
+# Comprehensions
 
-## Real-world motivation
-Normalize feature names and construct a dictionary of original-to-cleaned names, checking for collisions separately. Use the result as a small auditable step in an ML workflow, and keep raw inputs available for investigation.
+## Introduction and objectives
 
-## Intuitive explanation
-Read [expression for item in data if condition] as: visit each item, keep it if the condition holds, then compute the expression.
+Many data tasks follow a pattern: traverse inputs, optionally filter, transform each remaining value and collect results. A comprehension expresses that pattern compactly. It is useful only when the reader can still see the input, transformation and condition clearly.
 
-### Guided teaching lab
+You know functions, dictionaries, sets and loops. Learn list, set and dictionary comprehensions, generator expressions, filter versus conditional transformation, nested clauses and when a loop is clearer. We will build a small feature-name normalization mapping without hiding collisions.
 
-A comprehension is a compact loop expression. Keep it when one transformation and optional filter are clearer than a longer block; use an explicit loop when several state changes need explanation.
+## From a loop to a list comprehension
 
-## Detailed theory
-A list comprehension eagerly builds a list. Set and dictionary comprehensions use braces. A generator expression uses parentheses and produces items lazily when consumed. The loop variable belongs to the comprehension’s own scope in Python 3. Nested clauses run left to right, like nested loops. Favor explicit loops when validation, logging or several state updates are needed.
+An explicit loop may initialize an empty list, visit each value, test a condition and append a transformed result. The comprehension `[expression for item in iterable if condition]` means the same sequence of operations. Read it as: for each item, if condition holds, evaluate expression and append its result. Without an if clause, every input contributes one output. Python 3 comprehension loop variables are scoped to the comprehension rather than leaking the loop binding into the surrounding scope; variables from enclosing scopes can still be referenced.
 
-### Guided teaching lab
+```text
+values [-2, 0, 3]
+        |   |   |
+x > 0  no  no  yes
+                |
+               3*3
+                |
+result         [9]
+```
 
-A trailing if filters items out, while an if/else in the expression transforms every visited item. List comprehensions are eager; a generator expression computes items as consumed. Nested clauses run left to right like nested loops.
+A filter after `for` can change output length. A conditional expression before `for` (`x if condition else fallback`) instead produces one result per input. Confusing them changes row alignment. For predictions, removing rows without removing corresponding labels is a serious correctness error.
 
-## Mathematical formulation
-This is a programming lesson. Its relevant numerical or logical question is: For two nested ranges of lengths m and n without filtering, how many outputs are created? No unrelated calculus is required.
+### Compare explicit loop, filter and transformation
 
-## Explanation of every symbol
-Code names refer to the values shown in the example. `=` binds a name, `==` compares values, parentheses call functions or group expressions, and square brackets construct or index sequences. Topic-specific notation is explained in the theory above.
+**Requires:** Python 3.12+; no third-party Python packages.
 
-## Step-by-step derivation
+```python
+values = [-2, 0, 3]
+loop_result = []
+for x in values:
+    if x > 0:
+        loop_result.append(x * x)
+print(loop_result)
+print([x * x for x in values if x > 0])
+print([x if x > 0 else 0 for x in values])
+```
+
+**Expected stdout:**
+
+```text
+[9]
+[9]
+[0, 0, 3]
+```
+
+The first loop and comprehension both exclude nonpositive inputs. The conditional expression in the final line replaces nonpositive values with zero and preserves all three positions. Do not treat those policies as interchangeable.
+
+## Collection variants and lazy expressions
+
+A set comprehension `{expression for ...}` collects distinct hashable results and does not preserve positional order. A dictionary comprehension `{key: value for ...}` maps keys to values; duplicate keys silently retain the last assignment. A generator expression `(expression for ...)` produces items lazily as consumed, rather than building a complete list at creation. It is single-pass; reusing an exhausted generator produces no new items. Laziness can reduce auxiliary memory but does not reduce the amount of computation required to consume all values. Avoid hidden side effects inside comprehensions; logging, multiple state changes and nuanced rejection rules are usually clearer in explicit loops.
+
+### Build collections and a lazy reduction
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+values = [-2, 0, 3, 3]
+print(sorted({x * x for x in values}))
+print({x: x * x for x in values})
+stream = (x * x for x in values)
+print(sum(stream))
+print(sum(stream))
+```
+
+**Expected stdout:**
+
+```text
+[0, 4, 9]
+{-2: 4, 0: 0, 3: 9}
+22
+0
+```
+
+The set deduplicates squared values. The dictionary has one key 3 even though the input contains 3 twice. The generator reduction adds four squares, 4+0+9+9=22. It is exhausted after the first sum; summing an empty iterator returns the additive identity zero, not the original sum.
+
+## Nested comprehensions and output count
+
+Nested clauses run left to right, like nested loops. Let m be outer length and n inner length, where the same n items are traversed for every outer item. With no filtering, each outer item creates n outputs:
+
+$$
+N=\underbrace{n+n+\cdots+n}_{m\ \text{terms}}=mn.
+$$
+
+For two runs and three features, there are 2×3=6 pairs. If the inner iterable changes per outer item or a filter applies, count each valid pair instead. The result can be large; a compact comprehension may hide quadratic memory usage.
+
+### Construct run-feature pairs
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+runs = ["r1", "r2"]
+features = ["a", "b", "c"]
+pairs = [(run, feature) for run in runs for feature in features]
+print(pairs)
+print(len(pairs))
+print([(r, f) for r in runs for f in features if f != "b"])
+```
+
+**Expected stdout:**
+
+```text
+[('r1', 'a'), ('r1', 'b'), ('r1', 'c'), ('r2', 'a'), ('r2', 'b'), ('r2', 'c')]
+6
+[('r1', 'a'), ('r1', 'c'), ('r2', 'a'), ('r2', 'c')]
+```
+
+The outer run is held fixed while all features are visited. The filter reduces the count to four. Use an explicit loop if the comprehension becomes difficult to read, and consider a generator when pairs are consumed one at a time.
+
+## A practical NumPy contrast
+
+For an already validated homogeneous numerical array, Boolean indexing applies a vector mask and returns selected values; `np.where` performs elementwise selection and preserves the array shape under compatible broadcasting. Neither automatically preserves row-label alignment if you filter one array without the other.
+
+### Optional numerical counterpart
+
+**Requires:** numpy.
+
+```python
+import numpy as np
+x = np.array([-2, 0, 3])
+print((x[x > 0] ** 2).tolist())
+print(np.where(x > 0, x, 0).tolist())
+```
+
+**Expected stdout:**
+
+```text
+[9]
+[0, 0, 3]
+```
+
+The Boolean mask selects only positive entries before squaring. `where` chooses either x or zero for every position. This optional CPU array example is not a Python comprehension; use the native form when data consists of heterogeneous records.
+
+## Practice and complete solutions
+
+1. Construct name lengths for age and income. Hint: dictionary comprehension uses colon. Solution: `{name: len(name) for name in ["age","income"]}` gives `{"age":3,"income":6}`. Add `if len(name)>3` after the loop clause to keep only income.
+2. Predict `[x if x>0 else 0 for x in [-1,2]]`. Solution: `[0,2]`; unlike `[x for x in [-1,2] if x>0]`, which gives `[2]`, it preserves cardinality.
+3. Numerical: two outer items, inner lengths 2 and 4 (different per outer). Solution: add 2+4=6, not 2×4=8. With a filter, trace qualifying pairs.
+4. **Debug and ML mini-project:** two raw columns `Age` and ` age ` normalize to age. Mapping original to cleaned names is fine, but constructing cleaned-to-original directly can overwrite one. Hint: count cleaned keys separately and reject collisions. The complete solution also tests the empty mapping.
+
+### Worked normalization mapping and collision audit
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from collections import Counter
+
+def normalize(names):
+    mapping = {name: name.strip().casefold() for name in names}
+    cleaned_counts = Counter(name.strip().casefold() for name in names)
+    collisions = sorted(key for key, n in cleaned_counts.items() if n > 1)
+    return mapping, collisions
+
+print(normalize(["Age", " age ", "Income"]))
+print(normalize([]))
+print(normalize(["x", "x"]))
+```
+
+**Expected stdout:**
+
+```text
+({'Age': 'age', ' age ': 'age', 'Income': 'income'}, ['age'])
+({}, [])
+({'x': 'x'}, ['x'])
+```
+
+The original-to-cleaned mapping preserves different raw strings as keys. The counter traverses the original sequence, so even duplicate identical raw names are detected rather than lost when building the map. Empty input yields an empty mapping and no collisions; whether an empty schema is valid is a separate policy.
+
+5. **Interview:** why might a generator expression be preferable for a sum? Solution: it can compute and consume one transformed value at a time without allocating a full transformed list. It still visits all values, may be exhausted, and the source may itself already be stored in memory. Measure actual memory and time for realistic workloads.
+
+## Revision and references
+
+Read a comprehension in execution order: traverse, filter, transform, collect. Know whether cardinality changes, keys collide or items are deduplicated. Generator expressions are lazy and single-pass. Prefer explicit loops for complicated policies.
+
+- [Python comprehensions](https://docs.python.org/3/tutorial/datastructures.html#list-comprehensions)
+- [Generator expressions](https://docs.python.org/3/reference/expressions.html#generator-expressions)
+- [NumPy where](https://numpy.org/doc/stable/reference/generated/numpy.where.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-comprehensions-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Trace the input, evaluate the expression on the right of each assignment, then update the binding or object. At a branch choose the first matching block; at a loop repeat its body per visited item. The numerical reasoning for this lesson is: m × n. Each outer item pairs with every inner item.
 
-## Solved numerical example
+### Solved numerical example
+
 Question: For two nested ranges of lengths m and n without filtering, how many outputs are created?
 
 Solution: m × n. Each outer item pairs with every inner item.
@@ -54,8 +207,13 @@ Solution: m × n. Each outer item pairs with every inner item.
 
 For [-2,0,3], filtering x greater than zero then squaring leaves [9]. The dictionary retains all three keys with squares 4,0,9. Summing the generator of all squares gives thirteen.
 
-## Python implementation from scratch
-Run this complete block under Python 3. It has no third-party dependencies.
+### Assumptions
+
+Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 values = [-2, 0, 3]
@@ -65,101 +223,3 @@ print(squares)
 print(lookup)
 print(sum(x * x for x in values))
 ```
-
-Expected standard output:
-
-```text
-[9]
-{-2: 4, 0: 0, 3: 9}
-13
-```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `values`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `squares`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `lookup`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 4: Write these values to standard output; print returns None rather than a transformed value.
-- Line 5: Write these values to standard output; print returns None rather than a transformed value.
-- Line 6: Write these values to standard output; print returns None rather than a transformed value.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy is unnecessary for this language feature. First learn the Python semantics here; compare numeric lists with typed arrays in `data-tools-broadcasting-and-vectorization`. Do not replace heterogeneous records with an array merely to use NumPy.
-
-## Professional library implementation
-The example uses Python's supported language and standard-library interfaces. A generator reduces intermediate memory but is typically consumed once. A list supports repeated traversal and indexing. NumPy vectorization has different type and broadcasting rules. For this lesson a third-party framework adds no useful abstraction.
-
-## Output interpretation
-The filter removes -2 and 0 only from squares. The generator supplied to sum is consumed without materializing a separate list of squares.
-
-## Visualization
-```text
-iterate → filter? → transform → collect (or yield lazily)
-```
-Read the diagram alongside the example; reproduce each intermediate state on paper.
-
-## Practical implications
-Write readable list, set and dictionary comprehensions without hiding complex control flow. In a real pipeline, record the input contract and test the boundary conditions before processing a full dataset.
-
-## Assumptions
-Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
-
-## Advantages
-Read [expression for item in data if condition] as: visit each item, keep it if the condition holds, then compute the expression. Making these semantics explicit helps explain and debug the program rather than relying on trial and error.
-
-## Limitations
-A generator reduces intermediate memory but is typically consumed once. A list supports repeated traversal and indexing. NumPy vectorization has different type and broadcasting rules. The example demonstrates one bounded task; it does not validate arbitrary external input.
-
-## Common mistakes
-Putting an if before for means a conditional expression requiring else; putting it after for filters items. Complex nested comprehensions are difficult to debug.
-
-### Guided teaching lab
-
-Do not confuse replacing negatives with filtering negatives out. Avoid comprehensions whose side effects or nested branches make evaluation order difficult to explain.
-
-## Comparison with alternatives
-A generator reduces intermediate memory but is typically consumed once. A list supports repeated traversal and indexing. NumPy vectorization has different type and broadcasting rules.
-
-## Coding exercises
-1. `python-comprehensions-coding`: Create \{name: len(name) for name in names\} for ["age", "income"], then keep only lengths above 3.
-2. `python-comprehensions-debug`: Change one line in the example to trigger the mistake described above. Explain the cause and repair it. Preserve the original passing example.
-
-Worked solution for exercise 1: The complete mapping is \{"age":3,"income":6\}; filtering with if len(name)>3 yields \{"income":6\}.
-
-Debugging guidance: Putting an if before for means a conditional expression requiring else; putting it after for filters items. Complex nested comprehensions are difficult to debug. Your repair must preserve the stated input/output contract; include the failing case and a corrected assertion.
-
-### Guided teaching lab
-
-Expand [x*x for x in values if x>0] into a loop. Hint 1: initialize an empty list once. Hint 2: test before append. Worked solution: visit each value, append its square only when positive. For the supplied values the result is [9].
-
-## Mathematical exercises
-`python-comprehensions-reasoning`: For two nested ranges of lengths m and n without filtering, how many outputs are created?
-
-Answer and reasoning: m × n. Each outer item pairs with every inner item.
-
-## Quiz with answer explanations
-`python-comprehensions-quiz`: What is [x if x > 0 else 0 for x in [-1, 2]]?
-
-Answer: [0, 2]
-
-Explanation: The conditional expression transforms every item; it does not filter out the negative item.
-
-## Real-world mini-project
-Normalize feature names and construct a dictionary of original-to-cleaned names, checking for collisions separately. Deliver a runnable script, one normal input, one boundary input and a paragraph explaining the result. Assessment: correct result (40%), edge handling (30%), clarity (20%), reproducibility (10%). This is a practice brief, not a completed library project.
-
-## Interview questions
-When does a generator expression improve memory usage?
-
-Answer guidance: use the exact behavior in this lesson, give a concrete counterexample and describe a test that would catch the mistake.
-
-## Revision summary
-Write readable list, set and dictionary comprehensions without hiding complex control flow. Putting an if before for means a conditional expression requiring else; putting it after for filters items. Complex nested comprehensions are difficult to debug.
-
-## Further reading
-- [Official Python tutorial](https://docs.python.org/3/tutorial/): authoritative syntax and language behavior; consult the relevant control-flow, data-structures or input/output chapter.
-- [Built-in functions](https://docs.python.org/3/library/functions.html): signatures and return contracts.
-- Local reference: `references/python-builtins.md`.

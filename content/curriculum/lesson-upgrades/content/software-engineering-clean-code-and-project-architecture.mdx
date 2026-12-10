@@ -1,50 +1,227 @@
 ---
 id: software-engineering-clean-code-and-project-architecture
-title: "Clean code and project architecture: explicit boundaries for ML"
+title: "Clean code and project architecture"
 status: published
 ---
 
-# Clean code and project architecture: explicit boundaries for ML
-
-## Introduction
-Clean ML code makes data contracts and side effects visible. Project architecture separates reusable transformations, training orchestration and prediction interfaces so a change can be understood and tested without running the entire system.
-
-## Learning objectives
-- `software-engineering-clean-code-and-project-architecture-apply`: design pure transformation boundaries, separate training from inference and write a small validated feature function.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `python-functions`, `python-dictionaries`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Clean code and project architecture
 
-## Why the concept exists
-A notebook can hide mutable state, execution order and file dependencies. As a workflow grows, those hidden assumptions make debugging, reuse and deployment difficult.
+## Clean code makes the computational contract visible
 
-## Real-world motivation
-A churn pipeline may run feature engineering in both batch training and request-time inference. Duplicating the logic creates skew; sharing an explicit transformation and saved fitted state reduces that risk.
+A notebook can grow from ten exploratory lines into a long sequence of hidden globals, file reads and training steps. When another engineer changes a preprocessing rule, it becomes hard to tell which functions depend on it and whether inference still matches training. Clean code is not only formatting. It makes inputs, outputs, failure behavior, dependencies and side effects understandable and testable.
 
-## Intuitive explanation
-Keep the calculator separate from the machinery that reads files and sends results. The calculation is easy to test; the machinery has a small, explicit boundary that can be tested separately.
+You will separate pure computation from I/O, distinguish fitted state from configuration, design module boundaries and an explicit feature schema, and refactor a small ML workflow. You should know functions, modules, exceptions and basic OOP.
 
-### Guided teaching lab
+## Name responsibilities and keep boundaries small
 
-A transformation is easier to reason about when its inputs and learned state are explicit. Put file/network side effects at clear boundaries so the core computation can be tested independently.
+Use descriptive names (`training_mean`, `scale_feature`, `read_records`) instead of generic names such as `data2` or a huge `utils` module. A function should have a coherent purpose, a clear argument/return contract and useful error behavior. Avoid deeply nested unrelated branches and repeated business rules. Favor composition of small testable operations; do not introduce abstractions merely to reduce a few identical-looking lines when their semantics differ.
 
-## Detailed theory
-A pure function returns values from explicit inputs without hidden reads, writes or global mutation. Not every component should be pure, but side effects should have clear owners. Separate fit-time learning from transform-time application: normalization statistics and category vocabularies are trained state, not constants to recompute on each request. Use small modules organized around responsibilities rather than an undifferentiated utils file. Dependency direction should keep domain transformations independent of transport or cloud clients. Configuration chooses behavior but should be validated once and passed explicitly. Error messages should identify a violated contract rather than silently replacing failures with plausible values.
+A pure function computes its result from explicit inputs without hidden reads, writes or global mutation. Not every application component is pure: loading data and writing artifacts are necessary side effects. Put those operations at clear boundaries and keep the domain logic independent of transport, cloud SDKs and environment lookup.
 
-### Guided teaching lab
+```text
+CLI / notebook / service adapter
+              |
+              v
+application orchestration -> I/O adapter (files, external systems)
+              |
+              v
+feature + training + prediction domain logic
+              |
+              v
+explicit schema, validated config, fitted state
+```
 
-A pure scaling function receives x,mean,scale and returns a value without fitting or mutating outside state. Configuration validation and trained-state provenance serve different responsibilities. Frozen dataclass fields prevent rebinding but do not deeply freeze nested objects or automatically enforce all numeric validity rules.
+Dependency direction matters: the numerical transformation should not import a web framework merely to read its input. The service or CLI calls the transformation, not the reverse. That lets the same code be unit-tested, run in batch and reused behind a service.
 
-## Mathematical formulation
-For a fitted scaler, $z=(x-\mu_{train})/s_{train}$ uses saved training statistics. A clean implementation treats x, mu_train and s_train as explicit inputs or persisted fitted state, with $s_{train}>0$ under this simple contract.
+A small project might have `src/features.py` for pure transformations, `src/schema.py` for validation, `src/train.py` for fitting and artifact creation, `src/predict.py` for loading fitted state and inference, a thin CLI entry point, `tests/` with synthetic fixtures, and an environment declaration. Keep real data and model artifacts in their approved locations. Start with a simple modular design; split further when responsibilities demand it.
 
-## Explanation of every symbol
-x is an input feature, mu_train a fitted training mean, s_train a fitted positive scale and z the transformed feature. The formula illustrates state ownership; architecture itself does not require invented mathematics.
+## Fitted state is not ordinary configuration
 
-## Step-by-step derivation
+Suppose a model expects a standardized feature. Let x be the measured value, $\mu$ the mean estimated from training data, and $\sigma>0$ the fitted scale. A standardized output is
+
+$$
+z=\frac{x-\mu}{\sigma}.
+$$
+
+For training mean 10 and scale 2, x=14 gives z=(14-10)/2=2. Fitting statistics is a training operation; transforming a validation, test or inference value must use the fitted statistics from training. Recomputing mean and scale from each request changes feature semantics and can cause leakage or degenerate scales. For a singleton inference value 14, its own mean would be 14 and population scale zero, making the formula undefined.
+
+A configuration might specify which feature to scale and the zero-scale policy. The fitted state contains the actual learned mean and scale. Keep both explicit and versioned with the feature schema. In this lesson the policy rejects a nonfinite value or nonpositive scale. Other policies may be appropriate, but must be consistent between training and inference.
+
+### A pure validated scalar transform
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+def scale_feature(x, mean, scale):
+    if not all(math.isfinite(v) for v in (x, mean, scale)) or scale <= 0:
+        raise ValueError("finite values and positive scale required")
+    return (x - mean) / scale
+
+print(scale_feature(14.0, 10.0, 2.0))
+try:
+    scale_feature(1.0, 0.0, 0.0)
+except ValueError as error:
+    print(error)
+```
+
+**Expected stdout:**
+
+```text
+2.0
+finite values and positive scale required
+```
+
+The function has no file or network dependency. All numerical inputs are explicit. It validates finite values and positive scale before division. It assumes real numeric arguments; an outer schema boundary can reject incorrect types. Extreme finite values may overflow during arithmetic, so a production domain should also define output bounds.
+
+## Represent configuration and schema explicitly
+
+A dataclass can carry named fields and validation. A frozen dataclass prevents ordinary reassignment of its fields, not deep mutation of every object it contains. Use immutable field values when that is part of the contract. Feature names, order, units, dtype and missing-value behavior must be agreed before using a positional numeric vector. Two arrays of shape (n,2) can have entirely different semantics if the columns were swapped or measured in different units.
+
+The following small design validates the schema with the feature order and units, fits only on explicitly supplied training observations, and transforms an inference record using stored state. It uses the population standard deviation as the scale policy for this synthetic exercise.
+
+### Keep schema and fitted state separate
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from dataclasses import dataclass
+import math
+import statistics
+
+@dataclass(frozen=True)
+class FeatureSchema:
+    name: str
+    unit: str
+
+@dataclass(frozen=True)
+class ScaleState:
+    mean: float
+    scale: float
+    def __post_init__(self):
+        if not math.isfinite(self.mean) or not math.isfinite(self.scale) or self.scale <= 0:
+            raise ValueError("invalid fitted state")
+
+def fit_scale(training_values):
+    if not training_values or not all(math.isfinite(x) for x in training_values):
+        raise ValueError("need finite training values")
+    return ScaleState(statistics.mean(training_values), statistics.pstdev(training_values))
+
+def transform(value, actual_schema, expected_schema, state):
+    if actual_schema != expected_schema or not math.isfinite(value):
+        raise ValueError("feature contract mismatch")
+    return (value - state.mean) / state.scale
+
+schema = FeatureSchema("length", "cm")
+state = fit_scale([8.0, 12.0])
+print(state.mean, state.scale)
+print(transform(14.0, schema, schema, state))
+try:
+    transform(14.0, FeatureSchema("length", "m"), schema, state)
+except ValueError:
+    print("units rejected")
+```
+
+**Expected stdout:**
+
+```text
+10.0 2.0
+2.0
+units rejected
+```
+
+The schema defines the intended feature and unit. The fitted state validates numerical parameters. Training observations [8,12] have mean 10 and squared deviations 4 and 4; the population scale is sqrt(4)=2. The inference operation never calls fit and rejects a unit mismatch. This example uses one feature; a multi-feature implementation would validate the entire ordered schema.
+
+## I/O belongs at a boundary
+
+When training finishes, save the fitted state and schema with a version identifier. At inference startup, load and validate the intended artifact once, then pass it to pure prediction logic. Do not reload a large model or recompute training statistics for each record unless the architecture intentionally requires it. File loading is a side effect; separate it from the transform so it can be tested with a temporary artifact and a pure fixture. Do not load untrusted pickle-style models. JSON is suitable for the tiny primitive state below, but a real model requires an approved format and compatibility policy.
+
+### Round-trip a small versioned scale artifact
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython temporary filesystem.
+
+```python
+import json
+import math
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+artifact = {"format_version": 1, "feature": "length", "unit": "cm",
+            "mean": 10.0, "scale": 2.0}
+def predict(value, state):
+    if state["format_version"] != 1 or state["feature"] != "length" or state["unit"] != "cm":
+        raise ValueError("artifact schema mismatch")
+    if not all(math.isfinite(x) for x in (value, state["mean"], state["scale"])) or state["scale"] <= 0:
+        raise ValueError("invalid state or value")
+    return (value - state["mean"]) / state["scale"]
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "scale.json"
+    path.write_text(json.dumps(artifact, allow_nan=False), encoding="utf-8")
+    restored = json.loads(path.read_text(encoding="utf-8"))
+    print("reload equal:", restored == artifact)
+    print("prediction:", predict(14.0, restored))
+    assert predict(14.0, restored) == predict(14.0, artifact) == 2.0
+```
+
+**Expected stdout:**
+
+```text
+reload equal: True
+prediction: 2.0
+```
+
+The artifact declares its schema and format version; the prediction validates the selected contract and uses stored state. A temporary file verifies reload equality on a small fixture. A production artifact loader needs full structural validation, integrity/provenance controls and explicit error handling for missing or malformed fields. No untrusted executable artifact is loaded.
+
+## Practice with full solutions
+
+### 1. Identify hidden dependencies
+
+A function `normalize(x)` reads a global dataset and calculates its mean every time. How would you improve it?
+
+**Solution.** Separate `fit_scale(training_values)` from `transform(value, schema, state)`, as shown above. Fitting receives only training data, and inference receives immutable state explicitly. Keep any input loading outside the numerical function. Test using hand-derived inputs and verify the transform does not change state. Do not recompute the mean from a test or inference batch.
+
+### 2. Validate a two-column schema
+
+Expected order is length in cm, then weight in kg. Received order is weight in kg, then length in cm. Both arrays have two columns. Is shape enough?
+
+**Solution.** No. Compare the ordered sequence of feature-name/unit pairs before applying the model. Reject mismatches or explicitly transform into the expected order and units according to a validated mapping. Test a correctly ordered fixture, swapped columns, a unit mismatch and missing/extra fields. The single-feature example demonstrates the same semantic validation idea.
+
+### 3. Diagnose invalid configuration
+
+An input has zero scale. Should a transform catch the division error and return zero?
+
+**Solution.** Not under this contract. Zero scale invalidates standardization; returning zero invents a standardized value and hides a training or configuration failure. Validate scale at state creation and reject incompatible artifacts before inference. If a project uses a constant-feature policy, specify and test it consistently at fit and transform time.
+
+### 4. ML mini-project: refactor an exploratory workflow
+
+**Worked plan.** Separate `read_training_records` (I/O), `validate_schema`, `fit_scale`, `transform`, `save_artifact` and `load_artifact`. A thin training entry point reads a synthetic training fixture [8,12], validates length/cm, fits mean 10 and scale 2, and writes a versioned state. A prediction entry point loads that artifact and transforms 14 to 2. Add tests for empty training, constant training under the rejection policy, swapped schema, unit mismatch, nonfinite input and successful reload. Keep held-out evaluation separate; the fit never sees held-out values. Draw the dependency diagram and record actual commands and outputs. The three executable examples supply the core domain and reload behavior; real deployment, full schemas and storage authorization are separate work.
+
+## Interview and revision
+
+- Why separate domain functions from I/O? Explicit inputs make the logic reusable and easier to test.
+- Why distinguish fitted state and configuration? Fit learns values from training; configuration describes choices and policy.
+- Why validate feature semantics as well as shape? Identical shape can conceal different names, order or units.
+- Why avoid global mutable configuration? Hidden dependencies and state changes harm reproducibility.
+- Why keep entry points thin? CLI or service adapters should invoke stable domain operations rather than duplicate them.
+
+References: [Python dataclasses](https://docs.python.org/3/library/dataclasses.html), [Python modules](https://docs.python.org/3/tutorial/modules.html), [scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-clean-code-and-project-architecture-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Identify the core transformation and its required state. Write input/output and invalid-input rules. Implement it without filesystem or network access. Place loading and saving in an orchestration layer that validates provenance. Reuse the same transform in training and inference, then test both paths with a shared fixture.
 
 ### Guided mathematical steps
@@ -53,15 +230,21 @@ Identify the core transformation and its required state. Write input/output and 
 
 $$z=(x-\mu)/s=(14-10)/2=2$$
 
-## Solved numerical example
+### Solved numerical example
+
 With training mean ten and scale two, input fourteen transforms to two. Recomputing the mean from a one-row inference request would instead erase the intended training reference and can make scale undefined.
 
 ### Guided teaching lab
 
 Input fourteen against training mean ten and scale two gives two. If an inference request refits its own singleton mean, the centered result becomes zero and the scale may be undefined. The code rejects zero/nonfinite scale rather than returning a plausible default.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The transformation contract is appropriate and fitted state is already available. Domain invariants are chosen deliberately rather than guessed from incidental current inputs.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import math
@@ -74,24 +257,6 @@ except ValueError: pass
 else: raise AssertionError('must reject zero scale')
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import math` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Define `scale_feature(x, mean, scale)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 3: Test `not all((math.isfinite(v) for v in (x, mean, scale))) or scale <= 0` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 4: Return `(x - mean) / scale` to the caller and stop this function call; later statements in this call do not run.
-- Line 5: Check the independently stated condition `scale_feature(14.0, 10.0, 2.0) == 2.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Call `scale_feature` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 8: Raise `AssertionError('must reject zero scale')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 X = np.array([[14.0, 8.0]])
@@ -101,23 +266,6 @@ Z = (X - mean) / scale
 np.testing.assert_allclose(Z, [[2.0, -0.5]])
 np.testing.assert_array_equal(X, [[14.0, 8.0]])
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `X`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `mean`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `scale`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `Z`. This expression uses `divide` on `X - mean` and `scale`; grouping and shapes determine the mathematical operation.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Require the stated exact elementwise values and shape; this is a behavioral check.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-A dataclass can store an explicit immutable configuration record; fitted model state may require a separate artifact. Frozen fields do not deeply freeze arbitrary nested objects.
 
 ```python
 from dataclasses import dataclass
@@ -130,77 +278,3 @@ class ScaleConfig:
 cfg=ScaleConfig(10.,2.)
 assert (14-cfg.mean)/cfg.scale==2.
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from dataclasses import dataclass` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate this decorator expression as the definition executes. Decorators wrap or replace the newly defined callable/class; stacked decorators apply from the inside outward, separately from later calls.
-- Line 3: Define class `ScaleConfig` and its attribute/method behavior; constructing an object is a later operation.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `mean`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `scale`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Define `__post_init__(self)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 7: Test `self.scale <= 0` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `cfg`. Call `ScaleConfig` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 9: Check the independently stated condition `(14 - cfg.mean) / cfg.scale == 2.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The transformation returns expected values without mutating input. Invalid scale is rejected. The examples show reusable computation boundaries, not a complete service architecture.
-
-## Visualization
-```text
-configuration + artifact loading -> orchestration -> pure features -> model prediction -> explicit output / logging
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Use descriptive names with units, stable feature order and narrow interfaces. Keep secrets outside source configuration and record artifact versions. Prefer a simple module boundary before introducing elaborate abstractions.
-
-## Assumptions
-The transformation contract is appropriate and fitted state is already available. Domain invariants are chosen deliberately rather than guessed from incidental current inputs.
-
-## Advantages
-Small explicit boundaries improve testability, reuse and error localization. Shared transformations reduce training/inference drift.
-
-## Limitations
-Excessive abstraction can obscure simple work. Pure functions alone do not ensure data quality, secure deployment or reproducibility.
-
-## Common mistakes
-Global mutable configuration, hidden file reads inside features, recomputing fitted statistics in inference and catching all exceptions to return zero conceal failures.
-
-### Guided teaching lab
-
-A large utils module hides responsibility. Configuration is not a substitute for fitted model state. Do not convert every error into zero or recompute training statistics on each request.
-
-## Comparison with alternatives
-Exploratory notebooks support investigation; reusable packages support repeatable execution. Keep notebooks thin consumers of tested logic when workflows mature.
-
-## Coding exercises
-Add units and feature names to a schema check. Answer: validate expected names/order and document units before scaling, rather than assuming every two-column array has the same semantics.
-
-### Guided teaching lab
-
-Pass the same input twice and check the function’s contract. Hint 1: retain the same fitted mean/scale. Hint 2: inspect input state after each call. Worked solution: both calls return two and no external state changes. The dataclass sample only checks positive scale; production configuration should also explicitly validate finiteness and schema/units.
-
-## Mathematical exercises
-Why is one-row inference normalization using its own mean inappropriate here? Answer: the training representation used saved population estimates; recomputing changes the function and may create zero scale.
-
-## Quiz with answer explanations
-Should a shared feature transform silently read the latest arbitrary CSV from a global path? A: yes; B: no. Answer B. Data ownership and provenance should be explicit at the orchestration boundary.
-
-## Real-world mini-project
-Refactor a small notebook-style synthetic workflow into data loading, pure features, training and prediction modules. Deliver shared fixtures, a documented dependency diagram and reload equality. Avoid adding a service before the core boundary is stable.
-
-## Interview questions
-What is a side effect? Answer: an observable change outside a returned value, such as file writes or global mutation. Why separate fit and transform? Answer: learned state must not leak validation information or change at inference.
-
-## Revision summary
-Good ML architecture makes inputs, fitted state and side effects explicit. Reuse narrow transformations and test contracts before adding infrastructure.
-
-## Further reading
-- [Python modules](https://docs.python.org/3/tutorial/modules.html).
-- [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).

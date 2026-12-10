@@ -1,56 +1,202 @@
 ---
 id: eda-data-leakage
-title: "Data leakage: protecting the evaluation boundary"
+title: "Data leakage"
 status: published
 ---
 
-# Data leakage: protecting the evaluation boundary
-
-## Introduction
-An evaluation estimates behavior on unseen cases only when the training procedure cannot use information it would not possess at prediction time. Leakage includes more than accidentally placing labels in features. Preprocessing, duplicate entities, time ordering and model selection can all cross the boundary.
-
-## Learning objectives
-- `leakage-apply`: identify target, preprocessing, entity and temporal leakage and implement train-only learned transformations.
-- Write a data-quality and split audit that explains which population an evaluation represents.
-
-## Prerequisites
 Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
 
-Python sets, functions, NumPy means and Pandas inspection. A model is a rule fit from training examples; a held-out set is reserved to assess it.
+# Data leakage
 
-## Why the concept exists
-An engineer needs evidence about future decisions, not merely a good fit to available data. If a transformation learns from held-out observations, the assessed procedure differs from the procedure available when those observations were truly unseen.
+Data leakage occurs when a training or evaluation procedure uses information that would not legitimately be available under the intended prediction protocol. It can make a model look excellent in development and fail in deployment. Detecting leakage begins with the question, the target and the boundary between training and unseen data, not with a single suspicious coefficient.
 
-## Real-world motivation
-Predicting customer churn using an account-closure timestamp answers the question after the event. Randomly splitting monthly records from the same customer may evaluate familiar customers when deployment requires unseen customers. Both can produce impressive and misleading results.
+## Learning objectives
 
-## Intuitive explanation
-A test is an unopened envelope. You may design a procedure using training data and select it using validation data. Opening the final test envelope repeatedly to improve the procedure turns it into another validation set.
+- Define prediction time, feature availability, target and intended generalization population.
+- Distinguish target, preprocessing, entity and temporal leakage.
+- Compute a leaky versus training-only imputation and use a pipeline inside validation.
+- Verify group/time splits and explain why a pipeline alone cannot fix a flawed data design.
 
-### Guided teaching lab
+Prerequisites: DataFrames and basic supervised learning concepts. Examples use pandas, NumPy and sklearn. All records are synthetic.
 
-A validation set is a rehearsal for information you have not yet seen. Letting it change the learned preprocessing rule gives the rehearsal an unfair preview.
+## 1. Draw the prediction boundary
 
-## Detailed theory
-Start EDA by specifying row meaning, target, prediction time, feature availability and intended deployment population. Audit data types, key uniqueness, missingness, ranges, duplicates and provenance. Examine numerical distributions with quantiles/histograms and categorical distributions with counts. Use bivariate plots and group summaries to investigate associations, but do not interpret correlation as causation.
+Suppose a service predicts whether an account will cancel in the next seven days at time t. Valid features must be available as of t, and the target is observed after the label window. A future cancellation timestamp, refund reason recorded after cancellation, or a feature aggregated over future activity is unavailable at prediction time even if present in a historical table. This is target or temporal leakage.
 
-Target leakage includes downstream variables caused by the event being predicted. Preprocessing leakage includes fitting imputers, scalers, feature selection or target encoders using held-out rows. Entity leakage occurs when related records cross an independence boundary. Temporal leakage includes future features and random folds inappropriate for forecasting. Choose chronological, grouped or ordinary random splits according to the problem; stratification alone does not address entity or time dependence.
+```text
+Past observations ---- prediction cutoff t ---- label window (t,t+7d] ---- label known
+           eligible if available by t           never use as inputs to that prediction
+```
 
-### Guided teaching lab
+Event time is not necessarily availability time. A record describing an earlier event might arrive after t. Point-in-time feature construction should use records actually available by the cutoff, not merely those with event timestamps earlier than it. Define target window, feature windows, update delays and allowed information. Review every feature's provenance, including derived fields and joins. A predictor perfectly correlated with the target could be a valid measurement or leakage; investigate rather than automatically removing it based on correlation alone.
 
-An imputer’s fill value is learned state. Fit it only within the training boundary, then reuse that state during validation. Cross-validation must fit preprocessing independently inside each training fold. Group and time boundaries depend on the actual deployment question, not merely convenient random splitting.
+```python
+import pandas as pd
+f=pd.DataFrame({'feature':['past_count','late_record','cancel_reason'],'available':['2026-01-01','2026-01-03','2026-01-05']})
+cutoff=pd.Timestamp('2026-01-02')
+f['eligible']=pd.to_datetime(f.available).le(cutoff)
+print(f[['feature','eligible']].to_string(index=False))
+```
 
-## Mathematical formulation
-Let $T$ denote training indices and $V$ validation indices. For a learned mean imputer, use
+Expected output:
 
-$$\mu_{T,j}=\frac{1}{|O_{T,j}|}\sum_{i\in O_{T,j}}X_{ij},$$
+```text
+      feature  eligible
+   past_count      True
+  late_record     False
+cancel_reason     False
+```
 
-where $O_{T,j}$ contains only training rows with observed feature $j$. Replace missing validation entries with this stored value. Do not recompute a mean from $T\cup V$.
+This simplified audit uses one cutoff and date resolution; real decisions may need per-row UTC timestamps, exact availability and validation of allowed semantics. A feature available before the cutoff can still encode impermissible information via its construction.
 
-## Explanation of every symbol
-$X_{ij}$ is feature $j$ for row $i$; $T$ and $V$ are disjoint index sets; $O_{T,j}\subseteq T$ excludes missing values. $\mu_{T,j}$ is a fitted preprocessing parameter. It depends on training inputs and not on validation inputs or labels. All-missing training columns require a separate explicit policy.
+## 2. Preprocessing leakage: a numerical example
 
-## Step-by-step derivation
+Training values [2,4] have mean $\mu_{train}=6/2=3$. Validation values [100,missing] must not determine the imputation statistic. A leaky full-data mean is $\mu_{all}=(2+4+100)/3=106/3\approx35.333$. Filling the validation missing value with 35.333 uses a transformation influenced by unseen data. This compromises the evaluation boundary even if a particular score becomes worse rather than better.
+
+```python
+train=[2.,4.]; validation=[100.,None]
+mu=sum(train)/len(train)
+all_known=[x for x in train+validation if x is not None]
+leaky=sum(all_known)/len(all_known)
+print('Training mean:',mu)
+print(f'Leaky mean: {leaky:.3f}')
+print('Correct transformed validation:',[mu if x is None else x for x in validation])
+```
+
+Expected output:
+
+```text
+Training mean: 3.0
+Leaky mean: 35.333
+Correct transformed validation: [100.0, 3.0]
+```
+
+The same principle applies to scaling, feature selection, vocabulary construction, dimensionality reduction and data-derived outlier thresholds. Fit them on training rows (and training-fold rows inside cross-validation). Apply the learned transformation unchanged to validation/test. Target encoding needs additional care: each training row's encoding must not contain its own target; use proper out-of-fold or ordered encodings. Resampling/oversampling before splitting can place duplicated or synthetic near-neighbor information across folds; use a fold-local method.
+
+```python
+import numpy as np
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import Ridge
+from sklearn.pipeline import make_pipeline
+imp=SimpleImputer(strategy='mean').fit([[2.],[4.]])
+print('Imputed:',imp.transform([[100.],[np.nan]]).tolist())
+pipe=make_pipeline(SimpleImputer(),StandardScaler(),Ridge())
+pipe.fit([[1.],[2.],[3.],[np.nan]],[2.,3.,4.,3.])
+print('Training mean:',pipe.named_steps['simpleimputer'].statistics_.tolist())
+print('Prediction finite:',bool(np.isfinite(pipe.predict([[np.nan]])).all()))
+print('Prediction shape:',pipe.predict([[4.]]).shape)
+```
+
+Expected output:
+
+```text
+Imputed: [[100.0], [3.0]]
+Training mean: [2.0]
+Prediction finite: True
+Prediction shape: (1,)
+```
+
+Pipelines protect learned transformations when they are fitted inside the proper split. They cannot repair target-derived fields supplied as inputs, a bad label or a split that exposes test entities.
+
+## 3. Entity leakage and the generalization question
+
+If measuring performance on unseen learners, all sessions of a given learner must belong to the same side of a split. A random row split might allow the model to learn learner-specific characteristics during training and evaluate on the same people. If predicting future sessions of already known learners instead, a temporal split may match the question; still check availability and possible duplicated measurements. The correct boundary depends on the intended deployment.
+
+```python
+import pandas as pd
+from sklearn.model_selection import GroupShuffleSplit
+f=pd.DataFrame({'session':['s1','s2','s3','s4','s5','s6'],'learner':['Ada','Bo','Ada','Chen','Dee','Chen']})
+naive_train=f.iloc[:3]; naive_test=f.iloc[3:]
+print('Naive overlap:',sorted(set(naive_train.learner)&set(naive_test.learner)))
+# A deliberately bad split: Ada and Chen appear on both sides.
+bad_train=f.iloc[[0,1,3]]; bad_test=f.iloc[[2,4,5]]
+print('Bad overlap:',sorted(set(bad_train.learner)&set(bad_test.learner)))
+tr,te=next(GroupShuffleSplit(n_splits=1,test_size=.5,random_state=7).split(f,groups=f.learner))
+print('Grouped overlap:',sorted(set(f.iloc[tr].learner)&set(f.iloc[te].learner)))
+print('All rows assigned:',len(tr)+len(te)==len(f))
+```
+
+Expected output:
+
+```text
+Naive overlap: []
+Bad overlap: ['Ada', 'Chen']
+Grouped overlap: []
+All rows assigned: True
+```
+
+The first row partition happens to be disjoint in this fixture, illustrating why one lucky split does not establish a safe strategy. GroupShuffleSplit partitions groups, so the held-out fraction of rows may differ from the requested fraction of groups. Stratification balances class proportions but does not by itself ensure entity separation. Use group-aware variants where both goals matter and feasible.
+
+## 4. Temporal leakage and overlapping label windows
+
+When forecasting future observations, training times should precede validation times. A random fold can train on future regimes, and even an apparently chronological fold can overlap label windows. Suppose training sample t=3 has a label measured through t=6, and validation predictions begin at t=5. At t=5, the training label through t=6 would not yet be known. Exclude training rows with labels not available before the validation cutoff, or introduce a justified gap/purge according to the feature and target windows.
+
+```python
+from sklearn.model_selection import TimeSeriesSplit
+X=list(range(8))
+for train,test in TimeSeriesSplit(n_splits=2,test_size=2,gap=1).split(X):
+    print('Train:',train.tolist(),'test:',test.tolist(),'gap:',int(test.min()-train.max()-1))
+```
+
+Expected output:
+
+```text
+Train: [0, 1, 2] test: [4, 5] gap: 1
+Train: [0, 1, 2, 3, 4] test: [6, 7] gap: 1
+```
+
+The gap is in rows, not necessarily time units; for irregular timestamps, compute cutoffs using actual times and availability. A one-row gap is illustrative, not a universal rule. Choose a splitter based on the target window and deployment. Never tune final-test thresholds or choose models after seeing final-test results repeatedly; use training/validation, and reserve a final independent assessment.
+
+## 5. Checklist for leakage-aware EDA
+
+Before selecting features, define grain, target, prediction cutoff, information availability, population and evaluation strategy. Inspect duplicates and key relationships across partitions; evaluate whether source updates or late events create future information. Build feature statistics and learned transformations inside training folds; record source versions and fit scope. Explore training/validation as allowed by the protocol and isolate final test. A retrospective descriptive EDA may include all historical rows for a different purpose, but decisions influenced by those data cannot be called independent test evaluation.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Draw the training-validation boundary first and mark exactly which values can contribute to an imputation mean. For the split audit, compare the sets of entity IDs rather than the row counts.
+
+**Conceptual.** Does using StandardScaler in a pipeline guarantee no leakage? No. It prevents a class of preprocessing leakage when correctly fitted per fold, but cannot repair unavailable inputs, invalid splits or target construction.
+
+**Numerical.** Training [10,20] mean=15. Validation [90,missing]. Full-data observed mean $(10+20+90)/3=40$. Correct imputed held-out missing value is 15, not 40. The difference is 25 units due to using held-out data.
+
+**Coding.** Audit an entity split and fail when overlap exists.
+
+```python
+train=['a','b','a']; test=['b','c']
+overlap=set(train)&set(test)
+if overlap:
+    print('Reject split:',sorted(overlap))
+else:
+    print('Disjoint groups')
+```
+
+Expected output:
+
+```text
+Reject split: ['b']
+```
+
+**Debugging.** A feature has excellent validation association because it is calculated from outcomes recorded after prediction. Remove it from the eligible feature contract, reconstruct features using point-in-time joins, and repeat evaluation on an independent partition. Do not merely lower its model weight.
+
+**Applied.** For a fraud model at transaction authorization, define features available by that instant, use the later adjudication outcome as a label, respect adjudication delays, split by time and any independence group relevant to deployment, and fit imputation/encoding only on each training fold. Compare with a simple baseline. Track leakage tests, feature availability and cutoff logic in the pipeline metadata. A high AUC alone is not evidence of a safe evaluation.
+
+**Interview.** Why does leakage invalidate evaluation even if it worsens the measured metric? The evaluation no longer estimates the intended procedure using only permitted information. The direction of numerical bias in one sample is irrelevant to the broken boundary.
+
+## References
+
+[Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html), [cross-validation](https://scikit-learn.org/stable/modules/cross_validation.html), [TimeSeriesSplit](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `leakage-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 An imputer is part of the learned procedure. To reproduce its behavior for a genuinely new observation, fit it using only information available before that observation. Sum observed training entries and divide by their count; store the result. Transform training and validation with the same result. Cross-validation repeats this fitting independently within each training fold. A pipeline enforces this repetition when passed to a cross-validation routine.
 
 ### Guided mathematical steps
@@ -67,14 +213,22 @@ $$\mu_{\mathrm{leaky}}=(2+4+100)/3=106/3$$
 
 $$\mathrm{transform}_{\mathrm{train}}(100,\mathrm{missing})=(100,3)$$
 
-## Solved numerical example
+### Solved numerical example
+
 Training values are 2 and 4, so the training mean is 3. A validation set contains 100 and a missing value. A leaky full-data mean is (2+4+100)/3 = 35.33. Correctly filling the validation gap with 3 uses the training procedure; filling it with 35.33 lets validation information change that procedure. Leakage need not improve every particular score to invalidate the boundary.
 
 ### Guided teaching lab
 
 Training observations two and four have mean three. Validation contains one hundred and a missing value. Correct transform gives [100,3]. If one hundred enters fitting, the mean becomes 106/3, approximately 35.3333, altering the procedure with held-out information. The transformed value can change even if a particular validation score does not improve.
 
-## Python implementation from scratch
+### Assumptions
+
+The intended task predicts using information available at the declared prediction time. The example's mean is a teaching transformation, not an argument that mean imputation is unbiased. Generalization beyond the evaluation population requires additional evidence.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
 ```python
 train = [2., 4.]
 validation = [100., None]
@@ -85,21 +239,6 @@ assert mean == 3.
 assert not ({'customer-a', 'customer-b'} & {'customer-c'})
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `train`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `validation`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `mean`. This expression uses `divide` on `sum(train)` and `len(train)`; grouping and shapes determine the mathematical operation.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `transformed`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 5: Check the independently stated condition `transformed == [100.0, 3.0]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check the independently stated condition `mean == 3.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Check the independently stated condition `not {'customer-a', 'customer-b'} & {'customer-c'}`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
 ```python
 import numpy as np
 train = np.array([[2.], [4.]])
@@ -109,20 +248,6 @@ out = np.where(np.isnan(validation), means, validation)
 np.testing.assert_allclose(out, [[100.], [3.]])
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `train`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `validation`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `means`. Call `np.nanmean` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `out`. Call `np.where` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
 ```python
 import numpy as np
 from sklearn.impute import SimpleImputer
@@ -136,80 +261,3 @@ pipe.fit([[1.], [2.], [3.], [np.nan]], [2., 3., 4., 3.])
 assert pipe.predict([[4.]]).shape == (1,)
 assert np.isfinite(pipe.predict([[np.nan]])).all()
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.impute import SimpleImputer` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from sklearn.preprocessing import StandardScaler` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Execute `from sklearn.linear_model import Ridge` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 5: Execute `from sklearn.pipeline import make_pipeline` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `imputer`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 7: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `pipe`. Call `make_pipeline` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 9: Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 10: Check the independently stated condition `pipe.predict([[4.0]]).shape == (1,)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 11: Check the independently stated condition `np.isfinite(pipe.predict([[np.nan]])).all()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The assertions verify fitted imputation and finite predictions. They do not assess model quality. The model sees only the four stated training examples. To estimate performance, use enough representative held-out data under the correct split policy and compare against a baseline.
-
-## Visualization
-```text
-training fold → fit imputer → fit scaler → fit model
-                     ↓ stored state ↓        ↓
-validation fold → transform only     → predict → evaluate
-```
-Draw a red boundary around validation labels. No arrow from those labels should enter preprocessing, training or hyperparameter fitting for the model being evaluated.
-
-## Practical implications
-Write an EDA report with provenance, row/key definitions, quality findings, feature availability, split choice, visualizations, suspected confounding and unresolved risks. Include missing rates and group sizes rather than only averages. Freeze the test policy before model selection; log evaluated candidates to reveal repeated test reuse.
-
-## Assumptions
-The intended task predicts using information available at the declared prediction time. The example's mean is a teaching transformation, not an argument that mean imputation is unbiased. Generalization beyond the evaluation population requires additional evidence.
-
-## Advantages
-A clear boundary makes results interpretable and reproducible. Pipelines reduce manual fold mistakes and keep the fitted preprocessing alongside the estimator.
-
-## Limitations
-A pipeline cannot fix unavailable features, flawed target definitions or duplicated entities across folds. Leakage detection requires domain knowledge and provenance; no single score or automated checker proves its absence.
-
-## Common mistakes
-Splitting after fitting a scaler, computing target encodings on a row's own label, oversampling before cross-validation and tuning thresholds on the final test set all compromise evaluation. Time-aware problems may also need a gap between folds when feature or label windows overlap.
-
-### Guided teaching lab
-
-Do not refit a scaler or imputer on validation. Dropping labels alone does not remove future-derived or downstream features. A pipeline helps enforce refitting only when it is passed to the cross-validation procedure appropriately.
-
-## Comparison with alternatives
-Random splits suit approximately independent identically distributed rows. Grouped splits evaluate unseen groups. Temporal splits evaluate later periods. None is universally best; match the deployment question and describe what remains untested.
-
-## Coding exercises
-`leakage-coding` (intermediate): audit the study fixture by learner. Can Ada appear in both train and test when measuring unseen-learner performance? Answer: no; use a grouped split and assert empty learner intersection. If the task instead forecasts future sessions of known learners, explain why time ordering is the relevant boundary.
-
-### Guided teaching lab
-
-Audit two split scenarios. Hint 1: unseen-learner evaluation needs disjoint learner IDs. Hint 2: future-session forecasting needs chronological availability. Worked solution: use grouped splitting and empty learner intersection for unseen learners; use forward time order for forecasting known learners. Stratification alone guarantees neither boundary.
-
-## Mathematical exercises
-`leakage-math` (intermediate): for training [1,3] and validation [8,missing], compare proper and leaky means. Answer: training mean 2; full observed mean 4. Different fitted values demonstrate information flow, regardless of its effect on a score.
-
-## Quiz with answer explanations
-`leakage-quiz`: does using StandardScaler in a pipeline guarantee no leakage? A: yes; B: no. Answer B. It protects learned transformations when fitted correctly, but cannot repair a feature containing future outcomes or an invalid split.
-
-## Real-world mini-project
-Create a split-and-feature audit for a churn dataset. Deliver a prediction-time table, suspected leaked columns, entity overlap checks, missingness plots and a leakage-safe baseline plan. Flag uncertainty rather than claiming that an audit certifies zero leakage.
-
-## Interview questions
-Why fit preprocessing separately inside every cross-validation fold? Answer: each validation fold must emulate unseen data for the full learning procedure, including preprocessing and feature selection.
-
-## Revision summary
-Define the decision and time boundary before EDA-driven modeling. Fit learned state on training folds, validate entities and chronology, and keep a final evaluation separate from selection.
-
-## Further reading
-- [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).
-- [Scikit-learn cross-validation](https://scikit-learn.org/stable/modules/cross_validation.html).

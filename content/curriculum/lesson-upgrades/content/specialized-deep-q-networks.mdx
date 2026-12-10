@@ -1,50 +1,347 @@
 ---
 id: specialized-deep-q-networks
-title: "Deep Q-networks: replay, target networks and bootstrapped loss"
+title: "Deep Q Networks"
 status: published
 ---
 
-# Deep Q-networks: replay, target networks and bootstrapped loss
-
-## Introduction
-A Deep Q-network replaces a tabular action-value table with a neural function. Experience replay and a slower target network reduce particular instabilities caused by correlated samples and moving bootstrapped targets. They do not restore the simple guarantees of tabular Q-learning.
-
-## Learning objectives
-- `specialized-deep-q-networks-apply`: construct a terminal-aware DQN target, gather selected-action predictions and separate online from target-network gradients.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `specialized-q-learning`, `deep-learning-backpropagation-and-chain-rule`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Deep Q Networks
 
-## Why the concept exists
-High-dimensional observations make explicit state-action tables impractical. Function approximation shares information across inputs, but combining approximation, bootstrapping and off-policy data can destabilize learning.
+## 1. Why use a neural network for action values?
 
-## Real-world motivation
-An agent in a local simulator may receive continuous sensor vectors. A small neural network can output one value per discrete action, while replay stores previous transitions for bounded minibatch updates.
+In tabular Q-learning we kept one estimate per discrete state-action pair. What if the state is a continuous sensor vector or an image? The number of possible states may be enormous. A **Deep Q-Network (DQN)** approximates action values with a neural function $Q_\theta(s,a)$, where $\theta$ denotes its trainable parameters. One forward pass from a state representation produces a score for each discrete action. Shared parameters can generalize across states, but updates to one prediction can change many others. Function approximation, bootstrapping and off-policy learning can interact unstably; the tabular convergence theorem does not apply directly.
 
-## Intuitive explanation
-Train a predictor against yesterday's more slowly changing answer key rather than letting every update instantly rewrite both the prediction and its target. Replay mixes older examples so consecutive correlated events do not dominate each minibatch.
+You will derive the DQN target and loss, check selected-action gathering and terminal masking, explain replay and target-network synchronization, and train/evaluate a small actual CPU DQN against a tabular baseline over several seeds. Review tabular Q-learning, backpropagation, optimizers and the episode contract. This lesson uses a tiny deterministic line world as a verification fixture, not a large game benchmark or a real-world autonomous controller.
 
-### Guided teaching lab
+## 2. Network, replay buffer and target network
 
-DQN replaces a value table with a neural predictor. Replay and a separately synchronized target network make the learning target less immediately coupled to the same changing prediction.
+Let the observation be represented by $x(s)\in\mathbb R^d$. Assume it contains sufficient information for the decision process (not guaranteed for every observation). For A discrete actions, the online network outputs a vector
 
-## Detailed theory
-The online network predicts Q for each action; select only the column for the action actually taken when computing the transition loss. The target network supplies next-state values with gradient recording disabled. Periodic hard copies or soft updates synchronize target parameters. Replay stores state, action, reward, next state and stopping semantics; capacity and sampling define the data distribution. Huber loss can reduce the influence of large TD residuals compared with squared error. Standard DQN uses a max over target-network outputs; Double DQN separates action selection from evaluation. Discrete-action DQN is not directly a continuous-action policy.
+$$f_\theta(x(s))=(Q_\theta(s,0),\ldots,Q_\theta(s,A-1))\in\mathbb R^A.$$
 
-### Guided teaching lab
+For example a small fully connected network has a hidden layer $h=\operatorname{ReLU}(W_1x+b_1)$ and an output $W_2h+b_2$. Here $W_1\in\mathbb R^{H\times d}$, $b_1\in\mathbb R^H$, $W_2\in\mathbb R^{A\times H}$, $b_2\in\mathbb R^A$, and H is hidden width. ReLU is applied coordinatewise. The final layer is linear: Q values are expected discounted returns and may be negative or greater than one; softmax would incorrectly force a probability distribution. An epsilon-greedy policy uses these scores for action choice. The network does not itself sample actions unless an explicit selection policy is added.
 
-Gather the online value for each action actually taken. Construct continuation targets under no_grad with correct terminal semantics. Target synchronization is separate from the online optimizer. The optional framework minibatch uses Huber loss, while the scratch arithmetic explicitly uses half-mean squared loss; they are different objectives.
+A replay buffer stores transition records `(state, action, reward, next_state, terminated, truncated)`. A finite-capacity FIFO buffer discards oldest entries once full. During training, sample a mini-batch uniformly (or use a documented prioritized scheme) from stored transitions, typically after a warm-up. Reusing past samples increases data use and reduces immediate serial correlation compared with updates on consecutive transitions. It does not make data perfectly independent, remove distribution shift or guarantee convergence. Store the actual final successor before resetting an ended episode, and never silently mix data from incompatible reward/environment versions. Prioritized replay samples higher-priority transitions more often, may use importance weights, and introduces another distribution/optimization choice.
 
-## Mathematical formulation
-$y_i=r_i+\gamma(1-d_i)\max_a Q_{\bar\theta}(s_i\prime,a)$. A simple objective is $L=(2B)^{-1}\sum_i(Q_\theta(s_i,a_i)-\operatorname{stopgrad}(y_i))^2$.
+The **online network** learns; the **target network** has parameters $\bar\theta$ held fixed between synchronization events. Initialize target by copying online weights. Standard DQN uses the target network's successor predictions in its target. Periodic hard synchronization copies online parameters every C gradient updates; soft synchronization uses $\bar\theta\leftarrow(1-\tau)\bar\theta+\tau\theta$ for $0<\tau\leq1$. Here C is an update count and tau is the interpolation fraction. Specify unit (environment steps vs optimizer updates); they need not be the same. A slower target reduces immediate target movement, but too-old targets lag useful learning and no setting guarantees stability. Target parameters receive no gradient from the TD loss. Keep the target in evaluation mode if using dropout/batch normalization, and deliberately handle state buffers when synchronizing. Our small network has no such layers.
 
-## Explanation of every symbol
-B is minibatch size, theta online parameters and theta-bar target parameters. d marks true termination, r reward, s-prime successor state and a_i the recorded action. stopgrad treats the target as constant during this update; the half factor simplifies derivative scaling.
+```text
+collect transition with exploratory online policy
+        |
+       replay (bounded) ---- sample B transitions
+                               /             \
+                online Q(current states)   target Q(next states)
+                 gather recorded actions     max legal next actions
+                         |                    terminal-aware targets (detach)
+                         +-------- TD loss --------+
+                                      |
+                         optimizer updates online only
+                                      |
+                       scheduled copy online -> target
+```
 
-## Step-by-step derivation
+## 3. Mathematical target, action gathering and loss
+
+For a batch of size $B$, index records by $i=1,\ldots,B$. Each contains current state $s_i$, recorded action $a_i$, immediate reward $r_i$, successor $s_i'$, and true terminal indicator $d_i\in\{0,1\}$. The discount is $0\leq\gamma<1$. Standard DQN targets
+
+$$\boxed{y_i=r_i+\gamma(1-d_i)\max_{a'}Q_{\bar\theta}(s_i',a').}$$
+
+The max ranges over legal next actions. For a true terminal transition use $y_i=r_i$, no matter what the network predicts for the terminal observation. For external collection truncation without task termination, the continuing model still bootstraps using the actual successor, not a reset observation. If illegal actions exist, mask them before maximizing on nonterminal rows. Terminal rows can be handled by a separate branch; do not multiply infinity or NaN by zero and assume the result will be zero. Our toy outputs are finite and all nonterminal actions legal.
+
+Let $q_i=Q_\theta(s_i,a_i)$ be the **selected-action** online prediction. For batch state shape `(B,d)`, network output `(B,A)`, recorded integer actions shape `(B,)`, `gather(1, actions[:,None]).squeeze(1)` produces `(B,)`. Use a dimension-specific squeeze, not plain `squeeze()` which could remove the batch axis when B=1. The transition gives evidence for the action that occurred; setting every action column to the same target would train unobserved actions on the wrong labels. Other outputs may still change through shared parameters, but there is no separate direct loss term for unchosen columns.
+
+A half-mean squared TD loss is
+
+$$L(\theta)=\frac{1}{2B}\sum_{i=1}^B(q_i-\operatorname{stopgrad}(y_i))^2.$$
+
+`stopgrad` means y is constant for this optimization step. Set $e_i=q_i-y_i$ (prediction minus target); the TD error in tabular notation is $\delta_i=y_i-q_i=-e_i$. Differentiate the loss:
+
+$$\frac{\partial L}{\partial q_i}=\frac{1}{B}(q_i-y_i),$$
+
+$$\nabla_\theta L=\frac{1}{B}\sum_i(q_i-y_i)\nabla_\theta Q_\theta(s_i,a_i).$$
+
+An optimizer subtracts a learning-rate-scaled gradient (or its Adam moment-based variant). Because targets are estimated using a separate lagged network, they may change at synchronization; this is not ordinary supervised learning against immutable labels. A small training loss does not establish a good greedy policy. Keep measuring environment returns separately.
+
+A common robust choice is the Huber loss with threshold $\kappa>0$:
+
+$$\ell_\kappa(e)=\begin{cases}\frac12 e^2,& |e|\leq\kappa,\\\kappa(|e|-\frac12\kappa),& |e|>\kappa.\end{cases}$$
+
+Average over the B selected residuals. Its derivative is e inside the threshold and $\kappa\operatorname{sign}(e)$ outside, limiting the effect of extreme residuals at the output. This does not by itself bound parameter gradients, which also depend on the network Jacobian. PyTorch `smooth_l1_loss` with `beta=1` equals Huber at threshold1; for other beta its scaling differs from Huber. Gradient clipping may be used separately. Document loss reduction and scale instead of comparing reported numbers from different definitions.
+
+### Original worked batch
+
+Rewards [1,2], maximum next values [4,100], terminal flags [false,true], gamma .9. The targets are
+
+$$y_1=1+.9(4)=4.6,\qquad y_2=2.$$
+
+The second target is **not** 92. If the selected online values are [3,3], residuals are [-1.6,1]. Half-mean squared loss is
+
+$$L=\frac{(-1.6)^2+1^2}{2\cdot2}=\frac{2.56+1}{4}=.89.$$
+
+The selected-prediction derivatives are [-.8,.5]. Gradient descent increases the first selected prediction and decreases the second in a model with independently trainable outputs. With shared network parameters, actual output changes can interact. Huber at threshold1 gives losses 1.1 and .5, mean .8; gradients with respect to selected predictions are [-.5,.5] under mean reduction. If both records truly terminate, targets become [1,2] regardless of successor predictions. Always test such edge cases independently.
+
+### Standard DQN versus Double DQN
+
+Standard DQN maximizes over target-network action scores. The max of noisy estimates can have upward bias. Double DQN uses online network to select a maximizing successor action and target network to evaluate that choice:
+
+$$a_i^*=\arg\max_{a'}Q_\theta(s_i',a'),\qquad y_i^{\text{Double}}=r_i+\gamma(1-d_i)Q_{\bar\theta}(s_i',a_i^*).$$
+
+Both are computed without gradients for the target. Example nonterminal, reward1, gamma .9, online next [2,4] and target next [5,3]. Standard target is $1+.9(5)=5.5$. Double chooses action1 (online score4), evaluates target score3 and gives $1+.9(3)=3.7$. This separation addresses a particular overestimation mechanism; it does not guarantee unbiased or stable values. Dueling networks split value/advantage representations, prioritized replay changes sampling, and distributional variants model return distributions. They are different modifications, not requirements for basic DQN.
+
+## 4. Test the arithmetic and gradients first
+
+### A. Pure Python target and loss
+
+```python
+import math
+
+def td_targets(rewards,maxima,terminal,gamma):
+    if not (len(rewards)==len(maxima)==len(terminal)) or not 0<=gamma<1:
+        raise ValueError('incompatible transitions or discount')
+    return [r if d else r+gamma*n for r,n,d in zip(rewards,maxima,terminal)]
+
+def half_mse(pred,y):
+    if not pred or len(pred)!=len(y):raise ValueError('empty or mismatched batch')
+    e=[p-t for p,t in zip(pred,y)];B=len(e)
+    return sum(v*v for v in e)/(2*B),[v/B for v in e]
+
+def huber(e,kappa=1.):
+    return .5*e*e if abs(e)<=kappa else kappa*(abs(e)-.5*kappa)
+y=td_targets([1.,2.],[4.,100.],[False,True],.9);L,grad=half_mse([3.,3.],y)
+print('targets',y,'half MSE',round(L,6),'selected derivatives',[round(v,6) for v in grad])
+print('Huber mean',round(sum(huber(p-t) for p,t in zip([3.,3.],y))/2,6))
+assert math.isclose(L,.89) and math.isclose(grad[0],-.8) and grad[1]==.5
+assert td_targets([1.,2.],[4.,100.],[True,True],.9)==[1.,2.]
+print('standard / Double targets',1+.9*max([5.,3.]),1+.9*[5.,3.][1])
+```
+
+**Expected output (verified locally):**
+
+    targets [4.6, 2.0] half MSE 0.89 selected derivatives [-0.8, 0.5]
+    Huber mean 0.8
+    standard / Double targets 5.5 3.7
+
+The terminal branch returns reward directly. `half_mse` validates equal batch sizes and returns the analytic selected-value gradients, matching the hand result. Huber's large residual branch is linear beyond threshold1. The Double example chooses online action1 and evaluates target index1. These are fixed-array calculations, not learning outcomes.
+
+### B. NumPy gathering, masking and numerical derivative
+
+```python
+import numpy as np
+Q=np.array([[3.,1.],[0.,3.]]);actions=np.array([0,1]);B=len(actions)
+selected=Q[np.arange(B),actions];r=np.array([1.,2.]);done=np.array([False,True]);nxt=np.array([[4.,0.],[100.,50.]])
+y=r.copy();y[~done]+=.9*nxt[~done].max(axis=1)
+L=lambda scores: np.sum((scores[np.arange(B),actions]-y)**2)/(2*B)
+grad=np.zeros_like(Q);grad[np.arange(B),actions]=(selected-y)/B
+numeric=np.zeros_like(Q);h=1e-6
+for row in range(B):
+    for col in range(Q.shape[1]):
+        d=np.zeros_like(Q);d[row,col]=h;numeric[row,col]=(L(Q+d)-L(Q-d))/(2*h)
+print('selected shape',selected.shape,'targets',y.tolist(),'loss',round(float(L(Q)),6))
+print('direct output gradient',np.round(grad,6).tolist(),'max FD error',float(np.max(np.abs(grad-numeric))))
+np.testing.assert_allclose(selected,[3.,3.]);np.testing.assert_allclose(y,[4.6,2.]);np.testing.assert_allclose(grad,numeric,atol=1e-9,rtol=0.)
+assert grad[0,1]==grad[1,0]==0.
+```
+
+**Expected output (verified locally):**
+
+    selected shape (2,) targets [4.6, 2.0] loss 0.89
+    direct output gradient [[-0.8, 0.0], [0.0, 0.5]] max FD error 1.340270117111686e-10
+
+Advanced indexing selects a single action per row. The target branch selects only nonterminal successors before maximizing. Finite differences perturb each output while freezing targets, independently checking direct output derivatives (not the full neural parameter gradient). The unselected columns have zero direct gradient. A shared neural network may nevertheless change them after parameter updates. This check catches common broadcasting mistakes, e.g. subtracting `(B,1)` from `(B,)` and accidentally creating a `(B,B)` loss.
+
+### C. Native PyTorch: verify one minibatch update and target isolation
+
+This cell uses deterministic online and target linear output tables by initializing weights to explicit values. The target outputs must be computed from successor states; this hand fixture uses identical state and successor tensors to match the original numeric example. It verifies the original arithmetic, one Huber optimizer step, target gradient isolation and hard synchronization. Requires native CPU PyTorch, not the browser runtime.
+
+```python optional
+import torch
+from torch import nn
+torch.set_num_threads(1)
+online=nn.Linear(2,2,bias=False);target=nn.Linear(2,2,bias=False)
+with torch.no_grad():
+    online.weight.copy_(torch.tensor([[3.,0.],[1.,3.]]))
+    target.weight.copy_(torch.tensor([[4.,100.],[0.,50.]]))
+target.eval();target.requires_grad_(False)
+# Current state rows select online outputs [3,1] and [0,3].
+states=torch.eye(2);next_states=torch.eye(2);actions=torch.tensor([0,1]);r=torch.tensor([1.,2.]);done=torch.tensor([False,True])
+with torch.no_grad():
+    y=r.clone();y[~done]+=.9*target(next_states[~done]).max(dim=1).values
+chosen=online(states).gather(1,actions[:,None]).squeeze(1)
+loss=nn.functional.smooth_l1_loss(chosen,y)
+opt=torch.optim.SGD(online.parameters(),lr=.1);before=target.weight.detach().clone()
+opt.zero_grad();loss.backward();print('selected',chosen.detach().tolist(),'targets',y.tolist(),'Huber loss',round(loss.item(),6))
+print('online weight gradient',online.weight.grad.tolist());opt.step()
+assert chosen.shape==y.shape==(2,) and not y.requires_grad and all(p.grad is None for p in target.parameters())
+assert torch.equal(target.weight,before)
+torch.testing.assert_close(y,torch.tensor([4.6,2.]));assert abs(loss.item()-.8)<1e-6
+torch.testing.assert_close(online.weight,torch.tensor([[3.05,0.],[1.,2.95]]))
+print('online after step',online.weight.detach().tolist(),'target unchanged',True)
+target.load_state_dict(online.state_dict());assert torch.equal(target.weight,online.weight)
+assert not target.weight.requires_grad;print('hard sync verified',True)
+```
+
+**Expected output (verified locally):**
+
+    selected [3.0, 3.0] targets [4.599999904632568, 2.0] Huber loss 0.8
+    online weight gradient [[-0.5, 0.0], [0.0, 0.5]]
+    online after step [[3.049999952316284, 0.0], [1.0, 2.950000047683716]] target unchanged True
+    hard sync verified True
+
+The explicit weight matrices use PyTorch's `(out_features,in_features)` layout. One-hot input rows select columns of the weights. `next_states` happens to equal `states` in this hand fixture to preserve the original outputs; the actual full training code below gathers distinct successors. `torch.no_grad()` and frozen target parameters ensure no target gradient. `gather` keeps only recorded actions, so with this linear one-hot model the four gradient entries exactly show which weights receive direct updates. At lr .1, derivative -.5 increases weight3 to3.05, derivative .5 decreases weight3 to2.95. Target weights stay bit-identical until the explicit hard copy. The test is a genuine optimizer update but does not by itself train an agent.
+
+## 5. Full executed DQN mini-project: replay and learning
+
+We now use the line world from earlier lessons: positions 0,1,2, goal at2, left/right actions, reward 1 only on reaching goal, gamma .9, external collection cap8. The exact optimal table at active states is `[[.81,.9],[.81,1.]]`, and the optimal greedy return from0 is .9 with two right actions. One-hot encoding gives three inputs; network maps to width16 ReLU and two linear outputs. This small known-state problem does not need a neural network in practice; use it because exact values and a tabular baseline let us debug the DQN.
+
+For each of three seeds, train DQN for 350 episodes. Replay capacity 1000, batch32, warm-up until 32 records, one gradient update per collected transition once warm, Adam lr .01, target hard copy every 25 gradient steps, epsilon decays linearly from1 to .1 over 250 episodes and then stays at .1. Use Huber mean and clip gradient norm to10. Each run separately trains a tabular Q-learning baseline for the same number of episodes and same epsilon schedule (different random stream, because policies choose different actions). Evaluate greedy with exploration off, from fixed initial state0, 100 episodes with independent random streams for ties; compare to a random baseline on same cap. Since environment and most greedy decisions are deterministic, repeated episodes are a consistency test, not strong statistical evidence of generalization. The exact table is a diagnostic only, not a training target. The numbers below are actual local CPU results. No large model, checkpoint download, external environment or service.
+
+```python optional
+from collections import deque
+import numpy as np
+import torch
+from torch import nn
+import matplotlib.pyplot as plt
+torch.set_num_threads(1)
+H=8;gamma=.9;episodes=350;B=32;exact=np.array([[.81,.9],[.81,1.]])
+def step(s,a):
+    nxt=int(np.clip(s+(1 if a else -1),0,2));term=nxt==2
+    return nxt,float(term),term
+
+def greedy(q,rng,eps):
+    return int(rng.integers(2)) if rng.random()<eps else int(rng.choice(np.flatnonzero(q==q.max())))
+
+def epsilon(ep):return max(.1,1-.9*ep/250)
+
+def encode(s):return nn.functional.one_hot(torch.as_tensor(s,dtype=torch.long),num_classes=3).float()
+
+def evaluate(score,seed,eps=0.,N=100):
+    rng=np.random.default_rng(seed);returns=[];success=[];length=[]
+    for _ in range(N):
+        s=0;G=0.;term=False
+        for t in range(H):
+            a=greedy(score(s),rng,eps);s,r,term=step(s,a);G+=gamma**t*r
+            if term:break
+        returns.append(G);success.append(term);length.append(t+1)
+    return np.array([np.mean(returns),np.mean(success),np.mean(length)])
+
+def tabular(seed):
+    rng=np.random.default_rng(seed);Q=np.zeros((3,2));returns=[];vis=np.zeros((3,2),int)
+    for ep in range(episodes):
+        s=0;G=0.
+        for t in range(H):
+            a=greedy(Q[s],rng,epsilon(ep));nxt,r,term=step(s,a);y=r+(0 if term else gamma*Q[nxt].max())
+            Q[s,a]+=.2*(y-Q[s,a]);vis[s,a]+=1;G+=gamma**t*r;s=nxt
+            if term:break
+        returns.append(G)
+    return Q,np.array(returns),vis
+
+def train_dqn(seed):
+    torch.manual_seed(seed);rng=np.random.default_rng(seed)
+    online=nn.Sequential(nn.Linear(3,16),nn.ReLU(),nn.Linear(16,2));target=nn.Sequential(nn.Linear(3,16),nn.ReLU(),nn.Linear(16,2))
+    target.load_state_dict(online.state_dict());target.requires_grad_(False);target.eval()
+    opt=torch.optim.Adam(online.parameters(),lr=.01);replay=deque(maxlen=1000);updates=0;syncs=0;returns=[];losses=[];errors=[];vis=np.zeros((3,2),int)
+    for ep in range(episodes):
+        s=0;G=0.
+        for t in range(H):
+            with torch.no_grad():q=online(encode([s]))[0].numpy()
+            a=greedy(q,rng,epsilon(ep));nxt,r,term=step(s,a);trunc=(t==H-1 and not term)
+            replay.append((s,a,r,nxt,term,trunc));vis[s,a]+=1;G+=gamma**t*r;s=nxt
+            if len(replay)>=B:
+                batch=[replay[int(j)] for j in rng.choice(len(replay),B,replace=False)]
+                ss,aa,rr,nnxt,dd,tt=zip(*batch)
+                a_batch=torch.tensor(aa,dtype=torch.long);r_batch=torch.tensor(rr,dtype=torch.float32);done=torch.tensor(dd,dtype=torch.bool)
+                with torch.no_grad():
+                    y=r_batch.clone();nonterminal=~done
+                    if nonterminal.any():y[nonterminal]+=gamma*target(encode(nnxt)[nonterminal]).max(dim=1).values
+                q=online(encode(ss)).gather(1,a_batch[:,None]).squeeze(1)
+                assert q.shape==y.shape==(B,) and not y.requires_grad
+                loss=nn.functional.smooth_l1_loss(q,y);opt.zero_grad();loss.backward();nn.utils.clip_grad_norm_(online.parameters(),10.);opt.step()
+                assert all(p.grad is None for p in target.parameters())
+                losses.append(loss.item());updates+=1
+                if updates%25==0:target.load_state_dict(online.state_dict());syncs+=1
+            if term or trunc:break
+        returns.append(G)
+        with torch.no_grad():est=online(encode([0,1])).numpy()
+        errors.append(np.max(np.abs(est-exact)))
+    assert len(replay)<=1000 and syncs==updates//25 and (vis[:2]>0).all()
+    online.eval()
+    return online,np.array(returns),np.array(errors),np.array(losses),updates,syncs,vis
+
+def smooth(a,w=30):return np.convolve(a,np.ones(w)/w,mode='valid')
+fig,ax=plt.subplots(1,2,figsize=(9.4,3.7));dqn_curves=[];tab_curves=[];eval_dqn=[];eval_tab=[];eval_random=[]
+for seed in [4,19,33]:
+    model,G,err,losses,updates,syncs,vis=train_dqn(seed);Q,T,tvis=tabular(seed+300)
+    def score(s):
+        with torch.no_grad():return model(encode([s]))[0].numpy()
+    dv=evaluate(score,seed+1000);tv=evaluate(lambda s:Q[s],seed+2000);rv=evaluate(score,seed+3000,eps=1.)
+    print('seed',seed,'DQN visits',vis[:2].tolist(),'updates',updates,'target copies',syncs,'last50 loss',round(float(losses[-50:].mean()),6))
+    print('DQN Q active',np.round(np.stack([score(0),score(1)]),4).tolist(),'max Q error',round(float(err[-1]),5))
+    print('greedy DQN',np.round(dv,4).tolist(),'tabular',np.round(tv,4).tolist(),'random',np.round(rv,4).tolist())
+    assert np.isfinite(losses).all() and np.isfinite(err).all();np.testing.assert_allclose(dv,[.9,1.,2.]);np.testing.assert_allclose(tv,[.9,1.,2.])
+    dqn_curves.append(smooth(G));tab_curves.append(smooth(T));eval_dqn.append(dv);eval_tab.append(tv);eval_random.append(rv);ax[1].plot(err,label=f'seed {seed}')
+print('mean evaluation [G, success, length]','DQN',np.round(np.mean(eval_dqn,axis=0),4).tolist(),'tabular',np.round(np.mean(eval_tab,axis=0),4).tolist(),'random',np.round(np.mean(eval_random,axis=0),4).tolist())
+x=np.arange(30,episodes+1);ax[0].plot(x,np.mean(dqn_curves,axis=0),label='DQN training');ax[0].plot(x,np.mean(tab_curves,axis=0),label='tabular training');ax[0].axhline(.9,ls='--',c='gray',label='optimal greedy');ax[0].set(xlabel='episode',ylabel='30-episode mean collected return',title='Exploratory training (3 seeds)');ax[0].legend(fontsize=8)
+ax[1].set(xlabel='episode',ylabel='max active-state absolute Q error',title='Exact-model diagnostic, not training target');ax[1].legend(fontsize=8);fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    seed 4 DQN visits [[150, 440], [97, 338]] updates 994 target copies 39 last50 loss 0.0
+    DQN Q active [[0.8100000023841858, 0.8999999761581421], [0.8100000023841858, 1.0]] max Q error 0.0
+    greedy DQN [0.9, 1.0, 2.0] tabular [0.9, 1.0, 2.0] random [0.5487, 0.75, 5.11]
+    seed 19 DQN visits [[167, 428], [87, 334]] updates 985 target copies 39 last50 loss 0.0
+    DQN Q active [[0.8100000023841858, 0.8999999761581421], [0.8100000023841858, 1.0]] max Q error 0.0
+    greedy DQN [0.9, 1.0, 2.0] tabular [0.9, 1.0, 2.0] random [0.5852, 0.77, 4.74]
+    seed 33 DQN visits [[156, 444], [97, 340]] updates 1006 target copies 40 last50 loss 0.0
+    DQN Q active [[0.8100000023841858, 0.8999999761581421], [0.8100000023841858, 1.0]] max Q error 0.0
+    greedy DQN [0.9, 1.0, 2.0] tabular [0.9, 1.0, 2.0] random [0.5036, 0.65, 5.12]
+    mean evaluation [G, success, length] DQN [0.9, 1.0, 2.0] tabular [0.9, 1.0, 2.0] random [0.5458, 0.7233, 4.99]
+
+Trace the training function carefully. `replay` stores a true successor and both stop flags before reset. `ss,aa,rr,nnxt,dd,tt=zip(*batch)` separates fields. The successor encoding uses `nnxt`, not `ss`, and the target is computed only for `~done`. `tt` is preserved for collection/evidence but intentionally not used as the terminal mask because the cap is external. `gather` selects action predictions and shapes are asserted. Adam updates online only; `target.load_state_dict` occurs every 25 optimizer updates, and the counter check verifies the intended schedule. Target gradients remain absent. The model uses its own predicted values to collect actions; exact Q table is used solely for diagnostics. Evaluation is greedy and independent of training, and the random policy uses uniform exploration. Report both values and policy performance; a near-optimal action choice does not require every numerical Q estimate to equal the exact reference. Training curves include exploration; do not label them as evaluation rewards. The synthetic task is very easy, and the results do not imply DQN is superior to tabular learning or ready for complex control. Run multiple seeds for real tasks, hold out initial conditions/environments, avoid tuning on final evaluation, and measure constraints beyond reward.
+
+## 6. Debugging and production considerations
+
+- Start with exact tiny fixtures: terminal target, action indexing, output shapes, finite loss and gradient isolation. Verify target copying and optimizer step counters, and test external cutoff handling with a known successor. A falling loss on replay does not guarantee improved policy.
+- Track return distributions, success/failure, truncation, episode lengths, exploration rate, replay composition and visit/state coverage. Evaluate periodically in separate fixed-policy episodes without updating weights. Use representative conditions and multiple seeds. Reward hacking, hidden state and simulator mismatch can invalidate an otherwise correct algorithm.
+- Save online and target networks, optimizer state, update counter, replay data if resuming exactly, environment/preprocessing versions, exploration schedule and RNG state. A checkpoint of online weights alone can serve a fixed policy but cannot necessarily reproduce training continuation. For GPU use explicit device placement and reproducibility caveats. This lesson's CPU experiment is intentionally small.
+- Standard DQN assumes finite discrete actions. Continuous actions make max over a large or uncountable set difficult; actor-critic methods or other algorithms may be more appropriate. DQN reuses experience but can remain sample inefficient and unstable. Replay does not eliminate off-policy distribution mismatch; large Q outputs or rapid loss spikes warrant examination of reward scale, learning rate, network and target cadence, gradients and bootstrapping. Use verified simulators and domain safeguards, not uncontrolled real-world exploration.
+
+## 7. Practice with worked solutions
+
+**1. Original batch.** Rewards [1,2], successor maxima [4,100], terminal [false,true], gamma .9 -> y=[4.6,2]. With chosen [3,3], residuals [-1.6,1], half-mean squared loss .89 and selected derivatives [-.8,.5]. If both terminal, y=[1,2], loss $(4+1)/4=1.25$.
+
+**2. Gather shapes.** B=4, A=3, actions [2,0,1,1], online scores shape `(4,3)`. `actions[:,None]` is `(4,1)`. `gather(1,...).squeeze(1)` returns `(4,)`. Match reward and terminal shapes `(4,)`; subtracting `(4,1)` and `(4,)` is a broadcasting bug. At B=1 keep `(1,)` by squeezing only the action-column axis.
+
+**3. Huber.** Residuals [-2,.5], threshold1. Losses $2-.5=1.5$ and $.5(.5)^2=.125$, mean .8125; gradients after averaging [-.5,.25]. The large residual's derivative saturates at -1 before mean scaling.
+
+**4. Double DQN.** Online next [2,4], target [5,3], reward1, gamma .9. Standard max target5 -> y5.5; Double chooses index1 online -> target3 -> y3.7. At true termination both yield reward1. Do not backpropagate through either successor target.
+
+**5. Synchronization.** Hard period25, 112 optimizer updates: copies at25,50,75,100 -> 4 scheduled copies after initial sync. At update112 target is last copy from100. Environment steps before replay warm-up do not count as optimizer updates in this implementation. If soft tau .1 and scalar target2, online5, new target .9·2+.1·5=2.3; this is not a gradient update from TD loss.
+
+**6. Debug.** A learner computes `online(next_states).max()` across the entire batch, compares every online output to one reward and uses `terminated or truncated` as d. Fix by gathering selected current actions, maximizing successor scores per row over legal actions, freezing target outputs, and using true terminal to mask continuation. Reset only after storing final successor and flags. Assert `(B,)` shapes and use the hand batch to catch cross-row maxima. Use no-grad and confirm target parameters have no gradients.
+
+**7. Mini-project.** The final executed cell solves the requested local DQN with bounded replay, target synchronization, several seeds, exact-table diagnostics and tabular/random baselines. Extend to five positions or a small stochastic slip environment. Compute exact model values separately for tests, enlarge encoding and confirm action semantics. Compare a fixed set of replay capacities and target periods on validation seeds, then evaluate selected configurations on independent seeds and initial states. Add checkpoint-resume and true-terminal/truncation tests. Do not report simulated success as real-world control readiness. If Gymnasium is installed, adapt the five-return `step` interface using actual final observations, not an assumed reset convention.
+
+**Interview:** Why replay? Reuse observed transitions and reduce immediate correlation. Why target network? Slower moving bootstrapped targets, not a convergence guarantee. Why gather actions? Only recorded action has a direct TD target. Why use no-grad? Target is held fixed during the update. **Revision:** encode states, produce discrete action values, collect replay with correct flags, gather selected predictions, construct detached targets, optimize online, sync on schedule, evaluate actual policy separately.
+
+## References
+
+- [Mnih et al., Playing Atari with Deep Reinforcement Learning](https://arxiv.org/abs/1312.5602)
+- [Double DQN](https://arxiv.org/abs/1509.06461)
+- [PyTorch DQN tutorial](https://docs.pytorch.org/tutorials/intermediate/reinforcement_q_learning.html)
+- [Gymnasium time limit handling](https://gymnasium.farama.org/tutorials/gymnasium_basics/handling_time_limits/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-deep-q-networks-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Sample a replay minibatch. Compute online action scores for current states and gather the recorded-action values. Compute successor target scores without gradients, take their action maximum and remove future value for terminal transitions. Subtract fixed targets from selected online predictions, apply a loss and update online parameters. Synchronize target state only according to the chosen schedule.
 
 ### Guided mathematical steps
@@ -65,15 +362,21 @@ $$L=\frac1{2B}\sum_{i=1}^B(Q_{\mathrm{online}}(s_i,a_i)-y_i)^2$$
 
 $$L=((-1.6)^2+1^2)/4=0.89$$
 
-## Solved numerical example
+### Solved numerical example
+
 Two transitions have rewards [1,2], next maximum values [4,100], terminal flags [false,true] and gamma=0.9. Targets are [4.6,2], not [4.6,92]. With current selected predictions [3,3], half-mean squared loss is ((-1.6)^2+1)/4=0.89.
 
 ### Guided teaching lab
 
 Rewards [1,2], next maxima [4,100], flags [False,True] give targets [4.6,2]. Current selected predictions [3,3] have residuals [-1.6,1], squared sum 3.56. Dividing by two transitions and the half-loss factor gives 0.89. The terminal target must not become ninety-two.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Actions are finite and discrete, the observation representation is adequate and replay data are compatible with the task. Synthetic minibatches do not establish stable long-run learning.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 reward = [1.0, 2.0]
@@ -85,24 +388,6 @@ loss = sum(((p - y) ** 2 for p, y in zip(pred, target))) / (2 * len(pred))
 assert abs(target[0] - 4.6) < 1e-12 and target[1] == 2.0
 assert abs(loss - 0.89) < 1e-12
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `reward`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `next_max`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `terminal`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `pred`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `target`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `loss`. This expression uses `divide` on `sum(((p - y) ** 2 for p, y in zip(pred, target)))` and `2 * len(pred)`; grouping and shapes determine the mathematical operation.
-- Line 7: Check the independently stated condition `abs(target[0] - 4.6) < 1e-12 and target[1] == 2.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Check the independently stated condition `abs(loss - 0.89) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
@@ -116,133 +401,3 @@ nxt = np.array([4.0, 100.0])
 target = reward + 0.9 * ~done * nxt
 np.testing.assert_allclose(target, [4.6, 2.0])
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `Q`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `actions`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `selected`. Select the indicated key/index/slice; label, position and view/copy semantics follow the source object's API.
-- Line 5: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `reward`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `done`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `nxt`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `target`. This expression uses `add` on `reward` and `0.9 * ~done * nxt`; grouping and shapes determine the mathematical operation.
-- Line 10: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-This complete PyTorch minibatch update uses tiny synthetic state tensors. It tests target detachment and action gathering, not a trained agent or game score.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-import torch
-torch.manual_seed(2)
-online = torch.nn.Linear(2, 2)
-target = torch.nn.Linear(2, 2)
-target.load_state_dict(online.state_dict())
-target.eval()
-opt = torch.optim.SGD(online.parameters(), lr=0.01)
-states = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
-actions = torch.tensor([0, 1])
-reward = torch.tensor([1.0, 2.0])
-done = torch.tensor([False, True])
-with torch.no_grad():
-    y = reward + 0.9 * ~done * target(states).max(dim=1).values
-chosen = online(states).gather(1, actions[:, None]).squeeze(1)
-loss = torch.nn.functional.smooth_l1_loss(chosen, y)
-opt.zero_grad()
-loss.backward()
-opt.step()
-assert not y.requires_grad and all((p.grad is None for p in target.parameters()))
-```
-
-### Guided code walkthroughs
-
-**Optional framework example 1: read before executing.**
-
-- Line 1: Execute `import torch` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Call `torch.manual_seed` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `online`. Call `torch.nn.Linear` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `target`. Call `torch.nn.Linear` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Call `target.load_state_dict` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Switch module training/evaluation behavior; gradient recording is controlled separately.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `opt`. Call `torch.optim.SGD` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `states`. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `actions`. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 10: Evaluate the right-hand side and assign it to the shown name(s) `reward`. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 11: Evaluate the right-hand side and assign it to the shown name(s) `done`. Call `torch.tensor` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 12: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 13: Evaluate the right-hand side and assign it to the shown name(s) `y`. This expression uses `add` on `reward` and `0.9 * ~done * target(states).max(dim=1).values`; grouping and shapes determine the mathematical operation.
-- Line 14: Evaluate the right-hand side and assign it to the shown name(s) `chosen`. Call `online(states).gather(1, actions[:, None]).squeeze` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 15: Evaluate the right-hand side and assign it to the shown name(s) `loss`. Call `torch.nn.functional.smooth_l1_loss` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 16: Clear previously accumulated parameter gradients before the intended fresh optimization step.
-- Line 17: Accumulate automatic gradients through the executed graph; this does not update parameters.
-- Line 18: Apply this object's step rule; distinguish optimizer updates from environment transitions.
-- Line 19: Check the independently stated condition `not y.requires_grad and all((p.grad is None for p in target.parameters()))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The terminal sample ignores an arbitrarily large successor value. The selected-action array excludes unchosen action columns. The optional update checks that gradients stay out of target parameters.
-
-## Visualization
-```text
-replay minibatch -> online selected Q --------> TD loss -> online update
-               -> detached target max + reward -> fixed target
-                            online -> scheduled target synchronization
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Test terminal handling, action indices and target synchronization before long runs. Log TD losses, returns, exploration, replay coverage and several evaluation seeds. Save both networks and training state for resumption.
-
-## Assumptions
-Actions are finite and discrete, the observation representation is adequate and replay data are compatible with the task. Synthetic minibatches do not establish stable long-run learning.
-
-## Advantages
-Neural approximation supports large observation spaces; replay reuses data and target networks reduce immediate target movement.
-
-## Limitations
-Training can remain unstable and sample-intensive. Reward specification, simulator mismatch and exploration remain unresolved by the architecture.
-
-## Common mistakes
-Backpropagating through target values, fitting every action to the same transition reward, bootstrapping terminal states and reporting a one-step loss as agent performance are incorrect.
-
-### Guided teaching lab
-
-Do not backpropagate through target construction or train every action column against one transition target. Standard DQN applies to discrete actions; a tiny synthetic update establishes no game score or convergence.
-
-## Comparison with alternatives
-Tabular Q-learning stores explicit entries. DQN shares neural parameters; Double DQN modifies max-target bias, while policy-gradient methods optimize a policy through a different objective.
-
-## Coding exercises
-Mark both transitions terminal. Answer: targets become [1,2] regardless of successor outputs. Add this as a regression test.
-
-### Guided teaching lab
-
-Mark both transitions terminal. Hint 1: zero out both future contributions. Hint 2: preserve immediate rewards. Worked solution: targets [1,2] regardless of the target network’s outputs. Assert targets do not require gradients and target-network parameters have no gradient accumulation after the online update.
-
-## Mathematical exercises
-For half-mean squared loss over B samples, what is derivative with respect to selected prediction q_i? Answer: (q_i-y_i)/B because y_i is detached.
-
-## Quiz with answer explanations
-Should target-network outputs receive gradients during the ordinary DQN TD update? A: yes; B: no. Answer B. They are fixed bootstrapping targets for that update.
-
-## Real-world mini-project
-Create an optional CPU DQN for the documented line world, with bounded replay and target synchronization. Deliver tabular baseline comparisons, terminal tests, several seeds and actual evaluation returns. State that toy success does not demonstrate real-world control readiness.
-
-## Interview questions
-Why replay? Answer: reuse data and reduce immediate temporal correlation in minibatches. Why target networks? Answer: slow the changes in bootstrapped targets, without guaranteeing convergence.
-
-## Revision summary
-DQN combines neural Q values with replay and detached target estimates. Check action selection, terminal masks and network synchronization before interpreting learning curves.
-
-## Further reading
-- [DQN paper](https://arxiv.org/abs/1312.5602).
-- [PyTorch DQN tutorial](https://docs.pytorch.org/tutorials/intermediate/reinforcement_q_learning.html).

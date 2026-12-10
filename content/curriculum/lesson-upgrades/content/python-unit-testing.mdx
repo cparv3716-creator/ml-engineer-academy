@@ -4,59 +4,290 @@ title: "Unit testing"
 status: published
 ---
 
-# Unit testing
-
-## Introduction
-Unit tests check a small behavioral contract independently of a full notebook or application. Good tests fail for plausible incorrect implementations, not only for syntax mistakes.
-
-## Learning objectives
-- `python-unit-testing-apply`: apply unit testing to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `python-exception-handling`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Unit testing
 
-## Why the concept exists
-Protect feature transformations and schema validators with deterministic examples before assembling a training pipeline. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+## Why tests belong in an ML workflow
 
-## Real-world motivation
-Protect feature transformations and schema validators with deterministic examples before assembling a training pipeline.
+A feature transformer is changed to improve speed. Does the new version preserve the same outputs, order, missing-value policy, and failure behavior? You cannot tell from a successful training run alone. A unit test checks a deliberately small contract with a known input and independently established expected result. It gives a fast signal when the implementation changes.
 
-## Intuitive explanation
-A test is an executable example with an independent expected answer and a clear reason for failure.
+In this lesson you will design deterministic tests, use assertions and exceptions correctly, run unittest and pytest, interpret failures, and identify tests appropriate for numerical code. You already know functions, classes, exception handling and basic arithmetic.
 
-### Guided teaching lab
+## Arrange, act, assert
 
-A test is a small independent contract, not a second invocation that repeats the same assumption. Tiny hand-computable inputs make a trustworthy oracle possible.
+```text
+ARRANGE: fixed fixture + independent expectation
+          |
+          v
+ACT:      call one operation under test
+          |
+          v
+ASSERT:   compare observed result or failure with contract
+```
 
-## Detailed theory
-Arrange a small input, act by calling the function, then assert observable behavior. Test ordinary cases, boundaries and invalid input separately so failures explain the broken promise. Derive expected results manually rather than calling the same implementation twice. For floating-point results use a justified tolerance; too-wide tolerances hide numerical errors. Keep tests deterministic by controlling randomness, time and external files. unittest provides TestCase assertions, setup/teardown and a runner in the standard library; pytest offers a different fixture and assertion style. Use temporary directories for filesystem tests and avoid calling real paid or remote services in unit tests. Mock only the external boundary whose behavior is irrelevant to the current contract, and do not mistake a mocked response for proof of provider correctness. A high coverage percentage records execution, not the quality of the assertions.
+A good assertion describes behavior observable by the caller. It should not require an incidental internal variable or exact line number. A function may be refactored without changing its contract. Tests should cover a normal case, a boundary, and invalid input, with separate named cases when possible. An assertion in a test is appropriate; using assert as the only validation of untrusted input in production is not, because optimized Python may remove assertions.
 
-### Guided teaching lab
+The oracle problem is deciding what the expected answer should be. Copying the calculation from the implementation into the test often repeats the same bug. Instead compute the answer by hand for a small fixture, use a proven reference implementation where suitable, or test an independently justified property.
 
-Arrange data, invoke the operation, and compare with a separately specified result. The median-of-three example sorts values and chooses index one. A duplicate-value case exercises a different ordering pattern, and the invalid-length case checks failure behavior rather than numerical correctness.
+## Start with a small contract
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: Sorting [9,1,4] yields [1,4,9], so the middle value is 4. The mean is 14/3, which is different and would fail the median contract.
+For exactly three ordered or unordered numeric observations, the median is the middle element after sorting. In `[9, 1, 4]`, the sorted result is `[1, 4, 9]`, so the median is 4. The arithmetic mean is 14 divided by 3, about 4.67. A test using a symmetric example alone might not catch a mean accidentally used instead of a median.
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+### Test the median contract
 
-## Step-by-step derivation
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def median3(values):
+    if len(values) != 3:
+        raise ValueError("exactly three values required")
+    return sorted(values)[1]
+
+assert median3([9, 1, 4]) == 4
+assert median3([2, 2, 8]) == 2
+try:
+    median3([])
+except ValueError as error:
+    print("invalid:", error)
+else:
+    raise AssertionError("missing length validation")
+print("normal and duplicate cases passed")
+```
+
+**Expected stdout:**
+
+```text
+invalid: exactly three values required
+normal and duplicate cases passed
+```
+
+The first expected result is hand-derived. The second verifies duplicates. The third expects a particular error rather than silently accepting invalid input. The function assumes comparable finite numbers; a production boundary can add type/domain checks.
+
+## Floating-point comparisons
+
+Python floats approximate many decimal fractions. Testing a computed value with exact equality can reject a correct numerical implementation, while a tolerance that is too wide can hide a wrong result. For finite real numbers, `math.isclose(a, b, rel_tol=r, abs_tol=t)` uses the rule
+
+$$
+|a-b|\leq\max\left(r\max(|a|,|b|),t\right).
+$$
+
+Here a is the computed value, b the reference, r the nonnegative relative tolerance, and t the nonnegative absolute tolerance. Relative tolerance scales with the magnitude of the values. Absolute tolerance supplies a floor that is important near zero. Choose both based on the numerical method and units. For simple additions of unit-scale numbers in this lesson, an absolute tolerance of $10^{-12}$ is ample; it is not a universal ML tolerance. Handle NaN or infinity intentionally rather than assuming all comparisons are meaningful.
+
+### Test an approximate result
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+actual = 0.1 + 0.2
+expected = 0.3
+print("exact:", actual == expected)
+print("close:", math.isclose(actual, expected, rel_tol=0, abs_tol=1e-12))
+assert math.isclose(actual, expected, rel_tol=0, abs_tol=1e-12)
+assert not math.isclose(0.31, expected, rel_tol=0, abs_tol=1e-12)
+```
+
+**Expected stdout:**
+
+```text
+exact: False
+close: True
+```
+
+The representation discrepancy is much smaller than the chosen tolerance, while a real 0.01 difference is not. For NumPy arrays use a shape check and an appropriate testing comparison such as numpy.testing.assert_allclose; do not ignore broadcasting or shape mismatches.
+
+## Standard-library unittest
+
+`unittest.TestCase` groups related behavior in methods named `test_...`. The runner discovers and executes tests; assertion methods report failures with context. Setup and cleanup should be deterministic and isolate mutable state. A local file named `test_features.py` can be run with `python -m unittest -v test_features` from its directory. The following program is a self-contained alternative that uses a controlled runner so the expected output does not depend on elapsed time.
+
+### Run two named unit tests
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import io
+import unittest
+
+def divide(a, b):
+    if b == 0:
+        raise ValueError("zero denominator")
+    return a / b
+
+class DivisionTests(unittest.TestCase):
+    def test_result(self):
+        self.assertAlmostEqual(divide(1, 3), 1 / 3)
+
+    def test_zero(self):
+        with self.assertRaisesRegex(ValueError, "zero denominator"):
+            divide(1, 0)
+
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(DivisionTests)
+result = unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+print("tests:", result.testsRun)
+print("successful:", result.wasSuccessful())
+assert result.wasSuccessful()
+```
+
+**Expected stdout:**
+
+```text
+tests: 2
+successful: True
+```
+
+The first test checks a known ratio; the second ensures that zero is rejected. The runner collects the results rather than requiring handwritten exception checks. We print stable summary fields, not the varying run duration.
+
+## pytest as an alternative development dependency
+
+pytest discovers functions named `test_...`, enriches assertion failures, and provides parametrization, fixtures and exception helpers. In a project, install a pinned and approved pytest version in its development environment and run `python -m pytest -q`. The next native example creates a self-contained test file and runs pytest in a subprocess. This is a real local test run, not a simulated runner. The subprocess exit code is meaningful even though timings vary.
+
+### Run parametrized pytest cases in a temporary directory
+
+**Requires:** pytest.
+
+**Runtime:** Native CPython and installed pytest; spawns a local process and writes temporary files. Not suitable for the browser runner.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+source = """import pytest
+
+def normalize(label):
+    return label.strip().lower()
+
+@pytest.mark.parametrize('raw, expected', [(' HIGH ', 'high'), ('', ''), ('  ', '')])
+def test_normalize(raw, expected):
+    assert normalize(raw) == expected
+
+def test_idempotent():
+    value = ' HIGH '
+    assert normalize(normalize(value)) == normalize(value)
+"""
+with tempfile.TemporaryDirectory() as folder:
+    pathlib.Path(folder, "test_normalize.py").write_text(source, encoding="utf-8")
+    result = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=folder,
+                            text=True, capture_output=True)
+    print("pytest exit:", result.returncode)
+    print("four passed:", "4 passed" in result.stdout)
+    assert result.returncode == 0 and "4 passed" in result.stdout
+```
+
+**Expected stdout:**
+
+```text
+pytest exit: 0
+four passed: True
+```
+
+Three parameter combinations and a fourth idempotence test are collected. The temporary directory avoids relying on an existing project or writing to persistent user files. The test body covers string normalization only; broader Unicode normalization, collision policy and error handling need their own contract and tests.
+
+## Decide what to isolate
+
+A unit test usually avoids real network calls, external paid services, current clock values, and uncontrolled randomness. Substitute a fixed local implementation or mock for a boundary such as a network adapter when the unit's behavior is the subject. A successful mock test does not prove the remote provider behaves that way. Files can be exercised with temporary directories. Set a deterministic random seed when appropriate but do not assert an undocumented random sequence across incompatible environments.
+
+Integration tests exercise real collaborating pieces. End-to-end tests exercise a wider workflow. Coverage tells you what executed, not whether the assertions were meaningful; a line can execute with a useless assertion. A passing test suite does not prove a model generalizes or that the experiment is free of leakage. Train on training data, tune on validation, and protect test data independently.
+
+## Practice with full solutions
+
+### 1. Expose an incorrect median implementation
+
+A buggy function returns `sum(values) / len(values)`. Choose a three-element fixture that distinguishes it from the median.
+
+**Solution.** `[9, 1, 4]` has median 4 but mean 14/3. The assertion `median3([9, 1, 4]) == 4` should fail for the buggy version. A symmetric fixture such as `[1, 2, 3]` is insufficient on its own.
+
+### 2. Test feature normalization
+
+Write tests for trimming and lowercasing an ordinary label, an empty label, and whitespace. Then test that applying normalization twice does not change the result. The pytest example above is the full solution: it contains all four cases with independent expected strings. Idempotence alone would not establish correct trimming, because a function returning the same constant on every call is also idempotent.
+
+### 3. Test a validation rule and its boundary
+
+Implement a positive batch size parser that returns an integer and rejects zero and negative integers. Use cases `"4"`, `"0"`, and `"-1"`, and malformed `"no"`.
+
+### Worked parser tests
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import io
+import unittest
+
+def batch_size(raw):
+    n = int(raw)
+    if n <= 0:
+        raise ValueError("positive size required")
+    return n
+
+class ParserTests(unittest.TestCase):
+    def test_positive(self):
+        self.assertEqual(batch_size("4"), 4)
+    def test_bad_inputs(self):
+        for raw in ("0", "-1", "no"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                batch_size(raw)
+
+result = unittest.TextTestRunner(stream=io.StringIO()).run(
+    unittest.defaultTestLoader.loadTestsFromTestCase(ParserTests))
+print("success:", result.wasSuccessful())
+assert result.wasSuccessful()
+```
+
+**Expected stdout:**
+
+```text
+success: True
+```
+
+subTest labels each invalid case, allowing a failure to identify its input. The contract accepts integer syntax recognized by int and requires positivity; tighten syntax separately if required by the application.
+
+### 4. Design tests before a pipeline refactor
+
+A data transformation is moved from a loop to a vectorized implementation. Provide a test plan.
+
+**Solution.** Keep a tiny hand-calculated fixture; compare output order, shape, dtype policy and values within justified tolerances. Include empty input, one row, nonfinite values according to contract, and known missingness. For preprocessing with learned statistics, test that fitting uses only the training split and transformation reuses fitted state. Verify exceptions for invalid shape. Run both unit tests and a pipeline integration test, and benchmark performance separately.
+
+## Interview and revision
+
+- Why not use only expected values computed by the same function? It can repeat the defect in the oracle.
+- Why use separate failure tests? To prove that invalid inputs are rejected according to contract, rather than merely not crashing on good inputs.
+- Why can 100% coverage still miss bugs? Executing each line does not imply testing the relevant branches, boundaries or expectations.
+- Why separate unit and integration tests? They answer different questions and provide complementary evidence.
+
+References: [unittest](https://docs.python.org/3/library/unittest.html), [pytest documentation](https://docs.pytest.org/en/stable/), [math.isclose](https://docs.python.org/3/library/math.html#math.isclose).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-unit-testing-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Sorting [9,1,4] yields [1,4,9], so the middle value is 4. The mean is 14/3, which is different and would fail the median contract. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 Sorting [9,1,4] yields [1,4,9], so the middle value is 4. The mean is 14/3, which is different and would fail the median contract.
 
 ### Guided teaching lab
 
 Sorting [9,1,4] gives [1,4,9], so index one is four. Sorting [2,2,8] keeps two at index one. The normalization fixtures expect HIGH with whitespace to become high; applying that operation again leaves high unchanged.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def median3(values):
@@ -68,27 +299,6 @@ try: median3([])
 except ValueError: pass
 else: raise AssertionError("missing length check")
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `median3(values)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Test `len(values) != 3` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 3: Return `sorted(values)[1]` to the caller and stop this function call; later statements in this call do not run.
-- Line 4: Check the independently stated condition `median3([9, 1, 4]) == 4`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `median3([2, 2, 8]) == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Call `median3` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 8: Raise `AssertionError('missing length check')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Unit tests isolate contracts; integration tests exercise collaboration; exploratory analysis discovers questions. Each addresses different evidence. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
 
 ```python
 import unittest, io
@@ -104,108 +314,9 @@ result = unittest.TextTestRunner(stream=io.StringIO()).run(
 assert result.wasSuccessful() and result.testsRun == 2
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import unittest, io` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Define `divide(a, b)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 3: Test `b == 0` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 4: Return `a / b` to the caller and stop this function call; later statements in this call do not run.
-- Line 5: Define class `DivisionTests` and its attribute/method behavior; constructing an object is a later operation.
-- Line 6: Define `test_result(self)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 7: Define `test_zero(self)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 8: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `result`. Call `unittest.TextTestRunner(stream=io.StringIO()).run` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 10: Evaluate the right-hand side and assign it to the shown name(s) `result`. Call `unittest.TextTestRunner(stream=io.StringIO()).run` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 11: Check the independently stated condition `result.wasSuccessful() and result.testsRun == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The median checks handle unsorted values and ties. The standard-library runner executes two tests with no failures and captures its report in memory.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-Sorting [9,1,4] yields [1,4,9], so the middle value is 4. The mean is 14/3, which is different and would fail the median contract. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Protect feature transformations and schema validators with deterministic examples before assembling a training pipeline. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A test is an executable example with an independent expected answer and a clear reason for failure. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Unit tests cannot certify end-to-end data quality, deployment configuration or every possible input. Assertions can be disabled in optimized Python, so validation runs must not use -O.
-
-## Common mistakes
-Do not assert only that a function returns something. Avoid tests depending on execution order, mutable shared fixtures or exact elapsed times.
-
-### Guided teaching lab
-
-Do not compute the expected answer by calling the function under test. A floating-point tolerance must reflect the calculation and scale; an enormous tolerance can turn a wrong model into a passing test.
-
-## Comparison with alternatives
-Unit tests isolate contracts; integration tests exercise collaboration; exploratory analysis discovers questions. Each addresses different evidence.
-
-## Coding exercises
-Test a normalizer that trims and lowercases labels, including an all-whitespace boundary.
-
-Answer: Use independently specified expected strings and keep input/output examples explicit.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 def normalize(label): return label.strip().lower()
 cases = [("  HIGH ", "high"), ("", ""), ("  ", "")]
 for value, expected in cases: assert normalize(value) == expected
 assert normalize(normalize(" HIGH ")) == normalize(" HIGH ")
 ```
-
-### Guided teaching lab
-
-Add boundary and permutation checks for median3. Hint 1: the middle value of [1,9,4] remains four. Hint 2: the length rule is separate. Worked solution: assert four for every permutation of [1,4,9], assert two for [2,2,8], and require ValueError for both [] and [1,2,3,4]. A high line-coverage score alone cannot supply these expectations.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `normalize(label)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `cases`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Visit `cases` one item at a time, binding `(value, expected)`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 4: Check the independently stated condition `normalize(normalize(' HIGH ')) == normalize(' HIGH ')`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: Sorting [9,1,4] yields [1,4,9], so the middle value is 4. The mean is 14/3, which is different and would fail the median contract.
-
-Answer: Sorting [9,1,4] yields [1,4,9], so the middle value is 4. The mean is 14/3, which is different and would fail the median contract. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Which expected result is more independent? A: calling the function a second time; B: a manually derived value for a tiny fixture.
-
-Answer B. Duplicating the implementation’s calculation can reproduce its error in the test oracle.
-
-## Real-world mini-project
-Protect feature transformations and schema validators with deterministic examples before assembling a training pipeline. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not assert only that a function returns something. Avoid tests depending on execution order, mutable shared fixtures or exact elapsed times. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Unit tests check a small behavioral contract independently of a full notebook or application. Good tests fail for plausible incorrect implementations, not only for syntax mistakes. Remember the checked outcome: The median checks handle unsorted values and ties. The standard-library runner executes two tests with no failures and captures its report in memory. The main caution is: Unit tests cannot certify end-to-end data quality, deployment configuration or every possible input. Assertions can be disabled in optimized Python, so validation runs must not use -O.
-
-## Further reading
-- [Python unittest](https://docs.python.org/3.12/library/unittest.html).

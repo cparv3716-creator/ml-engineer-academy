@@ -1,50 +1,271 @@
 ---
 id: portfolio-python-projects
-title: "Python portfolio project: a validated streaming file report"
+title: "Python projects"
 status: published
 ---
 
-# Python portfolio project: a validated streaming file report
-
-## Introduction
-A useful beginner portfolio project has a clear input contract, complete implementation and tests of failure behavior. This project reports study-session minutes from a documented synthetic CSV while preserving missing values and stable record identity.
-
-## Learning objectives
-- `portfolio-python-projects-apply`: turn a file-processing problem into a reproducible CLI with explicit validation and observed/missing denominators.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `python-basic-problem-solving`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Python projects
 
-## Why the concept exists
-Small file tools teach the engineering habits needed by larger ML pipelines: parsing, validation, deterministic output and meaningful errors. A decorative interface without correct edge behavior is weaker evidence than a small complete program.
+## Project brief: a reliable study-session file report
+A first engineering portfolio project does not need a large model or elaborate interface. It needs a clear problem, an implementation somebody else can run, tests for normal and abnormal inputs, and an honest report. In this project, imagine an ingestion team receives a CSV with study-session observations and needs a validated summary before loading it into analytics. This is a deliberately synthetic dataset, not evidence about actual students. The skills transfer to feature pipelines, model evaluation logs and batch inference reports.
 
-## Real-world motivation
-An ingestion team may need a summary before loading records into analysis. The teaching fixture contains synthetic study sessions and must not be presented as evidence about actual learners.
+You will design the data contract, distinguish missing measurements from actual zeros, implement streaming aggregation using Python's standard library, expose a command-line interface (CLI), test failure behavior, and prepare reproducible portfolio evidence. You should know basic Python variables, loops, functions, conditions and exceptions; the examples explain the rest. No paid service or external dataset is required.
 
-## Intuitive explanation
-Read records, distinguish absent measurements from real zeros, and report both the summary and how much information it uses. The report should explain its own denominator.
+The repository's existing CPU capstone is `projects/code/portfolio_lab.py` under `content/curriculum/`; from the curriculum directory, `python projects/code/portfolio_lab.py python` runs its `python_project` function on `datasets/study_sessions.csv`. The runner currently materializes the CSV and assumes observed minutes exist. The extended implementation below is standalone, streams rows, specifies empty-input behavior and validates the full selected contract. It does not replace the shared runner or bundled dataset. Existing results in `references/portfolio-results.json` describe the original fixture only.
 
-### Guided teaching lab
+## Start with a written contract
+The bundled fixture has six columns: `session_id`, `learner`, `cohort`, `date`, `minutes`, `score`. The project reports only minutes and record counts. The original six rows are synthetic; for this standalone extension, project the session ID and minutes columns, keeping values in original order. Use UTF-8 text and CSV quoting. The required header is exactly `session_id,minutes` for the standalone CLI. A session ID must be nonempty, already trimmed and unique. Minutes is an empty field (missing) or a finite nonnegative number. Zero is valid. Reject negative values, NaN, infinity, incorrect row width, duplicate IDs, malformed CSV and invalid headers. This parser accepts Python float numeric syntax and rejects nonfinite numeric results; it does not claim to support every locale's decimal formats. Output JSON should contain total rows, observed rows, missing rows and observed mean minutes (null if there are no observed values). Fail explicitly on invalid input instead of printing partial success.
 
-A useful first project turns a messy boundary into a clear contract: parse records, reject invalid data and report exactly what was observed.
+| Session ID | Minutes field | Interpretation |
+|---|---|---|
+| s1 | 30 | observed 30 |
+| s2 | 45 | observed 45 |
+| s3 | empty | missing, not zero |
+| s4 | 60 | observed 60 |
+| s5 | 0 | observed zero |
+| s6 | 45 | observed 45 |
 
-## Detailed theory
-Define required columns, unique session IDs, UTF-8 encoding and finite nonnegative minutes. Parse numeric values only when present. A missing value is not zero; zero minutes can be a legitimate observed value. Stream rows for validation and aggregate count/sum without retaining a full dataset when the report does not need it. Use a main entry point for CLI behavior and pure functions for calculations. Write JSON with nonfinite values rejected. The complete reference lives in projects/code/portfolio_lab.py under python_project and can be run with the python subcommand; the original calculator/file-processing projects remain useful earlier practice.
+The data flow is small enough to reason about completely:
 
-### Guided teaching lab
+```text
+UTF-8 CSV -> header and row-width validation -> identity validation
+                       -> parse minutes (missing / finite nonnegative)
+                       -> update total, observed count, running sum
+                       -> finalize JSON or reject entire file
+                                     |
+                         tests + documented denominator
+```
 
-The complete local capstone separates CSV parsing, validation, calculation and JSON reporting. Required columns, unique event IDs, finite nonnegative minutes and missing-value policy are part of its behavior. Streaming aggregation can retain count/sum without holding every record.
+The program separates parsing and computation from the CLI. The core function consumes a text stream, so tests can use an in-memory `StringIO` instead of writing files. The CLI opens a file with appropriate encoding/newline handling and converts exceptions to a nonzero exit status. This separation also helps later use the same function inside a job or service.
 
-## Mathematical formulation
-Observed mean is $\bar x=\sum_{i\in O}x_i/|O|$, where O contains only observed valid measurements. Missing count is $N-|O|$, not the number of zero-valued measurements.
+## Mathematics of a missing-aware summary
+Let $N$ be the number of validated rows and $O$ the set of positions with observed valid measurements. Let $n=|O|$, $x_i$ the minutes at position $i$, and $S=\sum_{i\in O}x_i$ the sum in minutes. The missing count is $m=N-n$. The observed mean is
 
-## Explanation of every symbol
-N is total record count, O the set of observed valid rows, x_i minutes for row i and x-bar the observed mean. Empty O requires an explicit null/error policy instead of division by zero.
+$$
+\bar x=\frac{S}{n}\quad\text{when }n>0.
+$$
 
-## Step-by-step derivation
+It has units of minutes; coverage $n/N$ is a dimensionless proportion when $N>0$. If $n=0$, no mean can be computed and we report null. If $N=0$, coverage is undefined rather than 0%. Invalid rows are rejected, not counted as missing.
+
+For `[30,0,missing]`, $N=3$, $n=2$, $S=30+0=30$, and $m=3-2=1$. Then $\bar x=30/2=15$ minutes and coverage $2/3$. If the missing field were silently replaced by zero, the mean would become $(30+0+0)/3=10$. This answers a different question and can bias a report. For the six-row projected fixture, the sum is $30+45+60+0+45=180$ minutes; five observed rows yield $180/5=36$ minutes. Coverage is $5/6$, or about 83.3%. There is no evidence about why the sixth measurement is missing.
+
+### Streaming algorithm
+Start counters at zero. Each validated row increments $N$. If its minutes are observed, increment $n$ and add the value to $S$. After each row, $S$ contains exactly the sum of valid observed measurements processed so far, and $0\leq n\leq N$. This invariant holds initially and each update preserves it; at the end it gives the correct report. Runtime is approximately linear in row count and text size. The counters use constant space, but exact duplicate detection with an in-memory set uses space proportional to unique IDs. Do not claim constant-memory processing for the full validator. For very large inputs, use a persistent uniqueness index or a documented sorted-input validation strategy. Floating-point addition can accumulate rounding error; use a suitable numeric contract (for example integer seconds or decimal arithmetic) when precision requires it. Here we reject a nonfinite accumulated sum rather than output invalid JSON.
+
+## Complete runnable core and tests
+Copy the following cell into a Python file or run it directly. `csv.reader` handles quoted delimiters correctly and `strict=True` asks the parser to reject malformed quoting. The core uses only standard-library imports. The fixture is embedded so it runs without a separate file. Empty file without a header is invalid; a header-only file is valid with zero observations. `line_num` is a physical source line number (a quoted field may span lines); use it for safe diagnosis without logging entire rows.
+
+```python
+import csv
+import io
+import json
+import math
+
+def summarize(stream):
+    rows = csv.reader(stream, strict=True)
+    if next(rows, None) != ['session_id', 'minutes']:
+        raise ValueError('expected session_id,minutes header')
+    seen = set()
+    total = observed = 0
+    total_minutes = 0.0
+    for row in rows:
+        if len(row) != 2:
+            raise ValueError(f'line {rows.line_num}: expected 2 fields')
+        session_id, raw = row
+        if not session_id or session_id.strip() != session_id or session_id in seen:
+            raise ValueError(f'line {rows.line_num}: invalid or duplicate ID')
+        seen.add(session_id)
+        total += 1
+        if raw == '':
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            raise ValueError(f'line {rows.line_num}: invalid minutes') from None
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f'line {rows.line_num}: invalid minutes')
+        total_minutes += value
+        if not math.isfinite(total_minutes):
+            raise ValueError('sum overflow')
+        observed += 1
+    return {'rows': total, 'observed': observed, 'missing': total-observed,
+            'mean_minutes': total_minutes/observed if observed else None}
+
+fixture = 'session_id,minutes\ns1,30\ns2,45\ns3,\ns4,60\ns5,0\ns6,45\n'
+print(json.dumps(summarize(io.StringIO(fixture)), allow_nan=False))
+print('Header only:', summarize(io.StringIO('session_id,minutes\n')))
+print('Quoted ID:', summarize(io.StringIO('session_id,minutes\n"s,1",0\n')))
+for invalid in ['s1,30\ns1,45\n','s1,nan\n','s1,-1\n','s1,1,extra\n']:
+    try:
+        summarize(io.StringIO('session_id,minutes\n' + invalid))
+    except ValueError as exc:
+        print('Rejected:', exc)
+```
+
+**Expected output:**
+
+```text
+{"rows": 6, "observed": 5, "missing": 1, "mean_minutes": 36.0}
+Header only: {'rows': 0, 'observed': 0, 'missing': 0, 'mean_minutes': None}
+Quoted ID: {'rows': 1, 'observed': 1, 'missing': 0, 'mean_minutes': 0.0}
+Rejected: line 3: invalid or duplicate ID
+Rejected: line 2: invalid minutes
+Rejected: line 2: invalid minutes
+Rejected: line 2: expected 2 fields
+```
+
+The reader checks the header once, then processes each data row. The set detects identity collisions; a quoted comma remains part of one ID. The empty string branch updates total but skips numeric conversion, while zero converts to 0.0 and increments observed. `isfinite` prevents NaN and infinity entering the sum; a negative value is outside the contract. The result uses `None` for an absent mean and JSON serializes it as `null`; `allow_nan=False` rejects nonstandard JSON numbers. The four errors are expected caught validation failures. Replace one value with `inf`, add a malformed quoted row, or use a header-only stream to test other cases. This is a deliberately narrow schema; a richer parser needs a different documented contract.
+
+## NumPy parity for a validated in-memory array
+For a small data report, vectorization is convenient. Do not use `isfinite` to silently treat arbitrary invalid raw values as missing. Here `np.nan` explicitly represents a missing measurement only after validation of the raw input; infinities and negatives are rejected. The same result must be obtained on the same fixture, but the array approach materializes the values rather than streaming them.
+
+```python
+import numpy as np
+x = np.array([30.,45.,np.nan,60.,0.,45.])
+if np.isinf(x).any() or (x < 0).any():
+    raise ValueError('invalid minutes')
+mask = ~np.isnan(x)
+n = int(mask.sum())
+mean = float(x[mask].mean()) if n else None
+print('Rows:', x.size, 'Observed:', n, 'Missing:', x.size-n, 'Mean:', mean)
+```
+
+**Expected output:**
+
+```text
+Rows: 6 Observed: 5 Missing: 1 Mean: 36.0
+```
+
+The boolean mask has one entry per row and retains the valid zero. Its sum counts observations, and boolean indexing selects those values for the mean. This matches the streaming report after raw-value validation. Change all values to NaN and observe that the mean becomes None. NumPy helps for in-memory transformations; the standard-library core is sufficient for a simple file pipeline.
+
+## Native CLI and test harness
+A reusable command should not rely on hidden notebook state. The next cell contains the complete core again and adds `main(argv)` plus a temporary local test. Save the code through the `main` function in `report.py` and add an entry-point guard that raises `SystemExit(main())` as shown below. Open the file with `newline=''` so the CSV parser handles newline conventions. Report errors to stderr, not as JSON success. The local test calls the same main entry point with a path, captures stdout and stderr, and checks exact outputs and return codes. It requires ordinary native Python filesystem access, but no external packages. The temporary directory is automatically cleaned up.
+
+```python
+import csv
+import io
+import json
+import math
+
+def summarize(stream):
+    rows = csv.reader(stream, strict=True)
+    if next(rows, None) != ['session_id', 'minutes']:
+        raise ValueError('expected session_id,minutes header')
+    seen = set()
+    total = observed = 0
+    total_minutes = 0.0
+    for row in rows:
+        if len(row) != 2:
+            raise ValueError(f'line {rows.line_num}: expected 2 fields')
+        session_id, raw = row
+        if not session_id or session_id.strip() != session_id or session_id in seen:
+            raise ValueError(f'line {rows.line_num}: invalid or duplicate ID')
+        seen.add(session_id)
+        total += 1
+        if raw == '':
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            raise ValueError(f'line {rows.line_num}: invalid minutes') from None
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f'line {rows.line_num}: invalid minutes')
+        total_minutes += value
+        if not math.isfinite(total_minutes):
+            raise ValueError('sum overflow')
+        observed += 1
+    return {'rows': total, 'observed': observed, 'missing': total-observed,
+            'mean_minutes': total_minutes/observed if observed else None}
+
+import argparse
+import contextlib
+import sys
+import tempfile
+from pathlib import Path
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Report validated study minutes')
+    parser.add_argument('csv_path')
+    args = parser.parse_args(argv)
+    try:
+        with open(args.csv_path, encoding='utf-8', newline='') as handle:
+            report = summarize(handle)
+        print(json.dumps(report, allow_nan=False))
+        return 0
+    except (OSError, UnicodeError, ValueError, csv.Error) as exc:
+        print(f'Input rejected: {exc}', file=sys.stderr)
+        return 2
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory)/'sessions.csv'
+    path.write_text('session_id,minutes\ns1,30\ns2,0\ns3,\n', encoding='utf-8')
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        status = main([str(path)])
+    print('Valid exit:', status, 'JSON:', out.getvalue().strip())
+    path.write_text('session_id,minutes\ns1,inf\n', encoding='utf-8')
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        status = main([str(path)])
+    print('Invalid exit:', status, 'stdout empty:', not out.getvalue())
+    print('stderr:', err.getvalue().strip())
+```
+
+**Expected output:**
+
+```text
+Valid exit: 0 JSON: {"rows": 3, "observed": 2, "missing": 1, "mean_minutes": 15.0}
+Invalid exit: 2 stdout empty: True
+stderr: Input rejected: line 2: invalid minutes
+```
+
+The CLI parses its argument, opens a text stream in a context manager, and delegates to the same core function. It prints JSON only after complete validation. The caught exception returns exit code 2 and sends diagnostics to stderr. Redirecting streams in a local harness verifies contract behavior without a real shell process. To use the CLI, remove the temporary test harness and append the entry-point guard below. Test a missing file, invalid encoding, malformed header and header-only valid input. In a production job avoid leaking sensitive file paths or raw data in errors, and use controlled logging. The local fixture is not a claim of arbitrary large-file performance.
+
+```text
+if __name__ == '__main__':
+    raise SystemExit(main())
+```
+
+```text
+# Native terminal, after saving report.py and the projected CSV:
+python report.py sessions.csv
+```
+
+The entry-point guard is an instruction for the learner's file, not a separate executed cell. A command's exit status lets automation stop on invalid input; it is not enough to inspect a human-readable log. In the earlier capstone runner the data are bundled. To try this extension on the bundled fixture, select only `session_id,minutes` using a documented CSV projection; do not split on commas or alter the shared dataset.
+
+## Practice and complete solutions
+
+**1. Conceptual.** Why is zero not missing? Solution: zero is an observed duration within the allowed domain; an empty field records absence. Counting both as zero changes the denominator and the question.
+
+**2. Numerical.** A file has four rows `[10,20,missing,missing]`. Hint: count observed rows first. Solution: $N=4,n=2,S=30,m=2$, mean 15 minutes, coverage 50%. An all-missing file with two rows has null mean, not zero.
+
+**3. Coding/debugging.** Why is `line.split(',')` incorrect for a row with quoted ID `"s,1",0`? Solution: splitting produces three strings, whereas CSV quoting defines two fields. Use `csv.reader` with documented dialect and validate `len(row)==2` after parsing. Lab 1's quoted-ID case gives one observed zero.
+
+**4. Edge case.** A teammate removes the `seen` set to achieve constant aggregation memory. Solution: the mean calculation still works but duplicate identity protection disappears. A duplicate s1 may inflate the mean. For exact deduplication, require globally sorted IDs with validated order and compare adjacent IDs, or use an external unique index. Measure both time and memory under a specified workload before claiming scalability.
+
+**5. Applied/interview.** How would a reviewer reproduce your work? Solution: include the fixture's origin and projection, schema, `report.py`, tests and a README with exact command, expected JSON and invalid-input exit behavior. Record Python version and measured results. Explain why no real learner outcome or large-scale benchmark follows from six synthetic rows. Separate potential extension from completed work.
+
+## Portfolio deliverables and revision
+Submit the CLI source, fixture, tests for zeros/missingness/quoted fields/duplicates/nonfinite values/header-only input, a README and actual execution logs. Add a coverage field only after defining its empty-file behavior; `observed / rows if rows else None` is a correct extension. A strong project shows an explicit contract, correct denominator, deterministic result and safe failure behavior. The best interview evidence is a small tool you can explain and reproduce, not an inflated project description.
+
+## Further reading
+- [Python csv](https://docs.python.org/3/library/csv.html).
+- [Python argparse](https://docs.python.org/3/library/argparse.html).
+- [Python json](https://docs.python.org/3/library/json.html).
+- [NumPy boolean indexing](https://numpy.org/doc/stable/user/basics.indexing.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `portfolio-python-projects-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Write a tiny fixture containing one positive value, one zero and one missing field. Parse and validate rows, counting total and observed separately. Accumulate observed values and compute the mean only when the observed count is positive. Compare the reference output with an independent hand calculation and add duplicate/nonfinite rejection tests.
 
 ### Guided mathematical steps
@@ -57,15 +278,21 @@ $$N=3,\quad n_{\mathrm{observed}}=2,\quad n_{\mathrm{missing}}=1$$
 
 $$\bar m=(30+0)/2=15$$
 
-## Solved numerical example
+### Solved numerical example
+
 For minutes [30,0,missing], total rows=3, observed=2, missing=1 and mean=15. Replacing missing with zero gives mean ten and silently changes the question.
 
 ### Guided teaching lab
 
 Text values [30,0,empty] represent three rows but only two measured durations. Sum thirty divided by observed count two yields fifteen. Filling the empty field with zero would instead divide thirty by three, yielding ten and changing the question.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The minutes field is optional and uses an empty string for missing values. Record identity and units are known. The bundled fixture is explicitly synthetic.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 values = ['30', '0', '']
@@ -73,20 +300,6 @@ observed = [float(v) for v in values if v != '']
 report = {'rows': len(values), 'observed': len(observed), 'missing': len(values) - len(observed), 'mean': sum(observed) / len(observed)}
 assert report == {'rows': 3, 'observed': 2, 'missing': 1, 'mean': 15.0}
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `values`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `observed`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `report`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Check the independently stated condition `report == {'rows': 3, 'observed': 2, 'missing': 1, 'mean': 15.0}`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
@@ -96,100 +309,8 @@ assert mask.sum() == 2 and (~mask).sum() == 1
 assert x[mask].mean() == 15.0
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `mask`. Call `np.isfinite` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Check the independently stated condition `mask.sum() == 2 and (~mask).sum() == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `x[mask].mean() == 15.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-The complete CPU capstone command is `python projects/code/portfolio_lab.py python` from the curriculum directory. Its source includes dataset resolution, CSV parsing, duplicate checks and a JSON report. Standard-library CSV parsing handles quoted delimiters, unlike splitting every line on commas.
-
 ```python
 import csv,io
 rows=list(csv.DictReader(io.StringIO("id,note\na,\"two, words\"\n")))
 assert rows[0]["note"]=="two, words"
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import csv, io` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `rows`. Call `list` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 3: Check the independently stated condition `rows[0]['note'] == 'two, words'`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The core fixtures verify missing/zero semantics and quoted CSV text. Actual capstone results are recorded in references/portfolio-results.json; they describe only the supplied synthetic fixture.
-
-## Visualization
-```text
-UTF-8 CSV -> schema + ID validation -> observed-value aggregation -> deterministic JSON + documented limitations
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-### Guided teaching lab
-
-```text
-CSV rows -> required fields/unique IDs -> numeric + missingness validation
-  -> observed sum/count -> finite JSON report
-```
-
-Trace one input through these boundaries and name the state or evidence produced at each arrow.
-
-## Practical implications
-Provide a README with setup, command, input schema, expected fields and invalid-input examples. Include actual test output and avoid claiming arbitrary large-file performance without measuring it.
-
-## Assumptions
-The minutes field is optional and uses an empty string for missing values. Record identity and units are known. The bundled fixture is explicitly synthetic.
-
-## Advantages
-The project is offline, small and easy to reproduce. Its edge cases demonstrate skills directly relevant to later data ingestion.
-
-## Limitations
-A summary does not explain why data are missing or prove a causal relationship. Whole-file materialization in a small reference can be replaced with bounded aggregation for larger inputs.
-
-## Common mistakes
-Counting missing as zero, using eval to parse numbers, ignoring duplicate IDs and claiming a synthetic mean reflects learner behavior undermine the project.
-
-### Guided teaching lab
-
-Do not use eval to parse values or return zero after every parse error. An all-missing input needs an undefined/null/error policy, not a fabricated mean.
-
-## Comparison with alternatives
-A calculator teaches local function contracts; file processing adds encoding and resource handling; a dataframe project adds tabular transformations and joins.
-
-## Coding exercises
-Reject negative and nonfinite minutes. Answer: after numeric conversion require finite values at least zero and include row/field context in the error without dumping sensitive records.
-
-### Guided teaching lab
-
-Test zero, blank, negative and nan text. Hint 1: distinguish missing before numeric parsing. Hint 2: finite and nonnegative are separate checks. Worked solution: zero is observed, blank follows the missing policy, negative/nan raise contextual errors. Run the actual python subcommand and compare the labeled report fields rather than a screenshot.
-
-## Mathematical exercises
-If four rows contain observed values 10 and 20 plus two missing fields, what is the mean? Answer: fifteen over two observed values; report 2/4 coverage.
-
-## Quiz with answer explanations
-Should a legitimate zero be excluded from the observed count? A: yes; B: no. Answer B. Zero is an observed measurement, distinct from missing.
-
-## Real-world mini-project
-Deliver the complete CLI, the original synthetic fixture provenance, tests for quoted fields/duplicates/empty data and a README. Extend with a streaming implementation and compare outputs before benchmarking.
-
-## Interview questions
-Why report coverage? Answer: the mean alone conceals missing data. Why a pure aggregation function? Answer: it can be tested without filesystem side effects.
-
-## Revision summary
-A complete small project demonstrates contracts, resource handling and honest interpretation. Missingness and identity are part of correctness.
-
-## Further reading
-- [Python CSV](https://docs.python.org/3/library/csv.html).
-- [Python command-line parsing](https://docs.python.org/3/library/argparse.html).

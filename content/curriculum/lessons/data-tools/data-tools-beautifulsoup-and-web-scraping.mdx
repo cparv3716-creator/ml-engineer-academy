@@ -4,59 +4,226 @@ title: "BeautifulSoup and web scraping"
 status: published
 ---
 
-# BeautifulSoup and web scraping
-
-## Introduction
-Beautiful Soup parses HTML so extraction rules can refer to document structure rather than fragile text offsets. Practice on a local synthetic page and handle missing fields explicitly.
-
-## Learning objectives
-- `data-tools-beautifulsoup-and-web-scraping-apply`: apply tools beautifulsoup and web scraping to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-requests-and-apis`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# BeautifulSoup and web scraping
 
-## Why the concept exists
-Build a local HTML-to-records extractor with missing-field and selector-drift checks. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+A web page is usually structured markup for humans, not a stable data contract. Beautiful Soup parses HTML into a tree that can be searched using tags, attributes and CSS selectors. It is valuable for authorized extraction from static pages, but a parser cannot guarantee permission, completeness or stability. Prefer an official API or approved export when available.
 
-## Real-world motivation
-Build a local HTML-to-records extractor with missing-field and selector-drift checks.
+## Learning objectives
 
-## Intuitive explanation
-The parser builds a tree; selectors locate nodes, and extraction converts those nodes into records under a declared schema.
+- Explain the HTML tree and select nodes using CSS selectors or tag searches.
+- Extract text and attributes while validating required fields and reporting missing optional fields.
+- Resolve relative URLs safely against a known, authorized base.
+- Distinguish HTML parsing from browser execution and build robust offline extraction tests.
 
-### Guided teaching lab
+Prerequisites: requests/API lesson and Python string/dictionary operations. Install `beautifulsoup4`; its import is `bs4`. All markup here is a synthetic string, not a live website. No collection from any actual site is performed.
 
-HTML parsing turns markup into a searchable tree. The tree can only contain what the supplied markup contains; it does not run a website’s JavaScript.
+## 1. Understand the tree
 
-## Detailed theory
-BeautifulSoup accepts markup and a selected parser such as html.parser. Different parsers can repair malformed HTML differently, so specify and test the parser you use. select uses CSS selectors; find and find_all provide alternative tree searches. get_text extracts text, while get accesses an attribute without requiring that it exist. A selector that worked yesterday may fail after a source redesign; validate counts and required fields rather than returning an empty dataset silently. HTML parsing does not execute JavaScript, so dynamically loaded content may be absent from the response. Resolve relative URLs against a known base and reject unexpected schemes. Real collection requires authorization, respect for site terms, robots guidance, rate limits and privacy constraints; a parser does not grant permission. The offline examples demonstrate parsing only and make no claim about a live website’s availability or policies.
+HTML represents nested elements. An element can have tag name, attributes, text and child elements. For example, a catalog can contain two course cards:
 
-### Guided teaching lab
+```text
+main
+  article class=course
+    h2: Python
+    a href=/python: Read
+  article class=course
+    h2: SQL
+```
 
-select finds matching article nodes. find returns a matching node or None, so the optional anchor is checked before accessing its href. Required headings need a different policy: fail with context when absent instead of fabricating a title. Relative URL resolution depends on both the base and whether the reference begins with a slash.
+A CSS selector describes a structure. `article.course` selects article elements whose class includes course. `article h2` selects headings within articles. `a[href]` selects anchor elements with an href attribute. `select` returns a list; `select_one` returns the first match or None. `find` searches for tags and can also return None. `get_text(strip=True)` extracts text; use `get_text(' ',strip=True)` when adjacent nested text needs separation. `tag.get('href')` returns None if an attribute is absent.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: Two article nodes produce two candidate records, but only one has a link. Link completeness is 1/2, not proof that the second course is absent.
+```python
+from bs4 import BeautifulSoup
+html = """<main><article class="course"><h2>Python</h2><a href="/python">Read</a></article>
+<article class="course"><h2>SQL</h2></article></main>"""
+soup = BeautifulSoup(html,'html.parser')
+rows = []
+for article in soup.select('article.course'):
+    heading, link = article.find('h2'), article.find('a')
+    if heading is None:
+        raise ValueError('required heading missing')
+    rows.append((heading.get_text(' ',strip=True),link.get('href') if link else None))
+print('Records:', rows)
+print('Links present:', sum(link is not None for _,link in rows))
+```
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+Expected output:
 
-## Step-by-step derivation
+```text
+Records: [('Python', '/python'), ('SQL', None)]
+Links present: 1
+```
+
+The parser uses Python's built-in HTML parser. Other parsers (such as lxml or html5lib) can repair malformed markup differently; choose and test one deliberately. `None` represents a missing optional link. It does not mean that the course itself is missing. Count candidate cards before filtering to measure coverage.
+
+## 2. Define extraction quality metrics
+
+If there are n candidate records and m have a required field, field completeness is $m/n$ for n>0. Here n=2, m=1 for links, so link completeness is $1/2=0.5$ or 50%. If a page yields zero candidates, the ratio is undefined; do not interpret it as perfect completeness or an empty catalog without investigating the source. Report both numerator and denominator. A schema can distinguish required versus optional fields: missing headings might reject a record, while missing links may be retained and reported.
+
+```python
+from bs4 import BeautifulSoup
+html = '<main><article class="course"><a>Read</a></article><article class="course"><h2>SQL</h2></article></main>'
+soup = BeautifulSoup(html,'html.parser')
+accepted, rejected = [], []
+for position, article in enumerate(soup.select('article.course')):
+    heading = article.find('h2')
+    title = heading.get_text(' ',strip=True) if heading else ''
+    if not title:
+        rejected.append((position,'required title missing'))
+    else:
+        accepted.append(title)
+print('Accepted:', accepted)
+print('Rejected:', rejected)
+print('Candidate count:', len(accepted)+len(rejected))
+```
+
+Expected output:
+
+```text
+Accepted: ['SQL']
+Rejected: [(0, 'required title missing')]
+Candidate count: 2
+```
+
+Position is diagnostic for this fixture, not a stable entity identifier. Record approved stable IDs if the page exposes them. Do not silently invent a title or merge all same-name courses. If a source redesign changes selectors, a count check, required-field check or comparison to a documented expected range can reveal the failure.
+
+## 3. Resolve links with an explicit destination policy
+
+A relative href such as `/lesson` is interpreted relative to a base URL. `urljoin` handles path and scheme semantics, unlike string concatenation. However, an absolute or protocol-relative link can replace the base host. For a same-origin catalog extractor, validate scheme, hostname, port and credentials after joining. Do not use a parsed link automatically as a network destination.
+
+```python
+from urllib.parse import urljoin, urlsplit
+base = 'https://example.invalid/catalog/'
+def approved_link(href):
+    if not href:
+        return None
+    target = urlsplit(urljoin(base,href))
+    if (target.scheme!='https' or target.hostname!='example.invalid'
+        or target.username is not None or target.password is not None
+        or target.port not in (None,443)):
+        return None
+    return target.geturl()
+for href in ['/lesson','next','//other.invalid/path','javascript:alert(1)',None]:
+    print(repr(href), '->', approved_link(href))
+```
+
+Expected output:
+
+```text
+'/lesson' -> https://example.invalid/lesson
+'next' -> https://example.invalid/catalog/next
+'//other.invalid/path' -> None
+'javascript:alert(1)' -> None
+None -> None
+```
+
+This is a small pedagogical URL policy, not a production network-security filter. Malformed ports may raise errors, redirects may change destinations, and actual network access needs its own egress restrictions, DNS/address validation, redirect handling and permissions. The example never fetches these URLs. A page-provided base tag may change browser resolution; use a trusted base appropriate to the extraction contract.
+
+## 4. Why an empty result may be wrong
+
+Beautiful Soup parses the markup supplied to it; it does not execute JavaScript or wait for asynchronous network requests. A browser might display cards that are absent from the original HTML. Authentication pages, consent prompts or error pages may also look like successful HTTP responses. Validate content type and page identity and compare the record count with a reasonable expectation.
+
+```python
+from bs4 import BeautifulSoup
+old = '<main><article class="course"><h2>Python</h2></article></main>'
+changed = '<main><section class="course"><h2>Python</h2></section></main>'
+def extract_titles(html):
+    soup = BeautifulSoup(html,'html.parser')
+    cards = soup.select('article.course')
+    if not cards:
+        raise ValueError('no course cards; inspect source structure')
+    return [card.find('h2').get_text(strip=True) for card in cards]
+print(extract_titles(old))
+try:
+    extract_titles(changed)
+except ValueError as e:
+    print(e)
+```
+
+Expected output:
+
+```text
+['Python']
+no course cards; inspect source structure
+```
+
+This source contract expects at least one card. If an empty catalog is valid, design a separate explicit empty-state check. A robust extractor also validates heading presence (as shown earlier). Do not automatically broaden selectors until something returns; you could capture unrelated elements. Keep approved sample fixtures, extraction tests and a versioned schema.
+
+## 5. Responsible collection workflow
+
+Before collection, verify authorization, applicable site terms, robots guidance and data-use constraints. Robots guidance is not itself a grant of permission. Use approved rate limits and minimal requests, avoid bypassing access controls, and respect privacy and retention policies. Public visibility does not mean unrestricted copying or personal-data use. Do not collect fields unnecessary for the purpose. Use approved source URLs, keep a record of provenance and collection date, and avoid storing confidential HTML indiscriminately.
+
+For an authorized static source, the conceptual workflow is: request using a documented client with timeouts and bounded retries; check status and expected content; parse using a known parser; extract only needed fields; validate and log sanitized errors; compare with prior snapshot; persist only approved data. If content is dynamically loaded, consult an official export or authorized API instead of assuming browser automation is permitted. Treat scraped markup and text as untrusted data and never execute page-provided commands.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** For completeness, count valid fields separately and use all candidate cards as the denominator. For the coding task, test whether each selector returns a node before reading its text or attributes.
+
+**Conceptual.** Does `select('article.course')` execute scripts embedded in HTML? No; it searches the parsed tree. Dynamic content not in the supplied markup is absent.
+
+**Numerical.** Five cards have three valid links and four titles. Link completeness is 3/5=60%; title completeness is 4/5=80%. These are separate metrics; without knowing which rows overlap, the number with both fields cannot be inferred exactly (it is between 2 and 3).
+
+**Debugging.** A heading selector returns None and `.get_text()` raises an AttributeError. Validate node existence first, then nonempty text. Reject or quarantine missing required fields; don't substitute a guessed title.
+
+**Coding.** Extract title and link safely from an explicitly trusted fixture; report missing title.
+
+```python
+from bs4 import BeautifulSoup
+soup = BeautifulSoup('<article class="course"><a href="/x">Read</a></article>','html.parser')
+def title(card):
+    node = card.find('h2')
+    if node is None or not node.get_text(strip=True):
+        raise ValueError('required heading missing')
+    return node.get_text(strip=True)
+try:
+    print(title(soup.select_one('article.course')))
+except ValueError as e:
+    print(e)
+```
+
+Expected output:
+
+```text
+required heading missing
+```
+
+**Applied.** An approved catalog changed from article cards to sections. Obtain an authorized saved fixture, inspect the new structure, update the selector and tests, compare counts and IDs against the old version, and review unexpected missing fields before accepting results. Do not report the initial zero-card extraction as evidence that all courses were removed.
+
+**Interview.** Why separate transport and parsing code? The parser can be tested deterministically with offline fixtures, while network tests concern permissions, failures, timing and service changes. This also makes schema regressions easier to identify.
+
+## References
+
+[Beautiful Soup documentation](https://www.crummy.com/software/BeautifulSoup/bs4/doc/), [Python urllib.parse](https://docs.python.org/3/library/urllib.parse.html), [Robots Exclusion Protocol RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-beautifulsoup-and-web-scraping-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Two article nodes produce two candidate records, but only one has a link. Link completeness is 1/2, not proof that the second course is absent. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 Two article nodes produce two candidate records, but only one has a link. Link completeness is 1/2, not proof that the second course is absent.
 
 ### Guided teaching lab
 
 The first article yields title Python and relative link /python. The second yields SQL and None because there is no anchor. Resolving /lesson against https://example.invalid/catalog/ produces the host-root path /lesson. Without the leading slash, lesson would resolve under /catalog/.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 from bs4 import BeautifulSoup
@@ -70,28 +237,6 @@ for article in soup.select("article.course"):
 assert rows == [("Python","/python"),("SQL",None)]
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from bs4 import BeautifulSoup` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `html`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `html`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `soup`. Call `BeautifulSoup` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `rows`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Visit `soup.select('article.course')` one item at a time, binding `article`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `(heading, link)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 8: Mutate the existing list by adding this item; every alias to that list sees the change.
-- Line 9: Check the independently stated condition `rows == [('Python', '/python'), ('SQL', None)]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Use an official data export or API when available. HTML parsing is useful when authorized structured extraction from static markup is the appropriate source. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
@@ -100,63 +245,6 @@ url = urljoin("https://example.invalid/catalog/", soup.a["href"])
 assert url == "https://example.invalid/lesson"
 assert urlparse(url).scheme == "https"
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from bs4 import BeautifulSoup` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from urllib.parse import urljoin, urlparse` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `soup`. Call `BeautifulSoup` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `url`. Call `urljoin` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Check the independently stated condition `url == 'https://example.invalid/lesson'`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check the independently stated condition `urlparse(url).scheme == 'https'`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Two records are extracted, and the missing SQL link remains None instead of causing an attribute error. A local relative link resolves to a complete HTTPS URL.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-Two article nodes produce two candidate records, but only one has a link. Link completeness is 1/2, not proof that the second course is absent. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Build a local HTML-to-records extractor with missing-field and selector-drift checks. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-The parser builds a tree; selectors locate nodes, and extraction converts those nodes into records under a declared schema. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Only synthetic offline markup is parsed. This is not a live scraper, and extracted text may still contain personal or copyrighted information.
-
-## Common mistakes
-Do not scrape without permission, assume stable CSS structure or concatenate unvalidated URL schemes. Empty output can indicate a broken selector.
-
-### Guided teaching lab
-
-An empty selector result can mean a source-layout change, not a genuinely empty catalog. Validate expected structure and counts. These offline fixtures do not establish authorization or live-site accessibility.
-
-## Comparison with alternatives
-Use an official data export or API when available. HTML parsing is useful when authorized structured extraction from static markup is the appropriate source.
-
-## Coding exercises
-Reject a page when required headings are missing rather than inventing labels.
-
-Answer: Check node presence before text extraction and report a structural mismatch.
-
-Run this worked solution and then change one boundary input:
 
 ```python
 from bs4 import BeautifulSoup
@@ -171,47 +259,3 @@ try: title(article)
 except ValueError: pass
 else: raise AssertionError("missing heading hidden")
 ```
-
-### Guided teaching lab
-
-Remove the first article’s heading and predict the failure. Hint 1: find("h2") now returns None. Hint 2: do not call get_text on None. Worked solution: use the provided title helper, which raises the explicit required-heading error. Preserve optional-link absence as None instead of treating every missing node identically.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from bs4 import BeautifulSoup` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `soup`. Call `BeautifulSoup` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `article`. Call `soup.select_one` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Check the independently stated condition `article.find('h2') is None`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Define `title(article)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `node`. Call `article.find` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Test `node is None` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 8: Return `node.get_text(strip=True)` to the caller and stop this function call; later statements in this call do not run.
-- Line 9: Call `title` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 10: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 11: Raise `AssertionError('missing heading hidden')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: Two article nodes produce two candidate records, but only one has a link. Link completeness is 1/2, not proof that the second course is absent.
-
-Answer: Two article nodes produce two candidate records, but only one has a link. Link completeness is 1/2, not proof that the second course is absent. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Does parsing HTML execute a page’s JavaScript and fetch all dynamic data? A: yes; B: no.
-
-Answer B. Beautiful Soup parses the markup supplied; it is not a browser automation engine.
-
-## Real-world mini-project
-Build a local HTML-to-records extractor with missing-field and selector-drift checks. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not scrape without permission, assume stable CSS structure or concatenate unvalidated URL schemes. Empty output can indicate a broken selector. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Beautiful Soup parses HTML so extraction rules can refer to document structure rather than fragile text offsets. Practice on a local synthetic page and handle missing fields explicitly. Remember the checked outcome: Two records are extracted, and the missing SQL link remains None instead of causing an attribute error. A local relative link resolves to a complete HTTPS URL. The main caution is: Only synthetic offline markup is parsed. This is not a live scraper, and extracted text may still contain personal or copyrighted information.
-
-## Further reading
-- [Beautiful Soup documentation](https://www.crummy.com/software/BeautifulSoup/bs4/doc/).

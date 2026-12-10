@@ -1,50 +1,246 @@
 ---
 id: portfolio-time-series-projects
-title: "Time-series capstone: rolling-origin baselines with known information"
+title: "Time Series projects"
 status: published
 ---
 
-# Time-series capstone: rolling-origin baselines with known information
-
-## Introduction
-A forecasting portfolio should reproduce the information available at each prediction time. This capstone generates an explicit trend-plus-seasonal series and compares naive with seasonal-naive one-step forecasts at twenty rolling origins.
-
-## Learning objectives
-- `portfolio-time-series-projects-apply`: implement a complete rolling baseline report, verify seasonal anchors and interpret synthetic forecast errors without leakage.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `specialized-forecasting-and-evaluation`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Time Series projects
 
-## Why the concept exists
-A complex forecaster is difficult to assess without simple honest baselines. Rolling-origin code tests chronology, target alignment and horizon accounting before adding fitted model complexity.
+## Project brief: forecast from the information available at the origin
+A forecasting project is different from an ordinary random train/test split. A forecast must use only the information available when it would have been issued. A baseline that accidentally reads tomorrow's value today can appear excellent and be useless in deployment. This portfolio capstone creates a fully documented regular synthetic series and compares naive and seasonal-naive one-step forecasts at twenty rolling origins. It also fits a simple trend-plus-seasonal regression within each origin's history, illustrating how a learned model can obey the same boundary.
 
-## Real-world motivation
-The synthetic series resembles a changing level with a recurring pattern, but it is not actual demand data. A real staffing or inventory project needs documented acquisition, release delays and relevant forecast horizons.
+The reference `content/curriculum/projects/code/portfolio_lab.py` defines `time_series_project`; run `python projects/code/portfolio_lab.py time-series` from the curriculum directory. Preserve its 48 values, period-four pattern, origins 24 through 43 inclusive and horizon one. The extensions below create explicit per-origin records, independent vectorized/Pandas checks and a plot. Review forecasting and evaluation concepts first. All data are generated here and are not actual demand or staffing observations.
 
-## Intuitive explanation
-Stop the historical clock, predict the next observation using only visible history and reveal the answer afterward. Repeat consistently instead of allowing later values into an earlier forecast.
+## Define the prediction contract
+Let integer index $t$ represent one regularly spaced observation; time units are abstract periods. Let $s_t$ repeat `[2,-1,0,-1]` every four positions, so $s_{t+4}=s_t$. The series is
 
-### Guided teaching lab
+$$
+y_t=20+0.2t+s_t,\qquad t=0,\ldots,47.
+$$
 
-A forecast project should replay real prediction origins. Known synthetic trend/seasonality can expose alignment mistakes before attempting a fitted time-series model.
+The trend rises by 0.2 target units per period; the seasonal component cycles with period $m=4$. There is no noise, irregular timing or missing observation in this recipe. For forecast origin $o$, assume observations $y_0$ through $y_o$ are available with no release delay. The target for horizon $h$ is $y_{o+h}$; use $h=1$. Choose origins $o=24,25,\ldots,43$, 20 cases. Evaluation is by identical origin/horizon keys for each method. In real work specify actual frequency, time zone, data availability/revision and horizon needed by a decision; a recorded event may be unavailable until later.
 
-## Detailed theory
-The complete time_series_project function creates 48 values with level 20, slope 0.2 per step and repeating pattern [2,-1,0,-1]. Origins 24 through 43 predict horizon one. Naive repeats the origin value; seasonal-naive repeats the value four positions before the target. The report contains actual MAE for each over the same twenty cases. Because the pattern is constructed, seasonal anchoring and expected trend error can be checked exactly. Additional fitted models must use training history at each origin and define refit cadence. Overlapping windows create dependent errors, so do not attach an independent-sample confidence claim without a suitable method.
+Naive forecast repeats the latest observation: $\hat y_{o+1\mid o}^{N}=y_o$. Seasonal-naive repeats the observation at the corresponding earlier seasonal position: $\hat y_{o+1\mid o}^{S}=y_{o+1-m}=y_{o-3}$. Both anchors are in allowed history at every selected origin. For a general horizon $h$ exceeding $m$, choose the most recent matching seasonal position in history, e.g. anchor $o+h-m\lceil h/m\rceil$ when $h$ is positive and the relevant history exists. Do not use a future target-period observation just because it matches a seasonal index.
 
-### Guided teaching lab
+```text
+origin 24, horizon 1, period 4
+ index:     21    22    23    24   |   25    26 ...
+ season:    -1     0    -1     2   |   -1     0
+              ^                 ^ |    ^
+        seasonal anchor     naive | target revealed later
+           available history      | NOT available to forecast
+           both predictions use the same target for evaluation
+```
 
-The complete reference generates forty-eight values and compares naive/seasonal-naive on the same twenty one-step origins. Seasonal lag four reuses the matching previous seasonal position, not a four-value moving mean. Every additional fitted candidate needs a documented history and refit cadence.
+### Derive the exact seasonal-naive error
+For any selected origin, define signed error $e_o=y_{o+1}-\hat y_{o+1\mid o}$. For seasonal-naive,
 
-## Mathematical formulation
-$y_t=20+0.2t+s_t$ with $s_{t+4}=s_t$. Seasonal-naive one-step prediction from origin t is $\hat y_{t+1\mid t}=y_{t+1-4}$. Thus the constructed seasonal-naive error is $0.2\times4=0.8$.
+$$
+e_o^S=y_{o+1}-y_{o+1-4}.
+$$
 
-## Explanation of every symbol
-t is an integer observation index, s_t the specified four-step pattern and y the generated level. The forecast uses an observed earlier seasonal position. The exact error follows this deterministic recipe and is not a theorem about real seasonal demand.
+Substitute the generator:
 
-## Step-by-step derivation
+$$
+e_o^S=[20+0.2(o+1)+s_{o+1}]-[20+0.2(o-3)+s_{o-3}].
+$$
+
+The intercept cancels, and because the indices differ by four, $s_{o+1}=s_{o-3}$. Thus
+
+$$
+e_o^S=0.2[(o+1)-(o-3)]=0.2\cdot4=0.8.
+$$
+
+The forecast underpredicts by 0.8 units at every case. At origin 24, $y_{24}=20+4.8+2=26.8$, seasonal anchor $y_{21}=20+4.2-1=23.2$ and target $y_{25}=20+5-1=24$. Naive error $24-26.8=-2.8$; seasonal error $24-23.2=0.8$. The signed errors matter because a persistent bias may affect planning even if MAE is low.
+
+For naive forecasting, $e_o^N=0.2+s_{o+1}-s_o$. Over one full cycle the changes are -3,1,-1,3, hence errors -2.8,1.2,-0.8,3.2. Absolute sum is $2.8+1.2+0.8+3.2=8$, average 2. Each of the 20 selected origins covers five full cycles, so naive MAE is exactly 2 in real arithmetic. Seasonal-naive MAE is 0.8. Define $MAE=(1/n)\sum_o |e_o|$ for $n=20$ common cases. Floating arithmetic may differ in the last decimal; use an appropriate tolerance. These equalities follow the specified generator, not a theorem that seasonal forecasts always outperform naive forecasts.
+
+## Lab 1 — complete rolling-origin evaluator in pure Python
+The code constructs each allowed history explicitly and passes only that prefix to the forecast function. Evaluation reveals the target afterward. Save a stable record of origin, horizon, anchor, target, both predictions and errors; print the first four rows and aggregate all twenty. For this synthetic project the complete series is generated in memory, but the predictor API never receives future rows. The forecasting function requires at least four prior positions for seasonal-naive and rejects insufficient history.
+
+```python
+season=[2.,-1.,0.,-1.]
+y=[20+.2*t+season[t%4] for t in range(48)]
+def forecast(history,period=4):
+    if type(period) is not int or period<1 or len(history)<period:
+        raise ValueError('insufficient seasonal history')
+    return history[-1],history[-period]
+records=[]
+for origin in range(24,44):
+    history=y[:origin+1]
+    naive,seasonal=forecast(history)
+    anchor=origin+1-4
+    if not 0<=anchor<=origin:
+        raise ValueError('future or invalid anchor')
+    actual=y[origin+1]
+    records.append((origin,1,anchor,actual,naive,seasonal,actual-naive,actual-seasonal))
+for row in records[:4]:
+    print(' '.join(str(v) if isinstance(v,int) else f'{v:.1f}' for v in row))
+print('Cases:',len(records))
+for name,col in [('Naive',6),('Seasonal',7)]:
+    print(f'{name} MAE: {sum(abs(r[col]) for r in records)/len(records):.4f}')
+try:
+    forecast([1.,2.])
+except ValueError as exc:
+    print('Rejected:',exc)
+```
+
+**Expected output:**
+
+```text
+24 1 21 24.0 26.8 23.2 -2.8 0.8
+25 1 22 25.2 24.0 24.4 1.2 0.8
+26 1 23 24.4 25.2 23.6 -0.8 0.8
+27 1 24 27.6 24.4 26.8 3.2 0.8
+Cases: 20
+Naive MAE: 2.0000
+Seasonal MAE: 0.8000
+Rejected: insufficient seasonal history
+```
+
+The prediction function reads only `history[-1]` and `history[-period]`; for origin 24 the prefix has length 25 and index -4 is absolute index 21. The loop checks the seasonal anchor before retrieving the future target for scoring. Tuple columns are origin, horizon, anchor, actual, naive, seasonal, naive error and seasonal error. All twenty rows are stored even though only the first four are printed. The final caught exception tests insufficient history. A rolling origin advances the information boundary; a static holdout trained once is a different update policy. Do not shuffle time rows for evaluation.
+
+## Lab 2 — NumPy and Pandas alignment checks
+Vectorizing an evaluation is convenient, but index arithmetic must explicitly ensure anchors are earlier than or equal to origin. The NumPy cell checks the seasonal error against the derivation. Pandas `shift(4)` moves the value from four positions earlier to the current target index; `rolling(4).mean()` computes a different statistic and may include the current target unless shifted. For regular complete integer-indexed data these operations correspond to periods. For missing or irregular timestamps, row offset is not necessarily elapsed calendar time; reindex or use timestamp-aware logic with documented availability.
+
+```python
+import numpy as np
+index=np.arange(48); y=20+.2*index+np.tile([2.,-1.,0.,-1.],12)
+origins=np.arange(24,44); targets=origins+1; anchors=targets-4
+if not ((anchors>=0)&(anchors<=origins)&(targets<len(y))).all():
+    raise ValueError('invalid chronology')
+naive_error=y[targets]-y[origins]; seasonal_error=y[targets]-y[anchors]
+print('First anchors:',anchors[:4].tolist())
+print('Naive errors:',np.round(naive_error[:4],1).tolist())
+print('Seasonal error parity:',bool(np.allclose(seasonal_error,.8,rtol=0,atol=1e-12)))
+print(f'MAE naive={np.abs(naive_error).mean():.4f}; seasonal={np.abs(seasonal_error).mean():.4f}')
+```
+
+**Expected output:**
+
+```text
+First anchors: [21, 22, 23, 24]
+Naive errors: [-2.8, 1.2, -0.8, 3.2]
+Seasonal error parity: True
+MAE naive=2.0000; seasonal=0.8000
+```
+
+Each vector has shape (20,), aligned by origin. The boolean chronology mask checks all cases before indexing. Absolute values and mean reproduce the pure-Python evaluator. The tolerance verifies the independently derived constant 0.8 without insisting on exact binary floating representation. This vectorized evaluator assumes fixed regular period and immediate observation availability.
+
+```python
+import pandas as pd
+series=pd.Series([20+.2*t+[2.,-1.,0.,-1.][t%4] for t in range(48)])
+targets=range(25,45)
+actual=series.loc[targets]
+naive=series.shift(1).loc[targets]
+seasonal=series.shift(4).loc[targets]
+print('Index alignment:',actual.index.equals(seasonal.index))
+print(f'At t=25: actual={actual.loc[25]:.1f}, lag4={seasonal.loc[25]:.1f}')
+print(f'Rolling4 at t=25 (includes target): {series.rolling(4).mean().loc[25]:.1f}')
+print(f'MAE: {(actual-naive).abs().mean():.4f}, {(actual-seasonal).abs().mean():.4f}')
+```
+
+**Expected output:**
+
+```text
+Index alignment: True
+At t=25: actual=24.0, lag4=23.2
+Rolling4 at t=25 (includes target): 24.7
+MAE: 2.0000, 0.8000
+```
+
+Pandas aligns arithmetic by index; selecting identical target indexes is essential. `shift(4)` produces the seasonal anchor at each target position. The rolling statistic at 25 includes the target itself and is therefore not a valid forecast issued at 24; a trailing historical average forecast would need a shift and a different defined model. The output distinguishes lag lookup from a mean. It matches the independent baseline calculation.
+
+## Lab 3 — a fitted trend and seasonal model under the same boundary
+A baseline needs no learned parameters. To demonstrate fitting, use linear regression with time trend and seasonal indicator features. For each origin, fit only rows 0 through origin and predict the next row using its known index/season position. The period four is fixed from the disclosed synthetic generator; real season selection should occur within training/development history. Use three indicator columns with one category omitted as reference to avoid redundant intercept coding. The deterministic generator is exactly representable by this model, so near-zero error is expected here. That is a mechanics check, not evidence that such regression solves real forecasting.
+
+```python
+import numpy as np
+from sklearn.linear_model import LinearRegression
+index=np.arange(48); y=20+.2*index+np.tile([2.,-1.,0.,-1.],12)
+def features(t):
+    t=np.asarray(t)
+    return np.column_stack([t]+[(t%4==phase).astype(float) for phase in [1,2,3]])
+errors=[]
+for origin in range(24,44):
+    train=np.arange(origin+1); target=origin+1
+    model=LinearRegression().fit(features(train),y[train])
+    forecast=model.predict(features([target]))[0]
+    errors.append(y[target]-forecast)
+print('Fits:',len(errors),'Last training size:',len(train))
+print(f'Fitted rolling MAE: {np.abs(errors).mean():.10f}')
+print('All errors within 1e-10:',bool(np.all(np.abs(errors)<1e-10)))
+```
+
+**Expected output:**
+
+```text
+Fits: 20 Last training size: 44
+Fitted rolling MAE: 0.0000000000
+All errors within 1e-10: True
+```
+
+The feature builder depends only on known time/season index, not the target value. For each origin a new regression learns on its available prefix. Omitting phase zero makes the intercept represent that reference phase. The result is near exact because the constructed process has linear trend and fixed deterministic phase offsets with no noise. It is not a meaningful estimate for real demand. If future observations were released late or seasonality changed, the prediction contract and performance would differ. For a real model, choose hyperparameters using earlier validation origins and retain separate final evaluation origins.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+idx=np.arange(48);y=20+.2*idx+np.tile([2.,-1.,0.,-1.],12)
+o=np.arange(24,44);t=o+1;naive=y[o];seasonal=y[t-4]
+fig,axes=plt.subplots(2,1,figsize=(8,6),sharex=True)
+axes[0].plot(t,y[t],marker='o',label='Actual target')
+axes[0].plot(t,naive,marker='.',label='Naive at origin')
+axes[0].plot(t,seasonal,marker='.',label='Seasonal-naive at origin')
+axes[0].set(ylabel='Target units',title='Twenty fixed one-step forecasts');axes[0].legend()
+axes[1].plot(t,y[t]-naive,marker='.',label='Naive signed error')
+axes[1].plot(t,y[t]-seasonal,marker='.',label='Seasonal signed error')
+axes[1].axhline(0,color='black',linestyle='--');axes[1].set(xlabel='Target index (origin + 1)',ylabel='Actual - forecast');axes[1].legend()
+fig.tight_layout();plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+Plot both forecasts at the target index rather than the origin, so prediction and actual correspond. Seasonal-naive follows the same phase but lies 0.8 units below; naive errors oscillate because it repeats the previous phase. The second panel shows signed errors instead of hiding bias in MAE. The plot is generated from the known synthetic recipe and identical evaluation keys.
+
+## Production forecasting considerations
+A real project defines data release lags, missing periods, revisions, forecast issue time and target horizon. Weather forecasts or calendar variables may be available ahead of time, but future observed weather is not. Use as-of joins and log feature versions. For multi-step forecasts, define whether a model is direct, recursive or uses a known future feature; never substitute actual future values into recursive lag inputs. Backtest rolling origins that match refit cadence; overlapping windows produce dependent errors, so naive independent-sample confidence intervals are inappropriate. Compare all models on common origin/horizon pairs, report errors by horizon/season and account for costs such as asymmetric underforecasting. Quantile/interval forecasts need separate coverage evaluation.
+
+Naive and seasonal-naive baselines are cheap and clear. A fitted trend, ARIMA or machine-learning lag model may capture richer dynamics, but requires a leakage-safe protocol, adequate data and real evaluation. A trend break or changed seasonality can degrade any model; inspect residuals and monitor mature outcomes. Keep a fallback, data freshness rule and documented model release, not a notebook score presented as a service.
+
+## Exercises and worked solutions
+
+**1. Numerical.** Change slope to 0.5, retaining period four and the same seasonal offsets. Solution: seasonal error $0.5\cdot4=2$ at every origin; MAE 2 under the generator. Rerun the vectorized lab replacing `.2` with `.5` and compare to this hand expectation. No real forecast accuracy follows.
+
+**2. Indexing.** Origin 24, horizon 6, period 4. Which latest matching seasonal anchor is available? Solution: target 30, subtract $4\lceil6/4\rceil=8$, anchor 22. Target 30 minus just four is 26, which is future relative to 24 and invalid. Check that the available history reaches 22.
+
+**3. Debugging.** A student uses a four-row rolling mean at target index without shift. Solution: it includes the target and leaks it. Define a forecast from history through origin; for horizon one use a trailing average shifted one period to target, or seasonal-naive shift four. These are different methods; name and compare them correctly.
+
+**4. Evaluation.** Why not tune period on final twenty origins then report them as a pristine test? Solution: those errors influenced selection. Use earlier rolling-origin validation, freeze recipe, evaluate on a distinct final set. Preserve origin/horizon and available data versions so claims can be reproduced.
+
+**5. Interview/application.** Seasonal-naive underpredicts every synthetic target by 0.8; is adding 0.8 always justified? Solution: only because the disclosed linear trend is constant in this toy recipe. In real data estimate any bias correction on allowed training/validation history and test stability on new origins. Changing a predictor after viewing final test errors requires new final evidence.
+
+## Portfolio deliverable
+Provide generator/period, chronology and horizon contract, twenty per-origin records, baseline report, independent parity, fitted-model illustration, chart and actual execution evidence. State which features are known at forecast issue time and what is not tested. Extend with a separately documented regime-change fixture and compare the same methods without pretending synthetic values are real demand. The central skill is to prove that each forecast could have been produced at its stated origin.
+
+## Further reading
+- [Forecasting: Principles and Practice, forecast accuracy](https://otexts.com/fpp3/accuracy.html).
+- [Forecasting time-series cross-validation](https://otexts.com/fpp3/tscv.html).
+- [Pandas Series.shift](https://pandas.pydata.org/docs/reference/api/pandas.Series.shift.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `portfolio-time-series-projects-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Generate and record the full recipe, then choose origins and horizon before evaluating. At each origin read only allowed history and compute both baseline forecasts. Save target, prediction and error keyed by origin/horizon. Aggregate the same cases and compare the seasonal result with its hand-derived 0.8 error.
 
 ### Guided mathematical steps
@@ -61,15 +257,21 @@ $$y_t-y_{t-4}=4a$$
 
 $$a=0.2\Longrightarrow|e|=0.8,\quad a=0.5\Longrightarrow|e|=2$$
 
-## Solved numerical example
+### Solved numerical example
+
 At any chosen origin in this recipe, the matching seasonal value has the same seasonal offset but a trend level 0.8 lower than the next target. Actual seasonal-naive MAE is 0.8000000000000002 from floating arithmetic, while naive MAE is approximately two.
 
 ### Guided teaching lab
 
 Target t and reference t-4 share the seasonal offset. Trend slope 0.2 over four steps creates error 0.8. At origin twenty-four,the next target is twenty-five and its eligible reference twenty-one. Floating arithmetic may report 0.8000000000000002 rather than literal 0.8.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The synthetic period is exactly four and observations are regular. The project intentionally uses deterministic components to permit independent numerical checks.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 s = [2.0, -1.0, 0.0, -1.0]
@@ -83,24 +285,6 @@ assert abs(actual - predicted - 0.8) < 1e-12
 assert origin + 1 - 4 <= origin
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `s`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Define `y(t)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 4: Return `20 + 0.2 * t + s[t % 4]` to the caller and stop this function call; later statements in this call do not run.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `origin`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `predicted`. Call `y` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `actual`. Call `y` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 8: Check the independently stated condition `abs(actual - predicted - 0.8) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 9: Check the independently stated condition `origin + 1 - 4 <= origin`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 t = np.arange(48)
@@ -111,105 +295,9 @@ np.testing.assert_allclose(error, 0.8, atol=1e-12)
 assert len(error) == 20
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `t`. Call `np.arange` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `y`. This expression uses `add` on `20 + 0.2 * t` and `np.tile([2.0, -1.0, 0.0, -1.0], 12)`; grouping and shapes determine the mathematical operation.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `origins`. Call `np.arange` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `error`. This expression uses `subtract` on `y[origins + 1]` and `y[origins + 1 - 4]`; grouping and shapes determine the mathematical operation.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Check the independently stated condition `len(error) == 20`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Run `python projects/code/portfolio_lab.py time-series` for the complete report. Pandas can express the same seasonal historical alignment for a regular series; shifting by four is not the same as a four-row rolling average.
-
 ```python
 import pandas as pd
 s=pd.Series([1.,2.,3.,4.,5.])
 assert s.shift(4).iloc[4]==1.
 assert s.rolling(4).mean().iloc[4]==3.5
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import pandas as pd` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `s`. Construct a labeled one-dimensional sequence; later arithmetic can align by labels.
-- Line 3: Check the independently stated condition `s.shift(4).iloc[4] == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check the independently stated condition `s.rolling(4).mean().iloc[4] == 3.5`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The result validates exact anchor arithmetic and records measured floating values. It does not establish that seasonal-naive will beat a fitted model or generalize to a different process.
-
-## Visualization
-```text
-explicit series recipe -> fixed origins -> allowed history -> naive / seasonal-naive -> saved horizon errors -> report
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-### Guided teaching lab
-
-```text
-48 constructed values -> repeated forecast origin
-  -> available history -> naive + seasonal-naive
-  -> same 20 future targets -> recorded errors + dependence limitations
-```
-
-Trace one input through these boundaries and name the state or evidence produced at each arrow.
-
-## Practical implications
-Document frequency, horizon, origin range and update policy. Add a regime break as a new experiment and inspect how the same baselines degrade.
-
-## Assumptions
-The synthetic period is exactly four and observations are regular. The project intentionally uses deterministic components to permit independent numerical checks.
-
-## Advantages
-No download or fitting is required and chronology is fully inspectable. Exact synthetic expectations make leakage and indexing tests strong.
-
-## Limitations
-Known periodic construction makes the task easier than real forecasting. It contains no label delay, missing dates or changing seasonal amplitude.
-
-## Common mistakes
-Using target-date values in features, reporting a seasonal average as seasonal-naive, tuning on the final origins and calling the generated series real demand overstate evidence.
-
-### Guided teaching lab
-
-A shifted seasonal observation is not a rolling average. Overlapping errors are dependent. Future labels or realized exogenous variables cannot enter an origin’s features.
-
-## Comparison with alternatives
-ARIMA and learned lag models estimate dynamics; naive baselines require almost no training. All must use the same origins and horizon for a meaningful comparison.
-
-## Coding exercises
-Change slope from 0.2 to 0.5. Answer: seasonal-naive error becomes two under the unchanged four-step pattern. Rerun and record the actual result.
-
-### Guided teaching lab
-
-Change trend slope to 0.5. Hint 1: the seasonal offset still cancels. Hint 2: multiply slope by four. Worked solution: seasonal-naive absolute error two at each origin under this constructed recipe. Run the actual command to record measured aggregates; do not confuse its deterministic fixture with a production forecast.
-
-## Mathematical exercises
-What if the seasonal period is chosen incorrectly? Answer: the repeating component no longer cancels at the anchor, so error includes seasonal mismatch as well as trend.
-
-## Quiz with answer explanations
-Can a seasonal-naive forecast use the future observation one period after the origin? A: yes; B: no. Answer B. Its anchor must be available at prediction time.
-
-## Real-world mini-project
-Deliver the complete baseline runner, per-origin prediction table, actual MAE and a chronology test. Extend with a fitted model, release delays and a separate real-data protocol only after documenting provenance.
-
-## Interview questions
-Why save origin and horizon? Answer: they define information and scoring alignment. Why a baseline with exact synthetic error? Answer: it independently checks the evaluation pipeline.
-
-## Revision summary
-Forecast portfolios should prove information boundaries before modeling complexity. Exact synthetic baselines are useful checks with limited real-world claims.
-
-## Further reading
-- [Forecasting accuracy](https://otexts.com/fpp3/accuracy.html).
-- [Pandas shift](https://pandas.pydata.org/docs/reference/api/pandas.Series.shift.html).

@@ -4,48 +4,220 @@ title: "Statsmodels"
 status: published
 ---
 
-# Statsmodels
-
-## Introduction
-Statsmodels supports statistical model estimation and inference. Fit an ordinary least-squares line while distinguishing fitted coefficients, residuals and assumptions required for inferential claims.
-
-## Learning objectives
-- `data-tools-statsmodels-apply`: apply tools statsmodels to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Statsmodels
 
-## Why the concept exists
-Write an OLS specification and coefficient audit with explicit design columns and assumptions. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+A regression can predict a number, but sometimes we also need to estimate an association, examine residuals and quantify uncertainty. Statsmodels is a statistical modelling library that exposes coefficients, standard errors, tests and diagnostics. These outputs depend on the statistical assumptions and the way the design matrix was built; a successful call is not proof of causality.
 
-## Real-world motivation
-Write an OLS specification and coefficient audit with explicit design columns and assumptions.
+## Learning objectives
 
-## Intuitive explanation
-The design matrix describes the model you chose; fitting finds coefficients that minimize its squared residuals.
+- Formulate ordinary least squares (OLS) with and without an intercept.
+- Derive a simple regression slope and intercept and compare a manual solution to Statsmodels.
+- Distinguish residual variation, confidence intervals for a conditional mean and prediction intervals for new observations.
+- Interpret coefficients and diagnose rank deficiency, heteroskedasticity and correlated errors.
 
-### Guided teaching lab
+Prerequisites: DataFrames and basic algebra. Examples require NumPy, pandas and Statsmodels; use native Python. We use small synthetic fixtures to check calculations, not to claim empirical findings.
 
-A regression design matrix is a table of the quantities the model multiplies by coefficients. An intercept needs its own constant-one column when using this numeric OLS interface.
+## 1. The model and the fitted line
 
-## Detailed theory
-sm.OLS(y, X) does not automatically add an intercept to a supplied numeric design matrix. add_constant creates the intercept column when appropriate. fit returns a results object with parameters, residuals, predictions and inferential summaries. A perfect fit on three constructed points is an algebra check, not evidence of generalization. Classical standard errors rely on assumptions about the error process; correlated errors, heteroskedasticity and model misspecification can invalidate simple inference. Robust covariance options address particular covariance assumptions rather than making every causal interpretation valid. Formula APIs provide named model specifications, but categorical encoding and missing-row handling still need review. Verify response/design alignment and model rank before interpreting coefficient signs. Distinguish confidence intervals for conditional means from prediction intervals for new observations; they quantify different uncertainty.
+Consider four observations relating practice hours $x$ to score $y$:
 
-### Guided teaching lab
+| x | y |
+|---:|---:|
+| 0 | 2 |
+| 1 | 3 |
+| 2 | 6 |
+| 3 | 7 |
 
-add_constant makes the design columns [one,x]. OLS.fit minimizes squared residuals and returns a results object; params and resid are learned outputs. A perfect synthetic fit checks algebra, not uncertainty estimates or future accuracy. Model rank and error assumptions must be considered before interpreting inferential summaries.
+The statistical model $y_i=\beta_0+\beta_1 x_i+\epsilon_i$ describes a conditional mean line plus an error term. The fitted value is $\hat y_i=b_0+b_1x_i$, where $b_0,b_1$ estimate the unknown coefficients. A residual is $e_i=y_i-\hat y_i$. OLS minimizes the sum of squared residuals:
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: At x=4 the line 1+2*x gives 9. With n=4 observations and a full-rank p=2 design, residual degrees of freedom are n-p=2.
+$$S(b_0,b_1)=\sum_i(y_i-b_0-b_1x_i)^2.$$
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+Taking derivatives and setting them to zero gives $\sum_i e_i=0$ and $\sum_i x_ie_i=0$. The first implies $b_0=\bar y-b_1\bar x$. Substituting into the second yields
 
-## Step-by-step derivation
+$$b_1=\frac{\sum_i(x_i-\bar x)(y_i-\bar y)}{\sum_i(x_i-\bar x)^2}.$$
+
+The denominator must be nonzero: there must be variation in x. Here $\bar x=1.5$, $\bar y=4.5$. Products of centered x and y are 3.75, 0.75, 0.75, 3.75, summing to 9. Centered x squares sum to 5. Thus $b_1=9/5=1.8$ and $b_0=4.5-1.8(1.5)=1.8$. Predictions are [1.8,3.6,5.4,7.2]; residuals [0.2,-0.6,0.6,-0.2]. Their sum is zero; the squared residual sum is $0.04+0.36+0.36+0.04=0.8$.
+
+```python
+x = [0,1,2,3]
+y = [2,3,6,7]
+xbar, ybar = sum(x)/len(x), sum(y)/len(y)
+num = sum((a-xbar)*(b-ybar) for a,b in zip(x,y))
+den = sum((a-xbar)**2 for a in x)
+slope = num/den
+intercept = ybar-slope*xbar
+pred = [intercept+slope*a for a in x]
+resid = [b-a for a,b in zip(pred,y)]
+print(f'Slope: {slope:.1f}; intercept: {intercept:.1f}')
+print('Residuals:', [round(v,1) for v in resid])
+print(f'SSE: {sum(v*v for v in resid):.1f}')
+```
+
+Expected output:
+
+```text
+Slope: 1.8; intercept: 1.8
+Residuals: [0.2, -0.6, 0.6, -0.2]
+SSE: 0.8
+```
+
+The slope describes the fitted change in score per additional practice hour, not the causal effect of giving someone one more hour. Other variables and selection may affect both practice and scores.
+
+## 2. Fit the same model using Statsmodels
+
+```python
+import numpy as np
+import statsmodels.api as sm
+x = np.array([0.,1.,2.,3.])
+y = np.array([2.,3.,6.,7.])
+X = sm.add_constant(x)
+result = sm.OLS(y, X, missing='raise').fit()
+print('Design rows:', X.tolist())
+print('Parameters:', result.params.round(1).tolist())
+print('Residuals:', result.resid.round(1).tolist())
+print(f'Degrees of freedom: {result.df_resid:.0f}')
+print(f'Prediction at x=4: {result.predict([[1.,4.]])[0]:.1f}')
+```
+
+Expected output:
+
+```text
+Design rows: [[1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 3.0]]
+Parameters: [1.8, 1.8]
+Residuals: [0.2, -0.6, 0.6, -0.2]
+Degrees of freedom: 2
+Prediction at x=4: 9.0
+```
+
+`sm.OLS(y,X)` takes the outcome first and design matrix second, unlike sklearn's `.fit(X,y)`. It does not automatically add an intercept to the numeric design API. `add_constant` creates a column of ones, so the first coefficient is the intercept. `missing='raise'` prevents silent processing of missing values in this fixture. The prediction at 4 extrapolates beyond the observed range [0,3]; algebraic validity is not evidence of predictive reliability.
+
+The formula interface is convenient for named variables, e.g. `statsmodels.formula.api.ols('score ~ hours', data=df).fit()`, and includes an intercept by default. Check categorical reference levels, missing rows and actual design columns. Use it only on trusted formula strings.
+
+## 3. Residual variance and uncertainty
+
+For a full-rank linear model with $n$ rows and $p$ estimated coefficients (including intercept), residual degrees of freedom are $n-p$. Here $n=4,p=2$. The conventional residual variance estimate is $s^2=\mathrm{SSE}/(n-p)=0.8/2=0.4$. Under independent, homoskedastic errors with correct conditional mean, the estimated slope standard error is $s/\sqrt{\sum_i(x_i-\bar x)^2}=\sqrt{0.4/5}\approx0.283$. Exact small-sample t intervals additionally require normal errors under the classical model. A confidence interval for a conditional mean quantifies uncertainty in the line's estimated mean; a prediction interval adds variation of a new outcome around that mean. The latter is generally wider under the same model.
+
+```python
+import numpy as np
+import statsmodels.api as sm
+x = np.array([0.,1.,2.,3.])
+y = np.array([2.,3.,6.,7.])
+fit = sm.OLS(y, sm.add_constant(x)).fit()
+frame = fit.get_prediction([[1.,1.5]]).summary_frame(alpha=0.05)
+mean_width = frame['mean_ci_upper'].iloc[0]-frame['mean_ci_lower'].iloc[0]
+obs_width = frame['obs_ci_upper'].iloc[0]-frame['obs_ci_lower'].iloc[0]
+print(f'Residual variance: {fit.mse_resid:.1f}')
+print(f'Slope standard error: {fit.bse[1]:.3f}')
+print(f'Mean at x=1.5: {frame["mean"].iloc[0]:.1f}')
+print('Prediction interval wider:', bool(obs_width > mean_width))
+```
+
+Expected output:
+
+```text
+Residual variance: 0.4
+Slope standard error: 0.283
+Mean at x=1.5: 4.5
+Prediction interval wider: True
+```
+
+The small sample is for arithmetic only; reliable inference requires a defensible sampling process, sufficient data, plausible model and appropriate error assumptions. A 95% confidence procedure has long-run coverage under its assumptions, not a claim that a particular fixed parameter moves randomly into a realized interval with 95% probability.
+
+## 4. Inspect residuals and model assumptions
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import statsmodels.api as sm
+import matplotlib.pyplot as plt
+x = np.array([0.,1.,2.,3.]); y = np.array([2.,3.,6.,7.])
+fit = sm.OLS(y, sm.add_constant(x)).fit()
+fig, ax = plt.subplots()
+ax.scatter(fit.fittedvalues, fit.resid)
+ax.axhline(0, color='black', linewidth=1)
+ax.set(xlabel='Fitted score', ylabel='Residual (score units)', title='Residuals versus fitted values')
+print('Rows:', len(fit.resid))
+print('Residual sum near zero:', bool(abs(fit.resid.sum()) < 1e-10))
+plt.show()
+```
+
+Expected output:
+
+```text
+Rows: 4
+Residual sum near zero: True
+```
+
+Look for systematic curvature (mean misspecification), fan-shaped residuals (nonconstant variance), dependence over time, extreme leverage and influential observations. With four rows, these diagnostics are not decisive. For real data, nonconstant variance can motivate heteroskedasticity-consistent covariance estimates such as `fit.get_robustcov_results(cov_type='HC3')`; this adjusts estimated standard errors, not the fitted mean or causal validity. Clustered and time-dependent errors require different covariance assumptions. Check rank and feature collinearity: if two columns are exact copies, coefficients are not separately identified, even if the solver returns a solution using a generalized inverse.
+
+## 5. A model without intercept
+
+If the scientific relationship passes through zero, a no-intercept model can be defensible. The fixture $y=3x$ gives slope 3. Forcing zero intercept in the earlier example would instead distort the line because the intercept was 1.8.
+
+```python
+import numpy as np
+import statsmodels.api as sm
+X = np.array([[1.],[2.],[3.]])
+y = np.array([3.,6.,9.])
+fit = sm.OLS(y, X).fit()
+print('Coefficient:', fit.params.round(3).tolist())
+print('Zero prediction:', round(float(fit.predict([[0.]])[0]), 3))
+```
+
+Expected output:
+
+```text
+Coefficient: [3.0]
+Zero prediction: 0.0
+```
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Center x and y, then compare their cross-products with the squared x deviations. Before interpreting fitted parameters, inspect the first design column; adding a column of ones changes the model.
+
+**Numerical.** On $x=[0,1,2,3]$, $y=[1,3,5,7]$, the means are 1.5 and 4. Centered cross-product sum is 10 and x-square sum is 5, giving slope 2 and intercept 1. At x=4, predict 9. Residuals are zero. This noiseless fixture checks the API but does not establish future performance or meaningful p-values.
+
+**Coding.** Verify that slope and intercept with an explicit design match the perfect line.
+
+```python
+import numpy as np
+import statsmodels.api as sm
+x = np.arange(4, dtype=float)
+fit = sm.OLS(1+2*x, sm.add_constant(x)).fit()
+print(fit.params.round(6).tolist())
+print(round(float(fit.predict([[1.,4.]])[0]), 6))
+```
+
+Expected output:
+
+```text
+[1.0, 2.0]
+9.0
+```
+
+**Debugging.** An analyst forgets `add_constant` and reports the first parameter as intercept. The first column actually contains x, so the parameter is slope. Inspect the design matrix and build the correct model. Never insert a column of ones into the target.
+
+**Applied.** A study compares sales and advertising in stores over time. Observations within stores and across weeks may be dependent; omitted demand and seasonality may confound associations. Define the inferential target, include relevant predictors, choose a covariance method for the design, check residuals and report limitations. For a prediction goal, separately use a temporal or group-aware held-out evaluation. Neither an OLS p-value nor a training R-squared is a deployment metric.
+
+**Interview.** Contrast Statsmodels and Scikit-learn. Both fit numerical models; Statsmodels emphasizes statistical inference and diagnostics, whereas sklearn's estimator API emphasizes predictive pipelines and evaluation. Neither decides the data-generating assumptions or validates the split automatically.
+
+## References
+
+[Statsmodels OLS API](https://www.statsmodels.org/stable/generated/statsmodels.regression.linear_model.OLS.html), [regression examples](https://www.statsmodels.org/stable/examples/notebooks/generated/ols.html), [robust covariance](https://www.statsmodels.org/stable/generated/statsmodels.regression.linear_model.RegressionResults.get_robustcov_results.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-statsmodels-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 At x=4 the line 1+2*x gives 9. With n=4 observations and a full-rank p=2 design, residual degrees of freedom are n-p=2. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
 ### Guided mathematical steps
@@ -66,15 +238,21 @@ $$\widehat y(4)=1+2(4)=9$$
 
 $$\mathrm{df}_{\mathrm{resid}}=n-\mathrm{rank}(X)=4-2=2$$
 
-## Solved numerical example
+### Solved numerical example
+
 At x=4 the line 1+2*x gives 9. With n=4 observations and a full-rank p=2 design, residual degrees of freedom are n-p=2.
 
 ### Guided teaching lab
 
 For x=[1,2,3,4], y=1+2*x is [3,5,7,9]. Parameters [1,2] multiply [one,x] and reproduce every target. The independent prediction row [1,4] gives nine. Four observations minus two independent fitted coefficients leave two residual degrees of freedom.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np, statsmodels.api as sm
@@ -87,27 +265,6 @@ np.testing.assert_allclose(result.resid, np.zeros(4), atol=1e-12)
 assert design.shape == (4,2)
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np, statsmodels.api as sm` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `y`. This expression uses `add` on `1` and `2 * x`; grouping and shapes determine the mathematical operation.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `design`. Call `sm.add_constant` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `result`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 8: Check the independently stated condition `design.shape == (4, 2)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Statsmodels emphasizes statistical results; scikit-learn emphasizes estimator/pipeline workflows. Both require an appropriate evaluation design. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 import numpy as np, statsmodels.api as sm
 design = sm.add_constant(np.array([0.,1.,2.,3.]))
@@ -117,103 +274,9 @@ np.testing.assert_allclose(prediction, [9.], atol=1e-12)
 assert fit.df_resid == 2
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np, statsmodels.api as sm` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `design`. Call `sm.add_constant` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `fit`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `prediction`. Apply the fitted prediction rule to these rows without learning from their targets.
-- Line 5: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 6: Check the independently stated condition `fit.df_resid == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The fitted intercept is approximately 1 and slope approximately 2. Four observations and two fitted parameters leave two residual degrees of freedom.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-At x=4 the line 1+2*x gives 9. With n=4 observations and a full-rank p=2 design, residual degrees of freedom are n-p=2. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Write an OLS specification and coefficient audit with explicit design columns and assumptions. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-The design matrix describes the model you chose; fitting finds coefficients that minimize its squared residuals. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-This lesson validates algebraic behavior, not statistical inference on real data. Tiny noiseless examples do not support meaningful significance claims.
-
-## Common mistakes
-Avoid treating a fitted association as causal, forgetting an intercept, or interpreting a perfect toy fit as an external evaluation.
-
-### Guided teaching lab
-
-Supplying only x does not add an intercept automatically. Do not treat a zero residual on constructed data as evidence of generalization or causal validity. Check response/design alignment and use suitable validation data.
-
-## Comparison with alternatives
-Statsmodels emphasizes statistical results; scikit-learn emphasizes estimator/pipeline workflows. Both require an appropriate evaluation design.
-
-## Coding exercises
-Fit a no-intercept model only when its intended relationship passes through zero.
-
-Answer: Supply one feature column without add_constant and verify a constructed proportional relationship.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 import numpy as np, statsmodels.api as sm
 x = np.array([[1.],[2.],[3.]])
 fit = sm.OLS(np.array([3.,6.,9.]), x).fit()
 np.testing.assert_allclose(fit.params, [3.], atol=1e-12)
 ```
-
-### Guided teaching lab
-
-Predict at x=5 using the same fitted design. Hint 1: retain the intercept column. Hint 2: the prediction row is [1,5], not [5]. Worked solution: 1*1+5*2=11. For the separate proportional exercise y=3*x, a one-column no-intercept model correctly learns three; do not remove an intercept from an arbitrary real relationship merely to simplify code.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np, statsmodels.api as sm` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `fit`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 4: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: At x=4 the line 1+2*x gives 9. With n=4 observations and a full-rank p=2 design, residual degrees of freedom are n-p=2.
-
-Answer: At x=4 the line 1+2*x gives 9. With n=4 observations and a full-rank p=2 design, residual degrees of freedom are n-p=2. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Does OLS automatically add an intercept to every numeric X? A: yes; B: no.
-
-Answer B. The numeric design API uses the columns supplied; add a constant deliberately when the model needs one.
-
-## Real-world mini-project
-Write an OLS specification and coefficient audit with explicit design columns and assumptions. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Avoid treating a fitted association as causal, forgetting an intercept, or interpreting a perfect toy fit as an external evaluation. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Statsmodels supports statistical model estimation and inference. Fit an ordinary least-squares line while distinguishing fitted coefficients, residuals and assumptions required for inferential claims. Remember the checked outcome: The fitted intercept is approximately 1 and slope approximately 2. Four observations and two fitted parameters leave two residual degrees of freedom. The main caution is: This lesson validates algebraic behavior, not statistical inference on real data. Tiny noiseless examples do not support meaningful significance claims.
-
-## Further reading
-- [Statsmodels OLS](https://www.statsmodels.org/stable/generated/statsmodels.regression.linear_model.OLS.html).

@@ -1,61 +1,189 @@
 ---
 id: nlp-generative-tokenization-and-n-grams
-title: "Tokenization and N-grams: boundaries define the model input"
+title: "Tokenization and N-grams"
 status: published
 ---
 
-# Tokenization and N-grams: boundaries define the model input
-
-## Introduction
-Tokenization converts a string into a sequence of units and identifiers. N-grams then describe consecutive groups of units. Token boundaries affect vocabulary size, context length, model compatibility and what patterns a learner can observe.
-
-## Learning objectives
-- `nlp-generative-tokenization-and-n-grams-apply`: construct word and character N-grams, explain subword merging and preserve a fixed token-to-ID contract.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `python-strings`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Tokenization and N-grams
 
-## Why the concept exists
-Numerical models do not consume abstract words directly. They require a reproducible conversion from text to discrete or vector representations. A vocabulary learned on training data provides stable feature coordinates.
+## 1. Why boundaries matter
 
-## Real-world motivation
-Phrase features such as not good can help a lexical sentiment model distinguish a negated phrase from a positive word. A language model uses a trained tokenizer whose IDs must match the embedding rows in its checkpoint.
+A model processes numbers, not abstract words. Tokenization decides what units a string becomes and assigns each unit an integer ID. A token might be a word, character, byte or learned subword. The same sentence can produce different token counts and IDs under different tokenizers. This affects feature columns, embedding lookups, context budget and whether a model can handle unfamiliar strings.
 
-## Intuitive explanation
-A tokenizer chooses the pieces in a sentence. N-grams slide a window over those pieces. Subword tokenization chooses smaller reusable pieces so unfamiliar words need not become entirely unknown.
+For `not very good`, word tokens retain a short ordered sequence; character units reveal spelling and punctuation but create longer sequences. Word-level vocabularies may be large and need unknown-token handling. Subword models reuse frequent pieces instead of requiring every word in a dictionary. No segmentation method is universally best. Whitespace splitting is a useful baseline, not adequate linguistic segmentation for every language or technical domain.
 
-### Guided teaching lab
+## 2. N-grams: sliding windows over a sequence
 
-Tokenization chooses the pieces a model sees. An N-gram is a local ordered window of those pieces; changing boundaries changes the available features.
+Given token sequence $u_0,\ldots,u_{T-1}$ of length $T$, an n-gram of positive integer width $n$ is the contiguous tuple $(u_i,\ldots,u_{i+n-1})$. For a full window, the last index must not exceed $T-1$. Therefore $i+n-1\le T-1$ gives $i\le T-n$. Since starts begin at zero, the count is
 
-## Detailed theory
-Whitespace splitting is transparent but handles punctuation, languages without spaces and technical tokens poorly. Word-level vocabularies can grow large and need unknown-token behavior. Character tokenization has a small alphabet but longer sequences. Subword methods such as byte-pair encoding learn merges over common symbol pairs; exact rules, normalization and byte handling depend on the tokenizer. Training a tokenizer is distinct from applying a frozen tokenizer. Special tokens, beginning/end markers and padding IDs are part of the contract. N-gram extraction must not cross unrelated document boundaries. Overlapping windows share tokens and therefore are not statistically independent observations.
+$$
+N_n=\max(0,T-n+1).
+$$
 
-### Guided teaching lab
+For `not very good`, length 3, unigrams are `not`, `very`, `good`; bigrams are `not very` and `very good`; trigram is `not very good`. Four-grams: none. Two five-token documents contain $2(5-2+1)=8$ bigrams, not nine: windows must not cross unrelated documents. Overlapping windows share observations and are not independent samples. An N-gram *feature* counts occurrences or indicates presence; an N-gram *language model* estimates conditional probabilities from context counts.
 
-A word bigram preserves one local order relationship, while unigram counts do not. Character and subword boundaries follow different rules. The scratch implementation validates a positive integer length and slides only within one supplied token sequence. Production tokenizer vocabulary and special tokens must match the checkpoint.
+### Pure Python: extract within-document windows and count transitions
 
-## Mathematical formulation
-For a sequence of T tokens and N-gram width n, the number of contiguous windows is $\max(0,T-n+1)$ when $n\geq1$. A vocabulary maps a token u to integer ID $v(u)$; embedding lookup selects row $E_{v(u)}$.
+Standard library only. Check positive integer width explicitly. Tokenization is supplied by `split` for this simple fixture. `Counter` counts observed bigrams across separate documents, not a flattened corpus. Then estimate the probability of the next token given `very` with unsmoothed maximum likelihood.
 
-## Explanation of every symbol
-T is sequence length, n the window width, u one token, v the fixed token-to-ID map and E an embedding matrix. IDs identify rows; their numeric differences do not represent semantic distances.
+```python
+from collections import Counter
+def ngrams(tokens,n):
+    if type(n) is not int or n<1:raise ValueError('positive integer width required')
+    return [tuple(tokens[i:i+n]) for i in range(max(0,len(tokens)-n+1))]
+words='not very good'.split()
+for n in range(1,5):print(n,ngrams(words,n))
+print('character trigrams',ngrams(list('abcd'),3))
+docs=['very good','very good','very bad','not good']
+counts=Counter(g for doc in docs for g in ngrams(doc.split(),2))
+context_count=sum(v for (a,b),v in counts.items() if a=='very')
+print('bigram counts',dict(sorted(counts.items())))
+print('P(good | very)',round(counts['very','good']/context_count,6))
+```
 
-## Step-by-step derivation
+**Expected output (verified locally):**
+
+    1 [('not',), ('very',), ('good',)]
+    2 [('not', 'very'), ('very', 'good')]
+    3 [('not', 'very', 'good')]
+    4 []
+    character trigrams [('a', 'b', 'c'), ('b', 'c', 'd')]
+    bigram counts \{('not', 'good'): 1, ('very', 'bad'): 1, ('very', 'good'): 2\}
+    P(good | very) 0.666667
+
+`very` has three outgoing transitions; two lead to `good`, so probability is $2/3$. For bigram counts $c(a,b)$, the maximum-likelihood estimate is $P(b\mid a)=c(a,b)/\sum_v c(a,v)$ when denominator is positive. An unseen transition gets zero, causing trouble when scoring sequences. With add-one smoothing and a fixed target vocabulary of size $V$, probability becomes $(c(a,b)+1)/(\sum_v c(a,v)+V)$. For target vocabulary `(good,bad)` and context `very`, smoothed probabilities are $3/5$ and $2/5$. This intentionally tiny vocabulary excludes other possible tokens; realistic vocabularies need documented boundary/unknown tokens and smoothing. A learned neural tokenizer is not itself a language model.
+
+## 3. Vocabulary IDs and embeddings
+
+A fixed vocabulary $v$ maps each known token $u$ to an ID $v(u)\in\{0,\ldots,V-1\}$, where $V$ is vocabulary size. If the embedding matrix $E\in\mathbb R^{V\times d}$ has width $d$, token representation is row $E_{v(u)}$. IDs are lookup addresses, not ordinal semantic scores. Changing the IDs without permuting corresponding learned rows destroys the model contract. Reserve special tokens such as padding, unknown or beginning/end according to the actual model specification; their IDs are not universal. Fit the vocabulary on training text, then freeze for validation and inference.
+
+Example: IDs `not=0, very=1, good=2` and hand-selected rows $(1,0),(0,1),(1,1)$. Sequence `not good` gives IDs $(0,2)$ and matrix rows $(1,0),(1,1)$ of shape $(2,2)$. These are arbitrary fixture rows, not learned semantic embeddings. Padding to equal length requires a separate padding ID and an attention/loss mask when appropriate.
+
+### NumPy and scikit-learn: inspect IDs and N-gram feature counts
+
+NumPy indexing selects rows, whereas CountVectorizer produces a sparse document-feature matrix. Here the library learns bigram columns from a fixed training sentence. An unknown bigram at inference produces no column. `CountVectorizer`'s default token pattern omits one-character words and treats punctuation as boundaries; inspect it before relying on it for technical strings.
+
+```python
+import numpy as np
+from sklearn.feature_extraction.text import CountVectorizer
+vocab={'not':0,'very':1,'good':2};E=np.array([[1.,0.],[0.,1.],[1.,1.]])
+ids=np.array([vocab[t] for t in ['not','good']]);print('IDs',ids.tolist(),'rows',E[ids].tolist())
+v=CountVectorizer(ngram_range=(2,2));X=v.fit_transform(['not very good'])
+print('features',v.get_feature_names_out().tolist(),'counts',X.toarray().tolist())
+print('unseen bigram',v.transform(['very bad']).toarray().tolist())
+print('analyzer',v.build_analyzer()('a C++ very good!'))
+```
+
+**Expected output (verified locally):**
+
+    IDs [0, 2] rows [[1.0, 0.0], [1.0, 1.0]]
+    features ['not very', 'very good'] counts [[1, 1]]
+    unseen bigram [[0, 0]]
+    analyzer ['very good']
+
+N-gram features count local ordered phrases but the document vector itself loses positions and longer order. The tiny `.toarray()` is for inspection only; do not densify huge sparse matrices. Character N-grams can be useful for spelling variation and languages where word boundaries are difficult; they still depend on a consistent Unicode policy.
+
+## 4. Subword tokenization: learn merge rules, then freeze them
+
+Byte-pair encoding (BPE) starts with smaller symbols and repeatedly merges frequently adjacent pairs. In a simplified word-boundary-aware version, each training word is a sequence of characters, and pair counts are weighted by its frequency. Replacing the most frequent pair creates a new symbol; later merges may join previously merged symbols. The exact tie-breaking rule, special markers, normalization and byte handling are tokenizer-specific. A production byte-level tokenizer may represent any UTF-8 byte sequence using a base alphabet rather than unknown whole words.
+
+For `low`, first merge `l` + `o` to `lo`; then `lo` + `w` to `low`. To see why frequency matters, train on words `low` (frequency 3), `lower` (2) and `new` (1). Initial pair `(l,o)` occurs five times and `(o,w)` also five. Choose lexicographic tie-breaking, so `(l,o)` wins. Replace in low/lower, making `(lo,w)` count five next, then merge to `low`. No pair crosses a word boundary in this fixture. At inference, apply the **learned merge order**, not newly computed frequencies from the query. Unknown characters require an explicit fallback in a real tokenizer.
+
+### Executable educational BPE trainer and inference
+
+This small pure-Python example is word-local character BPE with a deterministic tie rule. It deliberately omits byte fallback, end-of-word markers and special-token allocation, so it is not a checkpoint tokenizer. Pair replacement is left-to-right, nonoverlapping. The plot shows token counts under character and learned-merge rules. Matplotlib is needed only for the plot.
+
+```python
+from collections import Counter
+import matplotlib.pyplot as plt
+def merge(seq,pair):
+    out=[];i=0
+    while i<len(seq):
+        if i+1<len(seq) and tuple(seq[i:i+2])==pair:
+            out.append(seq[i]+seq[i+1]);i+=2
+        else:out.append(seq[i]);i+=1
+    return out
+corpus={'low':3,'lower':2,'new':1};encoded={w:list(w) for w in corpus};rules=[]
+for _ in range(3):
+    pairs=Counter()
+    for w,s in encoded.items():
+        for p in zip(s,s[1:]):pairs[p]+=corpus[w]
+    if not pairs:break
+    best=min(pairs,key=lambda p:(-pairs[p],p));rules.append(best)
+    print('merge',best,'weighted count',pairs[best])
+    encoded={w:merge(s,best) for w,s in encoded.items()}
+def tokenize(word):
+    s=list(word)
+    for p in rules:s=merge(s,p)
+    return s
+words=['low','lower','new','lowest']
+for w in words:print(w,'->',tokenize(w))
+idx=list(range(len(words)));plt.bar([i-.18 for i in idx],[len(w) for w in words],.36,label='characters');plt.bar([i+.18 for i in idx],[len(tokenize(w)) for w in words],.36,label='learned merges');plt.xticks(idx,words);plt.ylabel('units');plt.legend();plt.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    merge ('l', 'o') weighted count 5
+    merge ('lo', 'w') weighted count 5
+    merge ('e', 'r') weighted count 2
+    low -> ['low']
+    lower -> ['low', 'er']
+    new -> ['n', 'e', 'w']
+    lowest -> ['low', 'e', 's', 't']
+
+Training sees only corpus words. `lowest` is unseen but can reuse `low`; remaining characters are shown literally because the teaching fixture keeps any input character. A production tokenizer must encode those characters into a known base vocabulary or fallback mechanism. Note the third learned merge changes according to the exact tie rule; the printed rules make that policy reproducible. Token count trades off vocabulary size and sequence length. Do not assume a fixed words-to-tokens ratio: measure the actual tokenizer on the actual language/domain and include special tokens in budget.
+
+## 5. Practice and engineering
+
+**1. Counting.** A document contains 10 tokens. Number of trigrams? **Solution:** $10-3+1=8$. Two separate five-token documents contain $3+3=6$. Empty document gives zero.
+
+**2. Probability.** A context appears four times: next tokens x,x,x,y. With vocabulary x,y,z, unsmoothed distribution is $(3/4,1/4,0)$. Add-one smoothing gives $(4/7,2/7,1/7)$ because denominator adds three. It sums to one; avoid smoothing counts for unseen vocabulary entries outside the chosen support.
+
+**3. Debugging.** Rebuild token IDs from a new production batch while keeping the embedding matrix. **Solution:** rows now refer to possibly different tokens. Persist tokenizer vocabulary, merge ranks, normalization, special tokens and version together with checkpoint; verify a known input's IDs at load time.
+
+**4. Merge trace.** Apply learned pair `(a,b)` to characters `a b a b a`. **Solution:** scanning left-to-right gives `ab ab a`, not overlapping merges. If a later rule merges `(ab,ab)`, output `abab a`.
+
+**5. Feature choice.** Search error code `E-107` and sentiment phrase `not good`. **Solution:** an identifier-preserving analyzer or character N-grams may help exact-code matching, and word bigrams preserve short negation phrases. Compare against unigram features on a held-out, labeled corpus; inspect token boundaries and unknown-only queries. No representation alone proves task performance.
+
+**Interview:** How do tokenization and N-gram extraction differ? One defines units; the other slides over those units. Why freeze merges? They define the learned checkpoint's segmentation and ID contract. Why use subwords? Balance unknown coverage, vocabulary size and sequence length. Why not count overlapping windows across documents? They invent context that never existed.
+
+**Revision:** choose boundaries, count legal windows, distinguish IDs from vector geometry, fit tokenizer on training data and persist the exact inference contract.
+
+## References
+
+- [Hugging Face tokenizer summary](https://huggingface.co/docs/transformers/tokenizer_summary)
+- [Neural Machine Translation of Rare Words with Subword Units](https://aclanthology.org/P16-1162/)
+- [Scikit-learn text feature extraction](https://scikit-learn.org/stable/modules/feature_extraction.html#text-feature-extraction)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-tokenization-and-n-grams-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 A complete window can start at positions zero through T-n. Count those starts to get T-n+1; if n exceeds T there are no valid windows. For subword merging, count adjacent symbol-pair occurrences on training text, select a pair under an explicit tie rule, replace it and repeat. The resulting merge list must be saved for deterministic application.
 
-## Solved numerical example
+### Solved numerical example
+
 The tokens [not,very,good] contain three unigrams, two bigrams and one trigram. The bigrams are [not,very] and [very,good]. Starting with characters in low, merging l+o gives [lo,w]; a further merge lo+w gives [low]. This tiny example illustrates merging without claiming a trained production tokenizer.
 
 ### Guided teaching lab
 
 Tokens [not,very,good] give windows at starts zero and one: (not,very),(very,good). A trigram uses start zero only; length four produces no complete window. Character trigrams of abcd are abc and bcd.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The simple N-gram code receives an already-tokenized document and positive integer width. Word boundaries and unknown handling are chosen separately.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def ngrams(tokens,n):
@@ -66,22 +194,6 @@ assert ngrams(['one'],2)==[]
 assert ngrams([],1)==[]
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `ngrams(tokens, n)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Test `type(n) is not int or n < 1` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 3: Return `[tuple(tokens[i:i + n]) for i in range(max(0, len(tokens) - n + 1))]` to the caller and stop this function call; later statements in this call do not run.
-- Line 4: Check the independently stated condition `ngrams(['not', 'very', 'good'], 2) == [('not', 'very'), ('very', 'good')]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `ngrams(['one'], 2) == []`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check the independently stated condition `ngrams([], 1) == []`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 vocab = {'not': 0, 'very': 1, 'good': 2}
@@ -91,22 +203,6 @@ np.testing.assert_array_equal(E[ids], [[1.0, 0.0], [1.0, 1.0]])
 assert len(['not', 'very', 'good']) - 2 + 1 == 2
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `vocab`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `E`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `ids`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 5: Require the stated exact elementwise values and shape; this is a behavioral check.
-- Line 6: Check the independently stated condition `len(['not', 'very', 'good']) - 2 + 1 == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-CountVectorizer can expose exact word N-gram features. Its analyzer and token pattern are part of the feature definition.
-
 ```python
 from sklearn.feature_extraction.text import CountVectorizer
 v=CountVectorizer(ngram_range=(2,2))
@@ -114,73 +210,3 @@ x=v.fit_transform(["not very good"])
 assert v.get_feature_names_out().tolist()==["not very","very good"]
 assert x.toarray().tolist()==[[1,1]]
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from sklearn.feature_extraction.text import CountVectorizer` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `v`. Call `CountVectorizer` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `x`. Learn transformation state and apply it to the same permitted training input.
-- Line 4: Check the independently stated condition `v.get_feature_names_out().tolist() == ['not very', 'very good']`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `x.toarray().tolist() == [[1, 1]]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The checks establish window counts, deterministic IDs and learned phrase-feature names. Embedding rows are manually assigned for the demonstration and carry no learned semantics.
-
-## Visualization
-```text
-text -> boundary rules -> tokens -> fixed vocabulary IDs -> embeddings / N-gram features
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Save tokenizer files and special-token configuration with model artifacts. Measure actual token lengths for the chosen language and text type rather than assuming a fixed words-to-tokens ratio.
-
-## Assumptions
-The simple N-gram code receives an already-tokenized document and positive integer width. Word boundaries and unknown handling are chosen separately.
-
-## Advantages
-N-grams capture local order cheaply; subwords reduce whole-word unknowns and share representations across related forms.
-
-## Limitations
-N-gram vocabularies can grow rapidly and miss long-range meaning. Subword pieces are not necessarily meaningful linguistic units.
-
-## Common mistakes
-Refitting vocabulary at inference, confusing token IDs with ordinal meaning, merging across document boundaries and truncating before accounting for special tokens can silently corrupt inputs.
-
-### Guided teaching lab
-
-Overlapping N-grams are not independent observations. A whitespace splitter is not a universal tokenizer for punctuation or unspaced languages. Do not train a tokenizer on the evaluation corpus when its vocabulary is learned state.
-
-## Comparison with alternatives
-Word N-grams are interpretable local phrases. Character N-grams tolerate some spelling variation. Learned subwords align vocabulary size with sequence-length tradeoffs.
-
-## Coding exercises
-Extract character trigrams from abcd. Answer: abc and bcd. Keep spaces explicitly if the chosen representation treats them as characters.
-
-### Guided teaching lab
-
-Process documents [red,car] and [blue,sky] separately. Hint 1: document boundaries are meaningful. Hint 2: do not concatenate before extracting bigrams. Worked solution: keep (red,car) and (blue,sky); (car,blue) would be an invented cross-document relation. Test n=0 rejection and n exceeding length returning an empty list.
-
-## Mathematical exercises
-How many bigrams are in ten tokens? Answer: nine within one document. Two five-token documents yield eight total because no window crosses their boundary.
-
-## Quiz with answer explanations
-Is token ID 20 semantically twice token ID 10? A: yes; B: no. Answer B. IDs are lookup addresses, not numerical semantic measurements.
-
-## Real-world mini-project
-Compare word unigrams, word bigrams and character trigrams on a local authored spelling-variation corpus. Deliver feature counts, unknown behavior and train-only vocabulary tests. Preserve document boundaries and label synthetic data clearly.
-
-## Interview questions
-Why pair a tokenizer with its checkpoint? Answer: embedding rows were learned for specific IDs. Why can two tokenizers produce different context use? Answer: their segmentation and special-token rules differ.
-
-## Revision summary
-Token boundaries and ID mappings are model contracts. N-gram counts follow valid within-document windows, while subword vocabularies trade sequence length against vocabulary size.
-
-## Further reading
-- [Hugging Face tokenizer summary](https://huggingface.co/docs/transformers/tokenizer_summary).
-- [Scikit-learn text features](https://scikit-learn.org/stable/modules/feature_extraction.html#text-feature-extraction).

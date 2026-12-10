@@ -1,0 +1,301 @@
+---
+id: evaluation-train-validation-test-splitting
+title: "Train-validation-test splitting"
+status: published
+---
+
+# Train-validation-test splitting
+
+## Introduction
+A split is an information boundary for the complete learning procedure. Independent evaluation is meaningful only when neither its outcomes nor its fitted statistics were used to construct the predictor.
+
+## Learning objectives
+- `evaluation-train-validation-test-splitting-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ml-foundations-training-validation-and-testing`, `eda-data-leakage`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Conditional on a frozen predictor, representative independent test losses estimate its risk.
+
+## Real-world motivation
+Compare row-random and group-disjoint splitting on an explicitly duplicated Iris teaching table; keep the original flower identity as a group key, never a predictor.
+
+## Intuitive explanation
+Choose a recipe on development data, then assess the frozen recipe on genuinely new cases. Splitting rows is insufficient when the same person, device or future event occurs on both sides.
+
+Think of practice questions, mock questions used to choose a study method, and a sealed final paper opened only once. Validation scores guide model choices, including feature selection and thresholds. Test data cannot guide those choices. Even a fitted preprocessing statistic can leak information: computing the mean of all rows before splitting reveals part of the held-out distribution.
+
+## Detailed theory
+Conditional on a frozen predictor, representative independent test losses estimate its risk. A random split assumes exchangeable deployment cases; grouped and chronological designs answer different questions. Stratification preserves approximate class proportions but does not ensure independence or remove temporal leakage.
+
+### Decide the sampling unit first
+
+| Deployment question | Boundary | Main leakage risk |
+|---|---|---|
+| New independent flowers | Independent rows, possibly stratified | Replicated measurements |
+| New customers | Entire customer groups | Recognition of known individuals |
+| Next month's demand | Chronology, label maturity and gap if required | Future regimes and unavailable labels |
+
+A holdout estimates the risk of a frozen fitted pipeline, including its transformations. Reserve final test rows first. On remaining development data, tune using validation only, then refit the selected recipe on train plus validation. A single score has sampling uncertainty; a bigger holdout trades fitting data for precision. The ratio is a design decision, not a universal rule. Row disjointness is necessary but not sufficient when entities repeat. A nearest-neighbor classifier may memorize another measurement of the same entity. Grouped validation estimates performance on new entities rather than new observations of known entities. For a prediction task about already-known customers, a chronological within-customer protocol may be appropriate instead; state the target deployment population.
+
+## Mathematical formulation
+$\hat R_V=m^{-1}\sum_{i\in V}\ell(f_T(x_i),y_i)$; $E[\hat R_V\mid f_T]=R(f_T)$ under independent relevant sampling.
+
+## Explanation of every symbol
+T is training indices, V evaluation indices, m evaluation size, f the complete fitted pipeline, loss ell a per-case cost and R expected deployment loss.
+
+## Step-by-step derivation
+1. Freeze T and every modeling decision to obtain $f_T$.
+
+2. For independent evaluation case i, $E[\ell(f_T(X_i),Y_i)\mid f_T]=R(f_T)$.
+
+3. Sum these expectations and divide by m to get the risk identity.
+
+4. If V selects the predictor, the conditioning assumption fails: the selected score has consumed evaluation noise.
+
+### Why choosing the lowest noisy test score is optimistic
+
+**Step 1.** For two equally good fixed predictors j=1,2, true loss is R. Independent estimation errors epsilon take values +a and -a with equal probability, with a positive and R at least a.
+
+$$
+\widehat R_j=R+\varepsilon_j
+$$
+
+**Step 2.** Each fixed predictor has an unbiased estimated risk in this toy noise model.
+
+$$
+E[\widehat R_j]=\tfrac12(R-a)+\tfrac12(R+a)=R
+$$
+
+**Step 3.** Only the case in which both errors are positive gives the higher minimum.
+
+$$
+P(\min_j\widehat R_j=R+a)=\tfrac14
+$$
+
+**Step 4.** Weight the two possible minima by their probabilities. Selection alone creates expected optimism.
+
+$$
+E[\min_j\widehat R_j]=\tfrac34(R-a)+\tfrac14(R+a)=R-\tfrac a2
+$$
+
+**Step 5.** Five percentage points of apparent improvement are noise selection, not a better model. Real estimation errors may be correlated.
+
+$$
+R=0.30,\ a=0.10\implies E[\min_j\widehat R_j]=0.25
+$$
+
+## Solved numerical example
+For ten indices, reserve 0 through 5 for fitting, 6 and 7 for selection, and 8 and 9 for final testing. The three sizes are 6, 2 and 2. An entity appearing in indices 1 and 8 would violate entity-level independence despite disjoint row indices.
+
+Five customers contribute 2, 2, 1, 3 and 2 rows. Assign A/B/C to training (5 rows), D to validation (3 rows), E to test (2 rows). Group proportions may differ from requested row proportions because a group is indivisible. Do not move part of a group solely to achieve round percentages.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+idx = np.arange(10)
+train, valid, test = idx[:6], idx[6:8], idx[8:]
+assert [len(train), len(valid), len(test)] == [6, 2, 2]
+assert set(train).isdisjoint(test)
+assert set(valid).isdisjoint(test)
+entity = np.array([0, 1, 2, 3, 4, 5, 6, 7, 1, 8])
+assert not set(entity[train]).isdisjoint(entity[test])
+```
+
+**Code walkthrough.** The index slices define roles without reading targets. The first assertions audit row-level sizes and separation. The final entity array deliberately repeats one subject; its failing separation condition exposes why a row-disjoint split can still leak identity.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–3: Create ten row IDs and slice them into three roles.
+- Lines 4–6: Audit sizes and row separation; also check train versus validation in a general split.
+- Lines 7–8: Use entity IDs to detect leakage despite disjoint row IDs.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The index vectors have lengths 6, 2 and 2; apply each index vector to every feature, label and metadata array. The ten-entry entity vector maps rows to customer identity. Compare sets of entity IDs rather than only row positions. A Boolean membership mask selects all rows for a chosen set of groups.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+X, y = load_iris(return_X_y=True)
+tr, te = train_test_split(np.arange(len(y)), stratify=y, test_size=.2, random_state=7)
+assert set(tr).isdisjoint(te)
+np.testing.assert_array_equal(np.bincount(y[te]), [10, 10, 10])
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Load bundled Iris and index-level split utilities.
+- Lines 5–5: Reserve a stratified 20% test; the other rows are development.
+- Lines 6–7: Verify separation and ten test rows per class.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Observe selection optimism and duplicated-row leakage
+
+Enumerate the exact hand fixture, then compare two split policies on artificially duplicated Iris rows. Identity is metadata, never a feature.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+from itertools import product
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split, GroupShuffleSplit
+from sklearn.neighbors import KNeighborsClassifier
+# Exact hand calculation in integer hundredths.
+mins=[min(30+a,30+b) for a,b in product([-10,10],repeat=2)]
+assert sum(mins)/4==25
+print('Winning losses in hundredths:',mins)
+# Duplicate each flower while keeping its original identity.
+X0,y0=load_iris(return_X_y=True)
+X,y=np.repeat(X0,2,axis=0),np.repeat(y0,2)
+g=np.repeat(np.arange(len(y0)),2); rows=np.arange(len(y))
+a,b=train_test_split(rows,test_size=.2,random_state=7,stratify=y)
+c,d=next(GroupShuffleSplit(n_splits=1,test_size=.2,random_state=7).split(X,y,g))
+shared=[]; scores=[]
+for name,tr,te in [('row random',a,b),('group disjoint',c,d)]:
+    shared.append(len(set(g[tr]) & set(g[te])))
+    model=KNeighborsClassifier(n_neighbors=1).fit(X[tr],y[tr])
+    scores.append(model.score(X[te],y[te]))
+    print(f'{name}: shared={shared[-1]}, accuracy={scores[-1]:.3f}')
+assert shared[0]>0 and shared[1]==0
+# Split the grouped development rows once more.
+i,j=next(GroupShuffleSplit(n_splits=1,test_size=.25,random_state=11).split(X[c],y[c],g[c]))
+parts=[c[i],c[j],d]; identities=[set(g[p]) for p in parts]
+assert not any(identities[i]&identities[j] for i in range(3) for j in range(i+1,3))
+assert sorted(np.concatenate(parts).tolist())==rows.tolist()
+print('Group-safe sizes:',[len(p) for p in parts])
+fig,ax=plt.subplots(1,2,figsize=(8,3.4)); labels=['Row random','Group disjoint']
+ax[0].bar(labels,shared);ax[0].set_ylabel('Shared flower IDs')
+ax[1].bar(labels,scores);ax[1].set(ylim=(0,1.05),ylabel='Held-out accuracy')
+fig.suptitle('Same duplicated Iris table; different split units');fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–10: Enumerate four equally likely errors and verify the independently derived expected winning loss.
+- Lines 11–16: Duplicate original feature and label rows, retain flower identity and form row and group splits.
+- Lines 17–23: Fit identical 1-NN recipes; measure overlap and accuracy separately.
+- Lines 24–29: Map relative development indices back to the full table and assert group disjointness and total coverage.
+- Lines 30–33: Plot overlap and accuracy on axes with their own units.
+
+**Observed output in the recorded environment.**
+
+```text
+Winning losses in hundredths: [20, 20, 20, 40]
+row random: shared=54, accuracy=1.000
+group disjoint: shared=0, accuracy=0.900
+Group-safe sizes: [180, 60, 60]
+```
+
+Any shared flower identities violate an unseen-flower contract, regardless of accuracy. Grouped splitting may change class proportions; audit those as well. The score difference on duplicated Iris is a fixture result, not a general estimate of leakage inflation.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare row-random and group-disjoint splitting on an explicitly duplicated Iris teaching table; keep the original flower identity as a group key, never a predictor.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Match the sampling unit, label horizon and feature availability to deployment. Fit imputers, vocabularies and scaling only on allowed training rows.
+
+## Advantages
+Random splits are economical for exchangeable cases.
+
+## Limitations
+Random splits are economical for exchangeable cases; group splits protect unseen-entity evaluation; time splits respect causality but can expose distribution shift rather than only estimation variance.
+
+## Common mistakes
+Fit scaling and other learned transformations inside training only. Audit group IDs as well as row IDs. Do not tune on a final test and still call it untouched. For temporal tasks enforce actual label and feature availability, not only event timestamps.
+
+## Comparison with alternatives
+Random splits are economical for exchangeable cases; group splits protect unseen-entity evaluation; time splits respect causality but can expose distribution shift rather than only estimation variance. **Computational cost:** Index shuffling and partitioning are O(n); grouped allocation also stores group membership.
+
+## Coding exercises
+Add a group-disjoint split to the toy table. Hint: Partition unique entity IDs first. Answer: Choose disjoint entity sets, select every row by its entity membership and assert disjoint group sets, not merely disjoint indices.
+
+## Mathematical exercises
+What happens if the best of two noisy test scores is reported? Hint: Compare minimum before versus after expectation. Answer: $E[\min_j\hat R_j]\le\min_jE[\hat R_j]$; adapting selection to the same test can create optimism.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: allocate 500 rows
+
+**Hint 1.** Apply 60%, 20%, 20%.
+
+**Hint 2.** A group must remain intact.
+
+**Worked solution.** Counts are 300, 100, 100. If an entity crosses partitions, row counts alone do not validate the experiment; split whole entities even if the exact ratio changes.
+
+### 2. Calculation: selection noise
+
+**Hint 1.** Use the four minima.
+
+**Hint 2.** True loss 0.40 and error magnitude 0.04.
+
+**Worked solution.** Minima 0.36, 0.36, 0.36, 0.44 average to 0.38. A fresh independent test estimates the chosen predictor without using those errors.
+
+### 3. Engineering: preprocessing and repeated subjects
+
+**Hint 1.** Identify all fitted operations.
+
+**Hint 2.** Group-split before fitting them.
+
+**Worked solution.** Reserve test groups. Tune grouped CV on development with imputation, scaling and model inside a Pipeline. Refit chosen recipe on development, evaluate held-out groups once, record group IDs and split indices and verify complete coverage.
+
+## Quiz with answer explanations
+Does stratification remove entity leakage?
+
+A: Yes
+
+B: No
+
+Answer: B. It balances labels but does not prevent the same entity crossing partitions.
+
+## Real-world mini-project
+Compare row-random and group-disjoint splitting on an explicitly duplicated Iris teaching table; keep the original flower identity as a group key, never a predictor. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does stratification remove entity leakage? Answer: It balances labels but does not prevent the same entity crossing partitions. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+A split is an information boundary for the complete learning procedure. Independent evaluation is meaningful only when neither its outcomes nor its fitted statistics were used to construct the predictor. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Identify the deployment unit, seal test, tune on development, refit the frozen recipe, and report the actual independent assessment.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/model_selection.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

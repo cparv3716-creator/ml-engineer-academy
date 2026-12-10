@@ -4,48 +4,212 @@ title: "Loops"
 status: published
 ---
 
-# Loops
-
-## Introduction
-Data cleaning and optimization repeatedly apply operations. You need control over iteration and termination before studying vectorization.
-
-## Learning objectives
-- Use for and while safely to aggregate measurements and stop iterative work. Objective ID: `python-loops-apply`.
-- Explain the expected output before running the example, then change one input and predict the effect.
-
-## Prerequisites
 Required lesson IDs: `python-conditions`.
 
-## Why the concept exists
-Data cleaning and optimization repeatedly apply operations. You need control over iteration and termination before studying vectorization.
+# Loops
 
-## Real-world motivation
-Scan sensor readings, skip None values and count usable readings before computing their mean. Use the result as a small auditable step in an ML workflow, and keep raw inputs available for investigation.
+## Introduction and objectives
 
-## Intuitive explanation
-A for loop visits items in an iterable. The example uses [2, 4, 6], a list literal containing three values in order; the collections lessons explain its full interface later. A while loop repeats while its condition stays true; you must make progress toward stopping.
+A model dataset may contain thousands of measurements. Writing one line per measurement is not practical. A loop repeats a block for each item or until a condition changes. Data cleaning, loss accumulation and iterative optimization all use the same fundamental pattern.
 
-### Guided teaching lab
+You know variables, comparisons and conditions. You will learn `for`, `while`, `range`, `enumerate`, `break`, `continue`, accumulation and termination. We use small list literals as iterable inputs; the later lists lesson teaches their full behavior.
 
-A loop is a sequence of visible state changes. Keep an accumulator outside the loop if it must remember previous items. Read a while condition before every iteration, not only at the start.
+## For loops: one item at a time
 
-## Detailed theory
-for name in iterable binds one item at a time. range(start, stop, step) describes integers excluding stop and returns a compact range object. break exits the nearest loop; continue skips to its next iteration. enumerate(iterable, start=0) yields index/value pairs. Avoid modifying the collection you are iterating. Accumulators usually start at an identity: 0 for addition and 1 for multiplication.
+A `for name in iterable:` statement gets successive values from an iterable (something that can be traversed) and binds the loop name for each pass. The indented body executes for that value. It stops automatically when the iterator is exhausted. `range(stop)` supplies integers from zero up to but not including stop. `range(start, stop, step)` permits other starts and nonzero steps, including negative steps. `range(2,9,3)` supplies 2,5,8; 11 would exceed the stop. A range stores a compact description rather than a list of every integer.
 
-### Guided teaching lab
+`enumerate(values, start=0)` supplies pairs of index and value, useful for reporting record positions. In `for index, value in enumerate(...)`, the two names receive the components of a pair. Do not rely on the final loop variable if the iterable could be empty: no assignment may occur. Do not remove items from a list while traversing it; construct a separate result or iterate a deliberate snapshot.
 
-The for loop obtains the next item from an iterator and binds its loop variables. enumerate supplies zero-based indices unless configured otherwise. The while loop has a separate progress invariant: dividing a positive error by two eventually reaches the chosen boundary here. A changing floating error in a real optimizer still needs an iteration cap and a finite-value policy.
+`continue` skips the remainder of the current body and proceeds to the next item. `break` exits the nearest enclosing loop. Loop `else` runs on normal exhaustion or a false while-condition, but not if `break` exits; it is useful for searches but optional. For nested loops, count how many inner iterations run for each outer iteration.
 
-## Mathematical formulation
-This is a programming lesson. Its relevant numerical or logical question is: For n records and one constant-cost operation per record, how does work scale? No unrelated calculus is required.
+## Accumulation and a trace
 
-## Explanation of every symbol
-Code names refer to the values shown in the example. `=` binds a name, `==` compares values, parentheses call functions or group expressions, and square brackets construct or index sequences. Topic-specific notation is explained in the theory above.
+Let x_i be the ith valid observation, S_k the sum after k valid observations, and c the valid count. Start with S_0 = 0, the additive identity. After one new observation:
 
-## Step-by-step derivation
+$$
+S_{k+1}=S_k+x_{k+1}.
+$$
+
+This recurrence maintains the invariant that S_k is exactly the sum of the first k valid observations (ignoring floating-point rounding for now). It holds initially because the empty sum is zero; the next update adds exactly the new observation. If a reading is missing, neither count nor sum changes. For readings 2, None, 4, 6:
+
+| Visited | Sum | Valid count |
+|---|---:|---:|
+| start | 0 | 0 |
+| 2 | 2 | 1 |
+| None | 2 | 1 |
+| 4 | 6 | 2 |
+| 6 | 12 | 3 |
+
+$$
+\bar{x}=S_c/c=12/3=4.
+$$
+
+The mean uses the count that contributed to the sum; dividing by 4 instead would incorrectly count the missing value. If c = 0, the mean is undefined. This lab assumes valid entries are finite numbers or None; external data must be validated separately.
+
+### Accumulate valid sensor readings
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+readings = [2, None, 4, 6]
+total = 0
+count = 0
+for index, value in enumerate(readings):
+    if value is None:
+        continue
+    total += value
+    count += 1
+    print(index, total, count)
+if count > 0:
+    print("mean:", total / count)
+else:
+    print("no valid readings")
+```
+
+**Expected stdout:**
+
+```text
+0 2 1
+2 6 2
+3 12 3
+mean: 4.0
+```
+
+Initialize the sum and count before iteration. Index 1 is missing, so `continue` skips both updates. Every other observation increments both. The final conditional prevents a zero denominator. Replace readings with `[None]` or `[]` and the result should be `no valid readings`.
+
+## While loops: repeat until a condition changes
+
+A `while condition:` tests the condition before every iteration. It may execute zero times. A safe iterative algorithm needs a stopping rule and progress toward it. Consider an idealized residual e_0 = 8 that is halved each step. After k steps, e_k = 8/2^k. To stop when e_k is at most 1:
+
+$$
+\frac{8}{2^k}\le 1\Rightarrow 2^k\ge 8=2^3\Rightarrow k\ge3.
+$$
+
+The smallest nonnegative integer k is 3. This toy recurrence is not a guarantee about a real optimizer. A real algorithm may stagnate or diverge; use a maximum iteration count and explicit failure status.
+
+```text
+step 0: 8   ########
+step 1: 4   ####
+step 2: 2   ##
+step 3: 1   #   stop (<= 1)
+```
+
+### Bounded while loop
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+error = 8.0
+steps = 0
+max_steps = 10
+while error > 1 and steps < max_steps:
+    error /= 2
+    steps += 1
+    print(steps, error)
+print("converged:", error <= 1)
+```
+
+**Expected stdout:**
+
+```text
+1 4.0
+2 2.0
+3 1.0
+converged: True
+```
+
+Both the residual and the step counter change. The first condition fails after three iterations. The second limits work even if a future change breaks the residual update. If `max_steps = 2`, the loop stops with residual 2 and `converged: False`. Avoid calling every termination convergence.
+
+## Work scales with iteration count
+
+For n items and a constant-cost body, a single traversal performs n visits (linear growth). Two nested loops each of length n perform n times n = n² visits (quadratic growth), unless an early exit or different bounds changes the count. For n=100, that is 100 versus 10,000 visits. Actual time also depends on operations, memory access and hardware. Prefer a built-in like `sum` when the operation is a simple reduction; NumPy is useful when data is a homogeneous numerical array and the work can be vectorized. It does not make a quadratic algorithm linear.
+
+### Compare native and array reductions
+
+**Requires:** numpy.
+
+```python
+import numpy as np
+values = [1, 2, 3]
+total = 0
+for x in values:
+    total += x * x
+print(total)
+print(sum(x * x for x in values))
+array = np.array(values)
+print(int(np.sum(array ** 2)))
+```
+
+**Expected stdout:**
+
+```text
+14
+14
+14
+```
+
+The explicit loop performs three squarings and additions. `sum` over a generator expression (a later topic) expresses the reduction directly. The NumPy version squares the numeric array elementwise, then reduces it; its fixed-width integer dtype can overflow for large integers, unlike ordinary Python ints. This small example is correctness evidence, not a speed benchmark.
+
+## Worked practice
+
+1. Predict `range(2, 9, 3)`. Hint: add the step until reaching the exclusive stop. Solution: 2, 5, 8; three values. `range(3,0,-1)` produces 3,2,1.
+2. Compute the sum of squares for [1,2,3]. Solution: initialize total to zero; add 1,4,9 in turn to obtain 1,5,14. The first and third versions in the preceding example implement the same calculation.
+3. Debug a `while error > 1:` loop that only prints error. Hint: does the condition change? Solution: update the residual and an iteration counter, and add a cap as in the bounded loop. For initial error 1 it should execute zero times.
+4. **ML mini-project:** count valid and missing values and produce a mean without altering the input. Hint: use a count for each category. This complete solution includes the empty case.
+
+### Worked data-quality exercise
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+for readings in [[2, None, 4], [None], []]:
+    valid = 0
+    missing = 0
+    total = 0
+    for value in readings:
+        if value is None:
+            missing += 1
+        else:
+            valid += 1
+            total += value
+    mean = total / valid if valid else None
+    print(valid, missing, mean)
+```
+
+**Expected stdout:**
+
+```text
+2 1 3.0
+0 1 None
+0 0 None
+```
+
+The inner loop maintains valid + missing equal to the number of processed records. The conditional expression computes a mean only when valid is nonzero. In a real pipeline, missingness policy and rejection of nonfinite values should be explicit; do not impute on evaluation data using its statistics.
+
+5. **Interview:** when would you use while rather than for? Solution: choose for for a known iterable; choose while for condition-dependent work such as convergence, a bounded retry or a search where the number of steps is not known ahead. Specify progress and termination. A for loop with `break` may also express a bounded search well.
+
+## Revision and references
+
+Initialize accumulators before looping. `range` excludes its stop. `continue` skips one iteration and `break` exits one loop. Maintain invariants; check empty cases and stop conditions. Use a simple built-in reduction when it expresses the same policy.
+
+- [Python control flow](https://docs.python.org/3/tutorial/controlflow.html)
+- [Built-in range and enumerate](https://docs.python.org/3/library/functions.html)
+- [NumPy sum](https://numpy.org/doc/stable/reference/generated/numpy.sum.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-loops-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Trace the input, evaluate the expression on the right of each assignment, then update the binding or object. At a branch choose the first matching block; at a loop repeat its body per visited item. The numerical reasoning for this lesson is: Linearly, O(n). Two nested loops each visiting n items perform n² iterations, O(n²).
 
-## Solved numerical example
+### Solved numerical example
+
 Question: For n records and one constant-cost operation per record, how does work scale?
 
 Solution: Linearly, O(n). Two nested loops each visiting n items perform n² iterations, O(n²).
@@ -54,8 +218,13 @@ Solution: Linearly, O(n). Two nested loops each visiting n items perform n² ite
 
 The running total begins at zero. For values 2,4,6 it becomes 2,6,12; the final index is two, not three. The while state (steps,error) follows (0,8),(1,4),(2,2),(3,1). Since the condition is error greater than one, the final one is not processed again. Expected printed lines are `12 2` and `3 1.0`.
 
-## Python implementation from scratch
-Run this complete block under Python 3. It has no third-party dependencies.
+### Assumptions
+
+Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 running_total = 0
@@ -69,104 +238,3 @@ while remaining_error > 1:
     completed_steps = completed_steps + 1
 print(completed_steps, remaining_error)
 ```
-
-Expected standard output:
-
-```text
-12 2
-3 1.0
-```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `running_total`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Visit `enumerate([2, 4, 6])` one item at a time, binding `(position, measurement)`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `running_total`. This expression uses `add` on `running_total` and `measurement`; grouping and shapes determine the mathematical operation.
-- Line 4: Write these values to standard output; print returns None rather than a transformed value.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `completed_steps`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `remaining_error`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 7: Repeat while `remaining_error > 1` is true. The body must make progress toward a stopping condition or use an intentional bound.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `remaining_error`. This expression uses `divide` on `remaining_error` and `2`; grouping and shapes determine the mathematical operation.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `completed_steps`. This expression uses `add` on `completed_steps` and `1`; grouping and shapes determine the mathematical operation.
-- Line 10: Write these values to standard output; print returns None rather than a transformed value.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy is unnecessary for this language feature. First learn the Python semantics here; compare numeric lists with typed arrays in `data-tools-broadcasting-and-vectorization`. Do not replace heterogeneous records with an array merely to use NumPy.
-
-## Professional library implementation
-The example uses Python's supported language and standard-library interfaces. sum is clearer for a simple sum. A loop is better when each step has distinct control flow. Vectorization is effective for large homogeneous numeric operations. For this lesson a third-party framework adds no useful abstraction.
-
-## Output interpretation
-The last index is 2 because indexing begins at zero. The while loop halves 8 three times, reaching its stopping boundary.
-
-## Visualization
-```text
-initialize → test → process → update → test → stop
-```
-Read the diagram alongside the example; reproduce each intermediate state on paper.
-
-## Practical implications
-Use for and while safely to aggregate measurements and stop iterative work. In a real pipeline, record the input contract and test the boundary conditions before processing a full dataset.
-
-## Assumptions
-Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
-
-## Advantages
-A for loop visits items in an iterable. The example uses [2, 4, 6], a list literal containing three values in order; the collections lessons explain its full interface later. A while loop repeats while its condition stays true; you must make progress toward stopping. Making these semantics explicit helps explain and debug the program rather than relying on trial and error.
-
-## Limitations
-sum is clearer for a simple sum. A loop is better when each step has distinct control flow. Vectorization is effective for large homogeneous numeric operations. The example demonstrates one bounded task; it does not validate arbitrary external input.
-
-## Common mistakes
-range(3) yields 0, 1, 2. A while loop whose condition never changes can run forever. A break exits only the innermost loop.
-
-### Guided teaching lab
-
-A counter records completed iterations; a zero-based last index records the final position. They are different. An empty iterable would never bind index, so do not read it without an empty-input policy.
-
-## Comparison with alternatives
-sum is clearer for a simple sum. A loop is better when each step has distinct control flow. Vectorization is effective for large homogeneous numeric operations.
-
-## Coding exercises
-1. `python-loops-coding`: Compute the sum of squared values in [1, 2, 3] using an explicit loop.
-2. `python-loops-debug`: Change one line in the example to trigger the mistake described above. Explain the cause and repair it. Preserve the original passing example.
-
-Worked solution for exercise 1: Start total = 0; for each x add x * x; the result is 14.
-
-Debugging guidance: range(3) yields 0, 1, 2. A while loop whose condition never changes can run forever. A break exits only the innermost loop. Your repair must preserve the stated input/output contract; include the failing case and a corrected assertion.
-
-### Guided teaching lab
-
-Move total=0 inside the for loop and predict the result. Hint 1: trace just two iterations. Hint 2: each iteration forgets previous work. Worked solution: the final total becomes six, not twelve; restore initialization before the loop. Change the while comparison to greater-than-or-equal and predict one extra iteration, ending with four steps and error 0.5.
-
-## Mathematical exercises
-`python-loops-reasoning`: For n records and one constant-cost operation per record, how does work scale?
-
-Answer and reasoning: Linearly, O(n). Two nested loops each visiting n items perform n² iterations, O(n²).
-
-## Quiz with answer explanations
-`python-loops-quiz`: How many values does range(2, 9, 3) generate?
-
-Answer: Three: 2, 5, 8.
-
-Explanation: Start at 2 and add 3 until the next value would reach or exceed the exclusive stop 9.
-
-## Real-world mini-project
-Scan sensor readings, skip None values and count usable readings before computing their mean. Deliver a runnable script, one normal input, one boundary input and a paragraph explaining the result. Assessment: correct result (40%), edge handling (30%), clarity (20%), reproducibility (10%). This is a practice brief, not a completed library project.
-
-## Interview questions
-When is a while loop more appropriate than a for loop?
-
-Answer guidance: use the exact behavior in this lesson, give a concrete counterexample and describe a test that would catch the mistake.
-
-## Revision summary
-Use for and while safely to aggregate measurements and stop iterative work. range(3) yields 0, 1, 2. A while loop whose condition never changes can run forever. A break exits only the innermost loop.
-
-## Further reading
-- [Official Python tutorial](https://docs.python.org/3/tutorial/): authoritative syntax and language behavior; consult the relevant control-flow, data-structures or input/output chapter.
-- [Built-in functions](https://docs.python.org/3/library/functions.html): signatures and return contracts.
-- Local reference: `references/python-builtins.md`.

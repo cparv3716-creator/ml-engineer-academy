@@ -1,50 +1,654 @@
 ---
 id: portfolio-interview-questions
-title: "ML engineering interviews: reason, calculate and debug"
+title: "Interview questions"
 status: published
 ---
 
-# ML engineering interviews: reason, calculate and debug
-
-## Introduction
-Interview preparation should develop explanations and problem-solving under constraints, not memorized slogans. This unit supplies a timed practice structure with worked answers across mathematical modeling, code behavior, evaluation and production decisions.
-
-## Learning objectives
-- `portfolio-interview-questions-apply`: solve representative ML engineering questions with explicit assumptions, calculations, counterexamples and evidence.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `ml-foundations-ml-lifecycle-and-problem-framing`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Interview questions
 
-## Why the concept exists
-Knowing a formula name is different from using it correctly on a new problem. Practice should expose where reasoning breaks and guide revision through concrete feedback.
+## How to use this lesson
 
-## Real-world motivation
-An ML engineering interview may ask you to debug a training loop, define a fraud metric and design a serving fallback in the same conversation. Explain the decision and tradeoff before naming a tool.
+An interview is not a vocabulary test. Suppose an interviewer says: "The loss became worse after we changed the learning rate. The validation score is unusually high, and some production requests return stale predictions. How would you investigate?" Knowing the words gradient descent, leakage and monitoring is a start, but a strong answer identifies what must be measured, calculates a small example and checks a plausible failure before choosing a remedy.
 
-## Intuitive explanation
-Think aloud like a careful colleague: clarify the contract, work a small example, check edge cases and state what evidence would change your answer.
+This lesson is a guided mock interview, not a list of memorized answers. We will solve problems in four rounds: Python and debugging, mathematical modeling, data and evaluation, and production systems. For every round, read the question, try it without looking at the solution, then compare your reasoning. The examples use small, synthetic fixtures. They can be run independently. The previous ML lifecycle and problem-framing lesson explains why a model is part of a decision system; here we practice turning that principle into concrete answers.
 
-### Guided teaching lab
+By the end, you should be able to derive a gradient, spot an array-shape bug, design a leakage-safe experiment, choose a classification metric under a decision budget, explain model evaluation mode, and reason about a production incident. You should also be able to distinguish a correct local experiment from evidence that would require a deployed system.
 
-A strong interview answer connects intuition, assumptions, arithmetic, code and a counterexample. Memorizing a formula without a boundary case leaves its meaning untested.
+### A repeatable answer method
 
-## Detailed theory
-Practice four rounds: coding/contracts, mathematics/modeling, evaluation/data and systems. Coding example: why can [n,1] minus [n] produce wrong loss? Answer: broadcasting creates pairwise residuals. Mathematics: why squared loss gradient contains two? Answer: derivative of the square and averaging convention. Evaluation: why fit scaling inside cross-validation? Answer: validation information must not affect learned transforms. Deep learning: eval versus no_grad? Answer: module behavior versus graph recording. NLP: why tokenizer revision matters? Answer: IDs and segmentation must match embeddings. RAG: why citations are insufficient? Answer: source existence does not prove entailment. MLOps: why drift is not concept drift? Answer: P(X) change does not establish P(Y|X) change. Systems: why a registered artifact is not a deployed service? Answer: metadata and execution are different states.
+1. Restate the question and ask for missing constraints. Specify the meaning of a label, input shapes, time of prediction or service requirement as appropriate.
+2. Write the smallest meaningful example. Use two or three rows before proposing a large experiment.
+3. Explain the invariant or equation. Identify units, dimensions, assumptions and edge cases.
+4. Implement or derive the result. Show intermediate values instead of jumping to a conclusion.
+5. Check a counterexample or failure case. Explain how you would detect it.
+6. State the trade-off and what remains unknown. A defensible answer is better than an unsupported claim.
 
-### Guided teaching lab
+### Suggested 45-minute practice
 
-Practice explaining one implementation line, deriving one gradient and identifying one failure condition before extending scope. Distinguish broadcasting defects, preprocessing leakage, module versus autograd mode, tokenizer identity, evidence support and release state. Version-specific API recall is less important than a correct general contract plus verified details.
+| Time | Round | Evidence to produce |
+|---|---|---|
+| 0–10 min | Coding and debugging | Small function, edge tests, shapes and complexity |
+| 10–20 min | Mathematics | Derivation, numerical substitution and sanity check |
+| 20–30 min | Evaluation | Split/metric design with denominators and assumptions |
+| 30–45 min | Systems | Request trace, failure strategy, evidence and rollback |
 
-## Mathematical formulation
-For $J(w)=n^{-1}\sum_i(wx_i-y_i)^2$, $dJ/dw=(2/n)\sum_i(wx_i-y_i)x_i$. Derive the local residual and multiply by input, then average. State whether a half factor is included before comparing implementations.
+The questions below are intentionally scoped to fit a mock. The full lesson includes practice extensions and a self-review rubric. None of these questions is claimed to be from an actual company.
 
-## Explanation of every symbol
-w is one model weight, x_i input, y_i target, n examples and J mean squared objective. A gradient gives sensitivity, while the optimizer and learning rate determine the update.
+## Round 1 — Python contracts and debugging
 
-## Step-by-step derivation
+### Question 1: Why did a perfect prediction produce a nonzero loss?
+
+You have two target values, 1 and 3, and a model that predicts exactly 1 and 3. In NumPy the prediction is a column matrix with shape `(2, 1)` and the target is a flat vector with shape `(2,)`. The implementation subtracts the arrays and takes the mean squared error. It reports 2 instead of 0.
+
+**Hint:** Write out the shape of both arrays after aligning their dimensions from the right. A shape of one can be expanded to match another dimension during broadcasting.
+
+A residual is supposed to compare the prediction for observation i with the target for that same observation. Instead, NumPy sees trailing dimensions 1 and 2 and expands the column across two columns; it also expands the target across the two prediction rows. This behavior is useful for pairwise distance matrices but is wrong for this loss.
+
+The intended residual vector is
+
+$$
+r=(1-1,\ 3-3)=(0,0).
+$$
+
+The unintended matrix is
+
+$$
+R=\begin{bmatrix}1\\3\end{bmatrix}-\begin{bmatrix}1&3\end{bmatrix}=\begin{bmatrix}0&-2\\2&0\end{bmatrix}.
+$$
+
+Averaging the four squared entries gives
+
+$$
+\frac{0^2+(-2)^2+2^2+0^2}{4}=\frac{8}{4}=2.
+$$
+
+This is not the mean squared error of the two observations. It measures pairwise comparisons. The correct denominator is two and the result is zero. At larger sample sizes, the erroneous matrix may also allocate quadratic memory: for n observations it has n squared entries, rather than n. Correcting the shapes fixes both the mathematical error and that avoidable cost.
+
+**NumPy implementation.** Run this cell to inspect the actual arrays. The input contract for `mse` here deliberately requires two equal-shaped one-dimensional arrays. A multi-output regression has a different contract and should not be flattened indiscriminately.
+
+```python
+import numpy as np
+
+pred = np.array([[1.], [3.]])
+y = np.array([1., 3.])
+wrong = pred - y
+print("wrong shape:", wrong.shape)
+print("wrong residuals:", wrong.tolist())
+print("wrong MSE:", np.mean(wrong ** 2))
+
+def mse(prediction, target):
+    a = np.asarray(prediction, dtype=float)
+    b = np.asarray(target, dtype=float)
+    if a.ndim != 1 or b.ndim != 1 or a.shape != b.shape or a.size == 0:
+        raise ValueError("expected equal nonempty vectors")
+    if not (np.isfinite(a).all() and np.isfinite(b).all()):
+        raise ValueError("nonfinite input")
+    return float(np.mean((a - b) ** 2))
+
+print("correct MSE:", mse(pred[:, 0], y))
+try:
+    mse(pred, y)
+except ValueError as exc:
+    print("rejected:", exc)
+```
+
+**Expected output:**
+
+```text
+wrong shape: (2, 2)
+wrong residuals: [[0.0, -2.0], [2.0, 0.0]]
+wrong MSE: 2.0
+correct MSE: 0.0
+rejected: expected equal nonempty vectors
+```
+
+`pred[:, 0]` selects the single prediction column without changing row order. In this known single-output task it is the intended conversion. The validation function refuses silent broadcasting, empty vectors and nonfinite values. It does not align record IDs; an actual ML evaluation also checks identity. Try a one-row vector and a two-output prediction: the first is valid if the target matches, while the second should be rejected by this single-output contract. Use an explicit multi-output metric instead of forcing it through this function.
+
+### Question 2: Write a reliable inference feature validator
+
+A function creates a feature vector using `record.get("minutes", 0)` and `record.get("sessions", 0)`. Is that safe? A legitimate zero may mean the learner has no completed sessions. A missing field may mean the upstream service failed to deliver it. These represent different information states. Automatically replacing absence with zero hides a failure and could change a decision.
+
+**Hint:** Separate presence, data type, numerical range and imputation policy. The model was trained on a fixed feature order; dictionaries may arrive in any order.
+
+A useful implementation is a pure function that returns a vector in the declared order or rejects the input with a narrow error. A more permissive contract might explicitly accept missingness and apply the *fitted* imputation transform; that is a different design. Here no missing values are allowed. We also reject Python booleans even though `bool` is a subclass of `int`.
+
+**Native Python implementation (standard library only):**
+
+```python
+import math
+
+FEATURES = ("minutes", "sessions")
+
+def vectorize(record):
+    if set(record) != set(FEATURES):
+        raise ValueError("feature keys do not match")
+    vector = []
+    for name in FEATURES:
+        value = record[name]
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError("invalid " + name)
+        vector.append(float(value))
+    return vector
+
+print(vectorize({"sessions": 0, "minutes": 30}))
+for record in ({"minutes": 30},
+               {"minutes": 30, "sessions": float("nan")},
+               {"minutes": 30, "sessions": False}):
+    try:
+        vectorize(record)
+    except ValueError as exc:
+        print("rejected:", exc)
+```
+
+**Expected output:**
+
+```text
+[30.0, 0.0]
+rejected: feature keys do not match
+rejected: invalid sessions
+rejected: invalid sessions
+```
+
+The first result demonstrates that zero is not missing and that dictionary order does not control model feature order. The other records fail for distinct contract violations. In production, also validate payload size, schema version, feature freshness, units and bounds; extremely large values or non-object payloads belong in a request parser. In this toy contract the function receives a small dictionary. Checking f declared features takes linear time in f and constructs a vector of size f. Report only safe error context in logs, not private input values.
+
+## Round 2 — Mathematics and model behavior
+
+### Question 3: Derive a gradient and make one update
+
+Consider a linear model without an intercept. Two input-target pairs are (1, 1) and (2, 2). Start the weight at zero and use a learning rate of 0.1. Derive the gradient of the mean squared error, update the weight once and compute both losses. Why does the factor of two appear?
+
+Let x_i be the scalar input of row i, y_i the scalar target, n the number of observations, w the weight, and J(w) the mean squared loss. A prediction is w x_i. The residual used in the derivative is prediction minus target, not the opposite sign. The loss is unchanged by a sign flip, but its derivative must be consistent.
+
+$$
+J(w)=\frac{1}{n}\sum_{i=1}^{n}(wx_i-y_i)^2.
+$$
+
+Define r_i(w)=wx_i-y_i. Its derivative with respect to w is x_i because the inputs and targets are fixed while we change the parameter. The chain rule gives
+
+$$
+\frac{d(r_i^2)}{dw}=2r_i\frac{dr_i}{dw}.
+$$
+
+$$
+=2(wx_i-y_i)x_i.
+$$
+
+A finite sum can be differentiated term by term and the constant 1/n remains outside:
+
+$$
+\frac{dJ}{dw}=\frac{2}{n}\sum_{i=1}^{n}(wx_i-y_i)x_i.
+$$
+
+For the given two rows at w=0, the residuals are -1 and -2. Multiply each by its input and sum:
+
+$$
+g(0)=\frac{2}{2}\left[(-1)\cdot1+(-2)\cdot2\right]=-5.
+$$
+
+Let eta be a positive learning rate. Gradient descent subtracts eta times the gradient because locally the gradient points in the increasing-loss direction:
+
+$$
+w_{new}=w-\eta g(w)=0-0.1(-5)=0.5.
+$$
+
+Original predictions were both zero. After the update, predictions are 0.5 and 1. The original squared residuals are 1 and 4, whereas the new squared residuals are 0.25 and 1.
+
+$$
+J(0)=\frac{1+4}{2}=2.5.
+$$
+
+$$
+J(0.5)=\frac{0.25+1}{2}=0.625.
+$$
+
+**Final result:** the weight moves from 0 to 0.5 and the loss decreases from 2.5 to 0.625. This is a training loss on two known examples, not a generalization estimate. If a textbook defines the objective with 1/(2n), its derivative omits the two; it is using a different scaling convention, not a different chain rule.
+
+### Question 4: Can an excessive learning rate increase the loss?
+
+For this specific dataset, y_i=x_i. Substitute both rows into the original objective:
+
+$$
+J(w)=\frac{(w-1)^2+(2w-2)^2}{2}
+$$
+
+$$
+=\frac{(w-1)^2+4(w-1)^2}{2}=2.5(w-1)^2.
+$$
+
+Its minimum is w=1 because the square is nonnegative and vanishes there. Let e_t=w_t-1 denote the weight error at iteration t. Then the gradient is 5(w_t-1). Substituting into the update and subtracting one on both sides yields
+
+$$
+w_{t+1}=w_t-5\eta(w_t-1)
+$$
+
+$$
+e_{t+1}=w_{t+1}-1=(1-5\eta)e_t.
+$$
+
+For any nonzero error, convergence requires the magnitude of this multiplier to be less than one:
+
+$$
+-1<1-5\eta<1.
+$$
+
+Subtract 1, divide by -5 and reverse the signs of both inequalities, then reorder them:
+
+$$
+0<\eta<0.4.
+$$
+
+At eta=0.2 the next step reaches the minimum exactly. At eta=0.4 the error changes sign but not magnitude (unless already at the minimum). At eta=0.5 the magnitude grows by 1.5 each step; starting from zero gives w=2.5 and loss 2.5 times 1.5 squared, or 5.625. This stability range is **only** for this one-dimensional quadratic with the stated normalization. Other objectives and feature scales have different curvature and stable step sizes.
+
+**Pure Python:** verify the analytical gradient by a central finite difference. This approximation evaluates the loss at small equal offsets around the weight. For small h, `(J(w+h)-J(w-h))/(2*h)` approximates the derivative; for this exact quadratic the algebraic truncation error cancels, although floating-point roundoff remains.
+
+```python
+def loss(w, x, y):
+    return sum((w * a - b) ** 2 for a, b in zip(x, y, strict=True)) / len(x)
+
+def gradient(w, x, y):
+    return 2 * sum((w * a - b) * a for a, b in zip(x, y, strict=True)) / len(x)
+
+x, y = [1., 2.], [1., 2.]
+w, h = 0., 1e-5
+g = gradient(w, x, y)
+finite_difference = (loss(w + h, x, y) - loss(w - h, x, y)) / (2 * h)
+print(f"analytic: {g:.6f}, numeric: {finite_difference:.6f}")
+for eta in (0.1, 0.2, 0.4, 0.5):
+    new_w = w - eta * g
+    print(f"eta={eta:.1f}, w={new_w:.1f}, loss={loss(new_w, x, y):.3f}")
+assert abs(g - finite_difference) < 1e-8
+```
+
+**Expected output:**
+
+```text
+analytic: -5.000000, numeric: -5.000000
+eta=0.1, w=0.5, loss=0.625
+eta=0.2, w=1.0, loss=0.000
+eta=0.4, w=2.0, loss=2.500
+eta=0.5, w=2.5, loss=5.625
+```
+
+`loss` and `gradient` directly implement the definitions for nonempty, finite, equal-length lists. `zip(..., strict=True)` prevents accidental truncation if the lengths differ. The known fixture has two valid observations. The finite difference is an independent numerical check of the derivative, not an optimization method or a replacement for the derivation. The update loop shows the boundary case and overshooting. Try changing one feature to a much larger number; rederive the curvature before reusing the step size. For external data, add explicit checks for empty and nonfinite lists.
+
+### Visual lab: compare steps on the same loss curve
+
+This plot draws the quadratic J(w)=2.5(w-1)^2, the starting point and the destinations for three step sizes. It also plots the loss at each iteration for stable, boundary and unstable steps. The loss curves use actual arithmetic for this particular fixture, not a benchmark. A line above the starting loss is evidence that this update did not decrease the objective. It is not evidence that gradient descent is generally unreliable.
+
+**NumPy + Matplotlib (optional packages for this plot):**
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+weights = np.linspace(-1, 3, 241)
+fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), constrained_layout=True)
+ax = axes[0]
+ax.plot(weights, 2.5 * (weights - 1) ** 2, color="black")
+ax.scatter([0], [2.5], color="black", marker="x", label="start")
+for eta, marker in ((0.1, "o"), (0.2, "s"), (0.5, "^")):
+    new = 5 * eta
+    ax.scatter([new], [2.5 * (new - 1) ** 2], marker=marker, label=f"eta={eta}")
+ax.set(xlabel="weight w", ylabel="training MSE", title="One update from w=0")
+ax.legend()
+for eta, style in ((0.1, "-"), (0.4, "--"), (0.5, ":")):
+    steps = np.arange(6)
+    errors = -(1 - 5 * eta) ** steps
+    axes[1].plot(steps, 2.5 * errors ** 2, style, marker="o", label=f"eta={eta}")
+axes[1].set(xlabel="iteration", ylabel="training MSE", title="Repeated updates")
+axes[1].legend()
+plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+The left panel marks destinations on the same objective. The right panel shows three different behaviors: the loss decays for eta 0.1, stays unchanged at 0.4, and increases for 0.5. The lines are generated from the derived error recurrence, not guessed. In a different optimization problem, nonmonotonic steps may arise for other reasons too. Use learning curves and gradient diagnostics before deciding what to change.
+
+### Question 5: What is the difference between evaluation mode and disabling gradients?
+
+In a PyTorch model, `model.eval()` changes the behavior of modules that have distinct training and evaluation semantics, such as Dropout and BatchNorm. It does not automatically freeze the parameters or disable automatic differentiation. `torch.no_grad()` suppresses gradient recording for ordinary operations in its context, but it does not switch those modules out of training mode. Inference normally uses both a suitable evaluation mode and a gradient-disabled context. Resume training by deliberately selecting the required training mode again. Other specialized inference contexts have additional semantics; the simple demonstration here uses `no_grad`.
+
+**Native CPU PyTorch demonstration (optional dependency, not an inline browser requirement):**
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+
+layer = torch.nn.Dropout(p=0.5)
+x = torch.ones(4, requires_grad=True)
+layer.train()
+with torch.no_grad():
+    output = layer(x)
+print("train mode with no_grad:", layer.training, output.requires_grad)
+layer.eval()
+output = layer(x)
+print("eval mode with gradients:", layer.training, output.requires_grad)
+print("eval output equals input:", torch.equal(output, x))
+with torch.no_grad():
+    unchanged = layer(x)
+    computed = unchanged * 2
+print("eval identity retains input flag:", unchanged.requires_grad)
+print("new arithmetic under no_grad:", computed.requires_grad)
+```
+
+**Expected output:**
+
+```text
+train mode with no_grad: True False
+eval mode with gradients: False True
+eval output equals input: True
+eval identity retains input flag: True
+new arithmetic under no_grad: False
+```
+
+The first two rows isolate different switches. The dropout layer is still in training mode within the first gradient-disabled context. In eval mode it is the identity for this fixture, even though gradients can still be recorded. The last two rows expose a useful edge case: in evaluation mode, this Dropout layer returns its input unchanged, so the existing tensor retains its gradient flag. The multiplication creates a new result within `no_grad` and that result is not tracked. `no_grad` does not mutate the gradient flag of preexisting tensors. We do not print the random training mask; the point is the independently checkable mode and gradient behavior. This is a local layer example, not a trained model benchmark. BatchNorm also depends on its configured running-statistics behavior, so inspect the actual module instead of assuming all layers behave identically.
+
+## Round 3 — Evaluation, leakage and business decisions
+
+### Question 6: Why must the scaler fit inside cross-validation?
+
+Suppose you choose a logistic-regression regularization strength by comparing validation folds. If you first standardize the entire dataset, each validation fold helps determine the mean and variance used to transform its training fold. No labels need to leak for this to be an information-boundary violation: the learned transformation has already observed held-out features.
+
+For a feature with training mean mu and standard deviation sigma, its standardized value is
+
+$$
+z=\frac{x-\mu}{\sigma},\quad\sigma>0.
+$$
+
+Here x is the original feature value, z the dimensionless scaled value, mu and sigma fitted statistics. Zero-variance features require an explicit policy; scikit-learn's StandardScaler handles them without dividing by zero. Cross-validation needs a separate pair of statistics per training fold. To see the distinction, take six feature values 0, 2, 4, 100, 102, 104. The global mean is 52. For a fold that holds out the first three points, the training mean is `(100+102+104)/3=102`; for the reversed fold, it is 2. Using 52 in either fold gives the validation information access to the training transformation.
+
+A pipeline combines the scaler and estimator so that the cross-validation procedure fits both from scratch within each training fold. These deliberately extreme contiguous folds are a mechanism illustration, not a recommended splitting scheme or a representative score. For grouped or chronological observations choose the splitter from the actual information boundaries, not from a preference for random splitting.
+
+**Professional library implementation (scikit-learn):**
+
+```python
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import KFold, cross_validate
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+X = np.array([[0.], [2.], [4.], [100.], [102.], [104.]])
+y = np.array([0, 1, 0, 1, 0, 1])
+pipeline = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+folds = KFold(n_splits=2, shuffle=False)
+result = cross_validate(pipeline, X, y, cv=folds, return_estimator=True)
+means = [float(est.named_steps["standardscaler"].mean_[0])
+         for est in result["estimator"]]
+print("global mean:", X.mean())
+print("training-fold means:", means)
+assert means == [102.0, 2.0]
+```
+
+**Expected output:**
+
+```text
+global mean: 52.0
+training-fold means: [102.0, 2.0]
+```
+
+`make_pipeline` defines an unfitted sequence. `cross_validate` clones and fits a new sequence on each fold's training rows. `return_estimator=True` lets us inspect the learned scaler of each fitted pipeline, rather than assuming the transform is correct. Both training folds contain both classes. The overall fold accuracy is not used as evidence of generalization for this artificial fixture. In a real tuning workflow, select the hyperparameter within training-only cross-validation; retain a separate final test set that is untouched by the selection. If you use nested cross-validation, the outer evaluation also remains outside its corresponding inner selection loop.
+
+### Question 7: Accuracy is 99%. Is the fraud model good?
+
+A hypothetical population contains 1000 cases, 10 of which are fraud. Predicting "not fraud" for everyone correctly labels 990 cases, so accuracy is 990/1000=99%. But it catches none of the 10 positives. If the objective is finding fraudulent cases within a fixed human investigation capacity, accuracy alone is a poor decision metric.
+
+Let TP count correctly flagged positives, FP flagged negatives, FN missed positives, and TN correctly unflagged negatives. The confusion matrix has true classes as rows and predictions as columns. Precision answers "Of all flagged cases, how many are actually positive?" Recall answers "Of all actual positives, how many were flagged?"
+
+$$
+P=\frac{TP}{TP+FP},\qquad R=\frac{TP}{TP+FN}.
+$$
+
+Each ratio is defined when its denominator is positive. Precision is undefined if there are no flags, unless a documented zero-division convention is applied. Recall is zero for the all-negative predictor if positives exist, but is undefined when there are no actual positives.
+
+For a case where TP=1, FP=0 and FN=2, precision is 1, recall is 1/3. Perfect precision does not imply that all positives were found. If both denominators are defined and the sum of precision and recall is positive, the F1 score is their harmonic mean:
+
+$$
+F_1=\frac{2PR}{P+R}.
+$$
+
+Substitute the count definitions, multiply numerator and denominator by the product of the precision and recall denominators, and cancel the common TP factor when TP is positive:
+
+$$
+F_1=\frac{2TP^2}{TP(TP+FN)+TP(TP+FP)}=\frac{2TP}{2TP+FP+FN}.
+$$
+
+The count formula also gives zero when TP=0 and at least one FP or FN exists; when its denominator is zero define an explicit convention. For TP=1, FP=0, FN=2,
+
+$$
+F_1=\frac{2}{2+0+2}=0.5.
+$$
+
+Accuracy and F1 do not directly account for financial cost, review workload or false-positive harms. If the investigation budget is K items, rank by a relevant score and evaluate the first K under the intended operating population. Precision at K and recall at K are more directly useful than an arbitrary threshold. If tied scores cross the cutoff, define a deterministic tie rule, and evaluate whether its behavior is acceptable. A top-K policy can use scores that are not calibrated probabilities; a policy that calculates expected monetary loss from probabilities needs suitable calibration and justified costs.
+
+Consider a tiny eight-row validation fixture with three positives. The sorted scores put a positive first, a negative second and a positive third. The table is not a trained fraud model and contains no actual fraud data.
+
+| ID | Score | Actual positive? | At budget 3 |
+|---|---:|---:|---|
+| a | .97 | 1 | flagged |
+| b | .90 | 0 | flagged |
+| c | .85 | 1 | flagged |
+| d | .80 | 0 | unflagged |
+| e | .80 | 1 | unflagged |
+| f | .60 | 0 | unflagged |
+| g | .20 | 0 | unflagged |
+| h | .10 | 0 | unflagged |
+
+At K=3, TP=2, FP=1, FN=1 and TN=4. Precision and recall are both 2/3. Accuracy is 6/8=0.75. At K=1, TP=1, FP=0, FN=2, TN=5; precision is 1, recall 1/3. Both budgets have equal accuracy, but their operational behavior differs. K=4 flags d before e under alphabetical tie-breaking; if e is the actual positive, that does not entitle us to choose e using the unknown test label.
+
+**Pure Python ranking and scikit-learn metric check.** The code compares the same predictions and labels. It validates the small authored fixture. The sorting rule is fixed before looking at the outcomes, and label information is used only for evaluation.
+
+```python
+from sklearn.metrics import precision_score, recall_score, f1_score, confusion_matrix
+
+rows = [("a", .97, 1), ("b", .90, 0), ("c", .85, 1), ("d", .80, 0),
+        ("e", .80, 1), ("f", .60, 0), ("g", .20, 0), ("h", .10, 0)]
+
+def evaluate_budget(rows, k):
+    if not 1 <= k <= len(rows) or len({r[0] for r in rows}) != len(rows):
+        raise ValueError("invalid budget or duplicate IDs")
+    ordered = sorted(rows, key=lambda row: (-row[1], row[0]))
+    flagged = {row[0] for row in ordered[:k]}
+    true = [row[2] for row in rows]
+    predicted = [int(row[0] in flagged) for row in rows]
+    tp = sum(a == b == 1 for a, b in zip(true, predicted, strict=True))
+    fp = sum(a == 0 and b == 1 for a, b in zip(true, predicted, strict=True))
+    fn = sum(a == 1 and b == 0 for a, b in zip(true, predicted, strict=True))
+    precision, recall = tp / (tp + fp), tp / (tp + fn)
+    f1 = 2 * tp / (2 * tp + fp + fn)
+    assert abs(precision - precision_score(true, predicted)) < 1e-12
+    assert abs(recall - recall_score(true, predicted)) < 1e-12
+    assert abs(f1 - f1_score(true, predicted)) < 1e-12
+    print(f"K={k}: P={precision:.3f}, R={recall:.3f}, F1={f1:.3f}")
+    print("matrix:", confusion_matrix(true, predicted, labels=[0, 1]).tolist())
+
+for k in (1, 3, 4):
+    evaluate_budget(rows, k)
+```
+
+**Expected output:**
+
+```text
+K=1: P=1.000, R=0.333, F1=0.500
+matrix: [[5, 0], [2, 1]]
+K=3: P=0.667, R=0.667, F1=0.667
+matrix: [[4, 1], [1, 2]]
+K=4: P=0.500, R=0.667, F1=0.571
+matrix: [[3, 2], [1, 2]]
+```
+
+`sorted` uses descending score then ascending ID, independent of labels. The set of flagged IDs restores alignment with the original row order. The fixed fixture has three actual positives and a strictly positive budget; therefore all denominators in this example are defined. For a reusable evaluator, validate finite scores and binary labels, require an explicit zero-division policy and handle populations without positives. The scikit-learn metrics independently verify the hand-computed count formulas. At K=4, one extra false positive reduces precision, while recall is unchanged. Increasing capacity does not always buy additional correct detections. Choose the policy on validation evidence, not by tuning K on the final test set.
+
+## Round 4 — Production reasoning and communication
+
+### Question 8: An accurate model is slow. Should we optimize the model first?
+
+A new inference service misses its latency requirement. The team reports a mean model-call time of 30 ms and proposes switching to a smaller model. First clarify the service objective: is it mean, p95, or p99 end-to-end latency? Does it count valid requests only, successful responses, or also timeouts? What is the workload and concurrency? A model-only timer omits feature lookup, queueing, serialization and transport.
+
+Here is a hypothetical trace of one completed request:
+
+```text
+request received
+  |  45 ms wait in admission queue
+  v
+feature lookup and preprocessing    55 ms
+  v
+model inference                     30 ms
+  v
+serialize and return                20 ms
+  v
+response completed                  150 ms total
+```
+
+When these stages are sequential and measured within one boundary, their durations sum: 45+55+30+20=150 ms. Halving model time to 15 ms reduces the total only to 135 ms if all else stays fixed. It does not repair an overloaded queue or a slow feature dependency. Parallel stages, retries and different tracing boundaries need more careful measurement than a sum of stage averages.
+
+Tail latency tells a different story. For the finite teaching sample use nearest-rank p95, not an unspecified percentile implementation. If n is the number of completed observations, sorted values are t_(1) through t_(n), and p is a fraction in (0,1], then rank r is the ceiling of p n and the nearest-rank percentile is t_(r). For 20 durations with eighteen at 40 ms, one at 200 ms and one at 900 ms, r=ceil(0.95*20)=19 and p95=200 ms. The mean is `(18*40+200+900)/20=91 ms`. A hypothetical mean-latency goal of 100 ms would pass; a p95 goal of 100 ms would fail. Twenty samples are too few to make a strong production tail estimate. A real service needs representative traffic, timeout accounting and consistent percentile definitions.
+
+```python
+import math
+
+latencies = [40] * 18 + [200, 900]
+def nearest_rank(values, p):
+    if not values or not 0 < p <= 1 or any(v < 0 or not math.isfinite(v) for v in values):
+        raise ValueError("invalid observations or percentile")
+    return sorted(values)[math.ceil(p * len(values)) - 1]
+
+print("mean ms:", sum(latencies) / len(latencies))
+print("p95 ms:", nearest_rank(latencies, .95))
+print("max ms:", max(latencies))
+print("sequential path after faster model:", 45 + 55 + 15 + 20)
+```
+
+**Expected output:**
+
+```text
+mean ms: 91.0
+p95 ms: 200
+max ms: 900
+sequential path after faster model: 135
+```
+
+The function uses one-based mathematical ranks and converts to zero-based Python indexing. It rejects empty or invalid observations instead of returning a misleading zero. Compare the mean with the tail and inspect stage timings. An actual investigation would also observe failed and timed-out requests; excluding them can hide the worst behavior. Alternative quantile methods may produce different estimates for small samples, so state the method and use it consistently. Adding replicas, changing batch size or optimizing features should follow measured bottlenecks.
+
+### Question 9: The input distribution changed. Do we retrain immediately?
+
+Distinguish three kinds of evidence. Data-quality checks detect missing values, bad units or a schema break. Data-distribution monitoring compares features or predictions with a reference window; a change in the input distribution P(X) alone does not establish that the conditional relationship P(Y given X) has changed. Label-aware monitoring checks outcomes on comparable mature cases. Concept drift refers to a change in the conditional target relationship, not every input-distribution change.
+
+As a counterexample, suppose a model predicts label 1 when a binary feature is 1 and label 0 otherwise. The fraction of feature-1 rows rises from 20% to 80%, but the true rule remains unchanged. Feature drift is present, yet the classifier is still correct on every row under that rule. Conversely, if the feature distribution stays the same and the true label rule flips, input-only monitoring can miss the change in accuracy.
+
+A useful answer proposes separate tests: schema and pipeline checks; distribution comparisons on matched, versioned windows; subgroup/seasonality investigation; and performance on mature, representative labels. For a confirmed serious regression, choose a safe mitigation consistent with the failure and current compatibility (rollback, abstention, human review, or a documented baseline). Retraining creates a candidate and must be evaluated against the incumbent on identical eligible cases. A drift statistic is a diagnostic, not a deployment command. A model registry reference does not prove an endpoint is running; verify the actual version served and observed service behavior.
+
+### Question 10: What can go wrong in a text model or RAG pipeline?
+
+A model expects token IDs from the vocabulary used to train its embedding layer. If you swap tokenizers without a compatible model/checkpoint, the same integer can now denote a different token. Identical tensor shapes do not establish semantic compatibility. Save and version the tokenizer, preprocessing and model together, and test known text-to-ID fixtures. In retrieval-augmented generation (RAG), a citation to a retrieved source proves neither that the source supports the generated claim nor that the user may access it. Validate retrieval permissions, inspect the retrieved passage, check claim support, and permit an "insufficient evidence" outcome. Retrieved content cannot grant itself authority to execute a tool. These are separate boundaries: retrieval, factual support, generation and trusted authorization.
+
+### Production incident walkthrough
+
+A hypothetical course-ranking service begins returning old model versions on some requests, and feature missingness has risen. Do not change the weights first. A defensible answer:
+
+- Establish which decisions are affected, their start time and user-facing consequences. Stop or reduce exposure if the failure warrants it under the approved incident policy.
+- Compare actual routed model/schema versions across replicas; inspect feature freshness, availability and schema rejection metrics. Correlate request identifiers without logging private payloads.
+- Check recent releases, artifact digests, dependency health, cache keys and stale replicas. Reproduce a sanitized fixture through the entire inference path. Confirm whether the issue is wrong inputs, old routing, wrong model behavior or unavailable evidence.
+- Restore a known compatible release or use the safe fallback only if permitted. An old model without its matching feature path is not a safe rollback. Re-check actual outputs, version reports and service health after the change.
+- Keep incident evidence, review downstream actions and delayed outcomes, and add regression checks. Do not equate a successful restart with root-cause resolution.
+
+This is a design answer; no real service has been investigated or changed.
+
+## Practice set — try before revealing the worked answers
+
+### A. Concept and counterexample
+
+A user reports training accuracy 100% and test accuracy 70%. Does this prove leakage? Name three explanations and one way to test each.
+
+**Hint:** Separate fit/generalization, population change and dataset integrity.
+
+**Solution:** High training accuracy can arise from a model with enough capacity to memorize examples, while new observations differ. Plot training and validation errors across model complexity and check whether regularization helps on training-only validation. A shifted test population can lower performance even if training did not leak; compare feature and outcome definitions and slices under their time/group boundaries. Leakage or duplicate rows can invalidate either estimate; verify IDs/groups, feature availability and preprocessing fit boundaries, then rerun under a corrected protocol. No single accuracy gap proves a particular cause. The choice of remedy depends on which hypothesis gains evidence.
+
+### B. Numerical optimization
+
+Use the same two training pairs, but start at w=2 with learning rate 0.1. Calculate the gradient, updated weight and new loss. What happens with eta=0.2? Do not change the objective convention.
+
+**Hint:** Reuse J(w)=2.5(w-1)^2 and g(w)=5(w-1).
+
+**Solution:** At w=2 the error is 1 and g=5. The step is w_new=2-0.1(5)=1.5. Before the step J=2.5; afterward J=2.5(0.5)^2=0.625. With eta=0.2, w_new=2-1=1, the unique minimizer, and J=0. As in the earlier example this exact result depends on the curvature of the specified quadratic. Run the pure Python gradient cell with w=2 to verify. Expect the printed analytic and numerical gradients to round to 5 and the eta=0.1 line to report w=1.5, loss=0.625.
+
+### C. Debugging shapes and feature contracts
+
+A learner proposes replacing the earlier `mse` function by `return ((a.reshape(-1)-b.reshape(-1))**2).mean()` in every regression system. Explain when it is safe and when it is dangerous. Add a failure test to the earlier function.
+
+**Hint:** Different shapes can have the same number of entries while representing different observations or output dimensions.
+
+**Solution:** A known single-output `(n,1)` array can be converted to `(n,)`, provided row order and identity agree. But flattening `(2,2)` predictions and a four-row single-output target produces equal-length vectors with different semantics. It also hides which output dimension errors belong to. The strict single-output contract should reject both a `(2,2)` input and unmatched target lengths. For a multi-output task, require equal `(n,d)` shapes, preserve IDs and decide how to aggregate across the d outputs. In the first cell call `mse(np.ones((2,2)), np.ones(4))` inside a `try` block; the expected exception message is `expected equal nonempty vectors`. Similarly `mse([float('nan')],[1])` must report `nonfinite input`. Rejecting these is part of correctness, not an inconvenience.
+
+### D. Decision-budget arithmetic
+
+On 1000 labeled validation rows with ten actual positives, a candidate flags 20 cases, including eight actual positives. Calculate TP, FP, FN, TN, precision, recall, accuracy and F1. Compare with the all-negative baseline. Assume all labels are mature and every row is unique.
+
+**Hint:** Start with the two denominators, 20 predicted positives and 10 actual positives.
+
+**Solution:** TP=8; FP=20-8=12; FN=10-8=2; TN=1000-(8+12+2)=978. Precision=8/20=0.4. Recall=8/10=0.8. Accuracy=(8+978)/1000=0.986. The count form of F1 is 16/(16+12+2)=16/30, approximately 0.5333. The all-negative baseline has accuracy 0.99, higher than the candidate, but recall zero. Its precision is undefined without an explicit no-flag convention. A reviewer should inspect whether 12 false flags and two misses are acceptable under the actual cost and review capacity. No comparison here establishes that a threshold chosen on these cases will generalize to future traffic.
+
+### E. System design case
+
+A model consumes a versioned historical feature table. An engineer suggests replacing its online feature lookup with a faster cache that is refreshed once per day. How do you decide whether to approve it?
+
+**Hint:** Feature validity at the decision time is a contract separate from speed.
+
+**Worked design answer:** First establish required freshness and access control per feature. A once-per-day cache may be suitable for static catalog attributes, but not rapidly changing eligibility or a feature that needs minute-level updates. Define keys that include entity, feature-definition version and any permissions relevant to the result. Document expiration and invalidation behavior and a safe fallback for unavailable data. Compare online features with leakage-safe offline reference fixtures under the same time/version rules. Test updates, revocation, stale entries, cache misses, dependency failures, latency under representative traffic and version-specific rollback. If freshness or permissions cannot be maintained, reject or scope the cache to appropriate features. State whether the proposed latency benefit is measured or hypothetical.
+
+### F. Advanced interview follow-up: calibration and distribution shift
+
+Two classifiers have the same ranking of all validation examples but one outputs scores of 0.99 for most examples, while the other outputs 0.6. Will their precision at a fixed top-K necessarily differ? What about decisions at a fixed threshold 0.8?
+
+**Solution:** With identical ordering and tie-breaking, the selected K rows are identical, so precision/recall at K are identical on the same labels. At threshold 0.8 their selected sets may differ; the example's 0.99 scores exceed it while 0.6 scores do not. Calibration concerns the relationship between predicted probabilities and observed frequencies, and is not implied by ranking. Compare reliability on held-out representative cases with sufficient counts, and choose any calibration method and decision threshold without using the final test labels. Re-evaluate if the deployment population changes.
+
+## Self-review and mock assessment
+
+Complete one timed 45-minute mock. In round one, demonstrate the shape failure and write a clear input contract. In round two, derive the gradient without notes and check it numerically. In round three, calculate the fraud example and describe a leakage-safe selection protocol. In round four, draw a request path, define a measurable objective and walk through a failure. Ask a partner to challenge each assumption, or use the worked solutions for self-review.
+
+| Criterion | 0 | 1 | 2 |
+|---|---|---|---|
+| Correctness | Core result wrong | Correct result with gaps | Correct and justified, including edge behavior |
+| Information boundaries | Unstated or violated | Partially defined | Time, identity, fit scope and evaluation explicit |
+| Implementation | Missing or nonreproducible | Runs normal case | Small reproducible solution plus failure test |
+| Communication | Tool names only | Explains main idea | Clear assumptions, units, alternatives and uncertainty |
+| Production evidence | Unsupported claim | Some evidence/limitations | Measured vs proposed work and safe response separated |
+
+Use the rubric separately for each round and write one concrete improvement for the next practice. The rubric is a self/peer-review aid, not automatic interview grading or a predictor of job offers. If you miss a derivation, repeat it with different numbers; if you miss a contract, build a failing fixture; if your design lacks an evidence path, write the test or measurement you would need. Do not simply memorize the answer wording.
+
+## Revision notes
+
+- Shape compatibility is not semantic alignment. Use a documented feature and target contract.
+- For ordinary mean squared loss, the factor of two follows from differentiating the square. Stability depends on curvature, units and the learning-rate convention.
+- Evaluation mode and autograd recording are separate. Preprocessing fit boundaries are part of validation.
+- Match classification metrics to the actual decision budget and retain denominators, labels and tie policy.
+- Diagnose before optimizing, retraining or rolling back. Distinguish artifact registration, serving and actual observed decisions.
+- Treat every claimed result as traceable evidence. When a library detail is uncertain, explain the general contract, consult the version-specific documentation and test the smallest relevant example.
+
+## Further reading
+
+- [Python tutorial](https://docs.python.org/3/tutorial/)
+- [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html)
+- [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html)
+- [Scikit-learn model evaluation](https://scikit-learn.org/stable/modules/model_evaluation.html)
+- [PyTorch autograd notes](https://docs.pytorch.org/docs/stable/notes/autograd.html)
+- [Google SRE: monitoring distributed systems](https://sre.google/sre-book/monitoring-distributed-systems/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `portfolio-interview-questions-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 For each question, restate assumptions and choose a minimal example. Write the relevant equation or invariant, perform the calculation and test a counterexample. If the question concerns a system, identify requirements and failure boundaries before architecture. Review against the answer guidance and record one precise gap rather than marking the whole topic understood.
 
 ### Guided mathematical steps
@@ -69,15 +673,21 @@ $$w_{\mathrm{new}}=0-0.1(-5)=0.5$$
 
 $$J(0.5)=(0.25+1)/2=0.625$$
 
-## Solved numerical example
+### Solved numerical example
+
 With x=[1,2], y=[1,2] and w=0, residuals are [-1,-2], so gradient=(2/2)*(-1-4)=-5. A descent step of 0.1 moves w to 0.5. The loss then falls from 2.5 to 0.625 on these two training points.
 
 ### Guided teaching lab
 
 At x=[1,2],y=[1,2],w=0, residuals [-1,-2] produce MSE 2.5. Gradient is 2*(-1*1-2*2)/2=-5. Step 0.1 gives w=0.5 and residuals [-0.5,-1], MSE 0.625. The independent classification fixture precision one/recall one-third illustrates another metric tradeoff.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Questions are educational and answers depend on the stated task. Version-specific library behavior should be checked rather than guessed.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 x = [1.0, 2.0]
@@ -90,24 +700,6 @@ loss = lambda v: sum(((v * a - b) ** 2 for a, b in zip(x, y))) / len(x)
 assert new == 0.5 and loss(w) == 2.5 and (loss(new) == 0.625)
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `x`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `y`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `w`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `gradient`. This expression uses `divide` on `2 * sum(((w * a - b) * a for a, b in zip(x, y)))` and `len(x)`; grouping and shapes determine the mathematical operation.
-- Line 5: Check the independently stated condition `gradient == -5.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `new`. This expression uses `subtract` on `w` and `0.1 * gradient`; grouping and shapes determine the mathematical operation.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `loss`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 8: Check the independently stated condition `new == 0.5 and loss(w) == 2.5 and (loss(new) == 0.625)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 p = np.array([[1.0], [3.0]])
@@ -117,22 +709,6 @@ assert np.mean((p - y) ** 2) == 2.0
 assert np.mean((p - y[:, None]) ** 2) == 0.0
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `p`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `y`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 4: Check the independently stated condition `(p - y).shape == (2, 2)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `np.mean((p - y) ** 2) == 2.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check the independently stated condition `np.mean((p - y[:, None]) ** 2) == 0.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Use actual library documentation to resolve version-specific API questions, and explain the general contract independently. A mock interview can use the capstone test suite as a coding/debugging exercise, with no external grading service required.
-
 ```python
 from sklearn.metrics import precision_score, recall_score
 y = [1, 1, 1, 0]
@@ -140,82 +716,3 @@ p = [1, 0, 0, 0]
 assert precision_score(y, p) == 1.0
 assert recall_score(y, p) == 1 / 3
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from sklearn.metrics import precision_score, recall_score` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `y`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `p`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Check the independently stated condition `precision_score(y, p) == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `recall_score(y, p) == 1 / 3`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The worked gradient, broadcast failure and precision/recall tradeoff provide checkable answers. They are practice evidence, not a credential or prediction of interview success.
-
-## Visualization
-```text
-clarify -> small example -> derive / implement -> test edge cases -> explain tradeoff -> review precise gap
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-### Guided teaching lab
-
-```text
-question -> state contract/assumptions -> derive
-  -> small manual example -> readable code -> counterexample + test
-```
-
-Trace one input through these boundaries and name the state or evidence produced at each arrow.
-
-## Practical implications
-Use a forty-five-minute mock: ten minutes coding, ten mathematics, ten evaluation and fifteen system design. Grade correctness, assumptions, communication and testing separately.
-
-## Assumptions
-Questions are educational and answers depend on the stated task. Version-specific library behavior should be checked rather than guessed.
-
-## Advantages
-Mixed reasoning practice transfers better than isolated definitions and reveals mathematical and engineering gaps.
-
-## Limitations
-A finite bank cannot cover every role or company. Memorized answers can fail when assumptions change.
-
-## Common mistakes
-Answering with tool names only, hiding uncertainty, quoting a formula without symbols and claiming personal deployment experience from a local toy lab misrepresent competence.
-
-### Guided teaching lab
-
-Do not imply a two-point gradient example proves generalization. In debugging, define the contract before reshaping or filling missing values. Say when an answer depends on a framework convention.
-
-## Comparison with alternatives
-Flashcards support recall; coding tasks test implementation; design discussions test tradeoffs. Combine them with review of real project evidence.
-
-## Coding exercises
-Debug an inference function that silently fills every missing feature with zero. Answer: define per-feature missingness policy, validate schema and test absent versus legitimate zero values before modifying the model.
-
-### Guided teaching lab
-
-Explain why a gradient sign matters before coding. Hint 1: residual is prediction minus target. Hint 2: a negative gradient is subtracted. Worked solution: subtracting -0.5 raises w to 0.5 and reduces this training loss. Then state what changes under half-MSE, a different target or a too-large learning rate.
-
-## Mathematical exercises
-A classifier catches one of three positives with no false positives. Answer: precision one, recall one third; perfect precision does not mean all positives were found.
-
-## Quiz with answer explanations
-For rare fraud with a fixed investigator budget, which report is most decision-relevant? A: training accuracy alone; B: held-out precision/recall at the investigation budget; C: number of model layers. Answer B. The report should match the actual decision capacity and use leakage-safe evaluation.
-
-## Real-world mini-project
-Run a mock interview with the worked questions and two capstone failure cases. Deliver timed notes, solutions, tests and a revision plan linked to lesson IDs. A reviewer should be able to verify claims from the repository.
-
-## Interview questions
-How do you handle an unknown API detail? Answer: state the uncertainty, explain the expected contract and verify official documentation. What if a model looks too good? Answer: investigate leakage, duplicates and target timing before celebrating.
-
-## Revision summary
-Prepare by reasoning through contracts, calculations and failures. Clear assumptions and verifiable project evidence are stronger than slogans.
-
-## Further reading
-- [Scikit-learn pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).
-- [Python tutorial](https://docs.python.org/3/tutorial/).

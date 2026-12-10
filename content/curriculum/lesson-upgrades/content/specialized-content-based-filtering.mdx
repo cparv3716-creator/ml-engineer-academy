@@ -1,50 +1,253 @@
 ---
 id: specialized-content-based-filtering
-title: "Content-based recommendation: item features and user profiles"
+title: "Content-based filtering"
 status: published
 ---
 
-# Content-based recommendation: item features and user profiles
-
-## Introduction
-Content-based recommendation ranks items using their attributes and a representation of a user's preferences. It can work without other users' histories, but depends strongly on what the item features encode and what interactions are treated as positive evidence.
-
-## Learning objectives
-- `specialized-content-based-filtering-apply`: build a weighted preference profile, rank unseen items by cosine similarity and explain cold-start and overspecialization limits.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `mathematics-dot-products-and-matrix-multiplication`, `data-tools-series-dataframes-and-inspection`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Content-based filtering
 
-## Why the concept exists
-Collaborative interaction data may be sparse or unavailable for new items. Item metadata provides another source of recommendation evidence and makes some ranking reasons easier to inspect.
+## 1. Recommend by what an item contains
 
-## Real-world motivation
-A course platform can recommend lessons sharing topics with courses a learner found useful. Completion, browsing and explicit ratings have different meanings; a click may indicate curiosity rather than satisfaction.
+Imagine a learner who completed an introductory Python course and a probability course. There is a newly published course with no ratings yet. If its topics are Python and probability, we can still give it a reasonable score. The evidence comes from **item content** and this learner's own history, not from the behavior of other learners. Content-based filtering is the name for this approach.
 
-## Intuitive explanation
-Describe items with the same vocabulary of attributes, then summarize the features of items the user prefers. Recommend eligible unseen items aligned with that summary while considering diversity and practical constraints.
+By the end you should be able to construct a feature matrix and weighted user profile, compute and explain cosine scores, separate the model from eligibility and ranking policy, and evaluate a chronological recommendation task without using future interactions. Review dot products, norms, matrix shapes and DataFrame indexing if these are unfamiliar. Everything below uses invented course metadata on a CPU; the results do not measure real student satisfaction.
 
-### Guided teaching lab
+### The data contract
 
-Content-based recommendation compares item attributes with a preference profile. Similarity expresses alignment in that representation, not a measured click or satisfaction probability.
+| Object | Example | Role |
+|---|---|---|
+| Item | Course ID C17 | Stable identifier, not a numeric feature |
+| Metadata | Python, probability, beginner | Features known at recommendation time |
+| Interaction | completed C17, rating 4 | Timestamped evidence, not necessarily preference |
+| Exposure | C17 shown at position 2 | Opportunity to interact |
+| Eligibility | available, not already completed | Hard constraints |
 
-## Detailed theory
-Represent item text or attributes in a fixed feature space fitted on appropriate training/catalog data. A profile can be a weighted sum of interacted item vectors; normalize when cosine is the intended similarity. Separate positive preferences from exposure and negative feedback. Exclude already-consumed or unavailable items according to the product policy. Cold-start items can be represented from metadata, but a new user still needs onboarding, context or a fallback. Similarity-only ranking can overspecialize and repeatedly show near-duplicates. Evaluate ranking, coverage, diversity and user utility separately rather than calling a high cosine score a click probability.
+An item feature might be a binary topic flag, normalized numerical value, text TF-IDF feature, or learned embedding. Every row must be encoded in the **same feature space**. Joining by stable ID rather than row position protects against catalog reorder bugs. Encode missing and unknown metadata deliberately; an all-zero vector cannot be cosine-normalized. Do not use a future rating count, popularity, or future catalog text as an input to a historical evaluation.
 
-### Guided teaching lab
+```text
+item catalog ---> fit/freeze feature mapping ---> item vectors
+                                              |
+user events before origin ---> select positive evidence + weights
+                                              |
+                                      profile vector
+                                              |
+available, authorized, unseen IDs ---> cosine scores ---> rank ---> top-k
+```
 
-A profile combines explicitly chosen interaction evidence with declared weights. Normalize if cosine is intended. Candidate eligibility, already-consumed items and cold-start fallbacks belong in the ranking contract. Similarity-only ranking may repeatedly show near-duplicates.
+The profile stage may use explicit likes, rating weights, or completion recency. A click alone may merely mean curiosity. A dislike should not be a positive weight. Negative feedback can motivate a separate penalty model, not silently enter the nonnegative average below. The final stage may impose diversity or prerequisites. Candidate availability is not a similarity feature: enforce it independently.
 
-## Mathematical formulation
-$p_u=\sum_{i\in H_u}a_{ui}v_i/\sum_{i\in H_u}a_{ui}$ for nonnegative weights with a positive sum. Rank eligible items j by $s(u,j)=p_u^Tv_j/(\|p_u\|\|v_j\|)$ for nonzero vectors.
+## 2. Geometry of a preference profile
 
-## Explanation of every symbol
-u identifies a user, H_u their selected interaction history, a_ui an interaction weight, v_i an item vector and p_u the profile. j denotes a candidate. Weight definitions are modeling choices; unavailable or consumed items belong in an explicit eligibility filter.
+Let $n$ be the item count and $d$ feature width. Store item vectors as rows in $V\in\mathbb R^{n\times d}$. The column vector $v_i\in\mathbb R^d$ denotes the features of item $i$. For user $u$, let $H_u$ be the selected historical interactions and $a_{ui}\geq0$ their weights. All history precedes the ranking time. With positive total weight $A_u=\sum_{i\in H_u}a_{ui}$, the weighted mean is
 
-## Step-by-step derivation
+$$p_u=\frac{1}{A_u}\sum_{i\in H_u}a_{ui}v_i.$$
+
+This is also the point minimizing weighted squared distances to liked items. To derive it, let $p$ be any candidate profile. The objective is
+
+$$J(p)=\sum_{i\in H_u}a_{ui}\|p-v_i\|_2^2.$$
+
+Expand and differentiate with respect to the $d$ coordinates of $p$:
+
+$$J(p)=A_u p^Tp-2p^T\sum_i a_{ui}v_i+\sum_i a_{ui}v_i^Tv_i.$$
+
+$$\nabla_p J=2A_up-2\sum_i a_{ui}v_i.$$
+
+Set the gradient to zero and divide by the positive $2A_u$. The Hessian $2A_u I_d$ is positive definite, where $I_d$ is the identity matrix, so the weighted average is the unique minimizer. This derivation motivates the summary but does **not** assert that a user's preferences are truly unimodal or Euclidean.
+
+For a nonzero profile and nonzero candidate vector, define the score
+
+$$s(u,j)=\frac{p_u^Tv_j}{\|p_u\|_2\|v_j\|_2},\qquad \|v\|_2=\sqrt{\sum_{k=1}^d v_k^2}.$$
+
+Here $j$ is a candidate ID, and $k$ indexes features. This is cosine of the angle between vectors; Cauchy–Schwarz bounds it in $[-1,1]$. Nonnegative topic features yield nonnegative scores, but generic embeddings may have negative coordinates. Multiplying a vector by a positive constant leaves its cosine unchanged. Normalizing rows **before** averaging is a separate design choice: otherwise longer documents or larger-magnitude features may dominate the centroid. If text features have already been normalized (e.g. TF-IDF with `norm='l2'`), a weighted mean of those rows gives each interaction the intended relative weight.
+
+### Worked example: two interests
+
+Two liked items have topic vectors $v_1=(1,0)^T$ and $v_2=(0,1)^T$, equally weighted. Then
+
+$$p=\frac{(1,0)^T+(0,1)^T}{2}=(0.5,0.5)^T.$$
+
+$$\|p\|_2=\sqrt{0.25+0.25}=1/\sqrt{2}.$$
+
+Candidate A is $(1,1)^T$, B is $(1,0)^T$. The dot products are $1$ and $0.5$. Hence
+
+$$s_A=\frac{1}{(1/\sqrt2)\sqrt2}=1,\qquad s_B=\frac{0.5}{(1/\sqrt2)\cdot1}=\frac{1}{\sqrt2}\approx0.7071.$$
+
+A ranks first. Both content and eligibility still matter: if A has already been completed or is unavailable, B may be the top eligible item. Now give the first historical item three times the weight of the second. The profile becomes $(0.75,0.25)^T$; its norm is $\sqrt{0.625}$. The cosine to B is $0.75/\sqrt{0.625}\approx0.9487$ and to A is $1/\sqrt{1.25}\approx0.8944$, reversing the preference. This is a useful model sensitivity check, not a 94.87% chance of a click.
+
+Recency weighting is another choice: for an interaction age $\Delta t\geq0$ in days and positive half-life $h$, use $a=2^{-\Delta t/h}$. At age $h$, its weight is half that of today's equal-strength interaction. Choose $h$ using validation, not the test result.
+
+## 3. Implement profile and rank
+
+### A. Pure Python: inspect every component
+
+The function verifies dimensions, finite nonnegative weights and a nonempty history. Cosine returns `None` for a zero norm rather than pretending it is mathematical zero. Deterministic tie-break by ID is important in offline evaluation.
+
+```python
+import math
+
+def profile(vectors, weights):
+    if not vectors or len(vectors) != len(weights):
+        raise ValueError('empty or mismatched history')
+    d = len(vectors[0])
+    if d == 0 or any(len(v) != d for v in vectors):
+        raise ValueError('incompatible vectors')
+    if any(not math.isfinite(w) or w < 0 for w in weights) or sum(weights) <= 0:
+        raise ValueError('need nonnegative weights with positive sum')
+    if any(not math.isfinite(x) for v in vectors for x in v):
+        raise ValueError('nonfinite feature')
+    return [sum(w*v[k] for v,w in zip(vectors,weights))/sum(weights) for k in range(d)]
+
+def cosine(a,b):
+    if len(a) != len(b): raise ValueError('dimension mismatch')
+    na,nb = math.sqrt(sum(x*x for x in a)), math.sqrt(sum(x*x for x in b))
+    if na == 0 or nb == 0: return None
+    return sum(x*y for x,y in zip(a,b))/(na*nb)
+
+liked = [[1.,0.],[0.,1.]]
+catalog = {'A':[1.,1.], 'B':[1.,0.], 'C':[0.,1.], 'D':[0.,0.]}
+for weights in ([1,1],[3,1]):
+    p = profile(liked,weights)
+    scores = [(key,cosine(p,v)) for key,v in catalog.items()]
+    ranked = sorted([(key,s) for key,s in scores if s is not None],key=lambda x:(-x[1],x[0]))
+    print('profile',p,'ranking',[(k,round(s,4)) for k,s in ranked])
+assert profile(liked,[3,1]) == [.75,.25]
+assert abs(cosine(profile(liked,[1,1]),catalog['A'])-1)<1e-12
+assert cosine([0.,0.],catalog['A']) is None
+```
+
+**Expected output (verified locally):**
+
+    profile [0.5, 0.5] ranking [('A', 1.0), ('B', 0.7071), ('C', 0.7071)]
+    profile [0.75, 0.25] ranking [('B', 0.9487), ('A', 0.8944), ('C', 0.3162)]
+
+Notice `zip` pairs coordinates; without checking lengths it would silently ignore extra values. Weight sum, not history count, is the denominator. Score and sorting are separate; score direction is larger-is-better. In a service, handle missing history before this function using an eligible popularity/editorial fallback fitted from past data, or ask for onboarding preferences. Zero-profile fallbacks are policy choices, not computed cosine values.
+
+### B. NumPy: batch candidate scores and inspect directions
+
+For row matrix $V$ with shape $(n,d)$, norm over `axis=1` gives one length per item. With a unit profile $\tilde p$, matrix-vector product $\tilde V\tilde p$ has shape $(n,)$. A mask marks eligible rows. The following diagram uses actual computed vectors, with no network access.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+ids = np.array(['old-python','old-math','combined','python-project','math-project','unknown'])
+V = np.array([[1,0],[0,1],[1,1],[1,.1],[.1,1],[0,0]],dtype=float)
+p = np.average(V[:2],axis=0,weights=[3,1])
+norms = np.linalg.norm(V,axis=1)
+valid = norms>0
+U = np.divide(V,norms[:,None],out=np.zeros_like(V),where=valid[:,None])
+scores = U @ (p/np.linalg.norm(p))
+seen = {'old-python','old-math'}
+eligible = valid & np.array([i not in seen for i in ids])
+order = sorted(np.flatnonzero(eligible),key=lambda i:(-scores[i],ids[i]))
+print('shapes',V.shape,p.shape,scores.shape)
+print('eligible',[(ids[i],round(float(scores[i]),4)) for i in order])
+assert ids[order[0]]=='python-project' and 'unknown' not in ids[order]
+fig,ax=plt.subplots(figsize=(5.4,4.3))
+for i in np.flatnonzero(eligible):
+    ax.arrow(0,0,U[i,0],U[i,1],width=.008,length_includes_head=True,alpha=.7)
+    ax.text(U[i,0]*1.04,U[i,1]*1.04,ids[i],fontsize=8)
+q=p/np.linalg.norm(p);ax.arrow(0,0,*q,width=.013,color='black',length_includes_head=True)
+ax.text(q[0]*.65,q[1]*.65,'profile',fontsize=9)
+ax.set(xlim=(0,1.28),ylim=(0,1.22),xlabel='Python feature',ylabel='Math feature',title='Unit feature directions');ax.set_aspect('equal');ax.grid(alpha=.2);fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    shapes (6, 2) (2,) (6,)
+    eligible [(np.str_('python-project'), 0.9754), (np.str_('combined'), 0.8944), (np.str_('math-project'), 0.4091)]
+
+The graph makes angle rather than vector magnitude visible. `norms[:,None]` changes shape from `(n,)` to `(n,1)`, preventing accidental column normalization. Zero rows store zeros only as a numerical placeholder; `valid` excludes them. Sorting only eligible IDs avoids hiding catalog constraints inside scores. A production system may retrieve top candidates with an ANN index before reranking, but must still check permissions and availability and measure candidate recall.
+
+### C. Professional text features and chronological recommendation
+
+We fit `TfidfVectorizer` to the catalog **available at the evaluation origin**, not future user interactions. Two liked courses form the profile from their normalized text rows. The next completion is held out for evaluation. One small fixture can test alignment and filtering; not sufficient to estimate generalization. In a real experiment use multiple dated origins, store catalog snapshots, select weighting and features on validation, compare against popularity and report coverage/diversity. No model download.
+
+```python
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+catalog = {
+    'P1':'python loops functions', 'M1':'probability statistics distributions',
+    'P2':'python functions projects', 'PM':'python probability statistics',
+    'D1':'sql database joins', 'M2':'probability distributions exercises',
+    'X':'python functions projects'
+}
+ids = list(catalog)
+vectorizer = TfidfVectorizer()
+V = vectorizer.fit_transform([catalog[i] for i in ids])
+history = [('P1',1,3.),('M1',2,1.),('P2',5,1.)]
+origin = 3
+past = [(item,w) for item,t,w in history if t<=origin]
+future_positive = {item for item,t,w in history if t>origin}
+seen = {item for item,w in past}
+rows = V[[ids.index(i) for i,w in past]]
+weights = np.array([w for i,w in past]); p = (rows.T @ weights)/weights.sum()
+score = cosine_similarity(p.reshape(1,-1),V)[0]
+unavailable = {'X'}
+eligible = [i for i in range(len(ids)) if ids[i] not in seen|unavailable and V[i].nnz>0]
+ranked = sorted(eligible,key=lambda i:(-score[i],ids[i]))
+recommended = [ids[i] for i in ranked[:3]]
+hit = int(bool(set(recommended)&future_positive))
+print('item matrix',V.shape,'sparse nonzeros',V.nnz)
+print('past',past,'recommendations',[(ids[i],round(float(score[i]),4)) for i in ranked[:3]])
+print('held-out next completion hit@3',hit)
+assert set(recommended).isdisjoint(seen|unavailable)
+assert seen=={'P1','M1'} and 'P2' in future_positive
+```
+
+**Expected output (verified locally):**
+
+    item matrix (7, 11) sparse nonzeros 21
+    past [('P1', 3.0), ('M1', 1.0)] recommendations [('P2', 0.4869), ('PM', 0.4285), ('M2', 0.1857)]
+    held-out next completion hit@3 1
+
+`rows.T @ weights` aggregates feature columns without densifying the full sparse item matrix; reshape the resulting profile to one row for scikit-learn. Fit/transform and feature order are part of the model, so persist the vocabulary and ID mapping with the vectors. Changing weights after seeing the held-out completion would invalidate this evaluation. This one binary hit merely illustrates the protocol. The absent candidate is not a negative label simply because it was not completed.
+
+## 4. Engineer the ranking policy
+
+Similarity captures direction, not access rights, item quality, freshness, business cost, or actual satisfaction. Think in layers:
+
+- **Eligibility:** filter by authorization, age restrictions where applicable, prerequisites, stock, language and consumed-item policy. A high score cannot override a restriction.
+- **Retrieval:** use sparse inverted index or nearest-neighbor search over compatible item embeddings.
+- **Ranking:** combine evidence and diversify if appropriate. One heuristic is maximal marginal relevance: repeatedly choose the candidate maximizing $\lambda s(u,j)-(1-\lambda)\max_{r\in S}s(j,r)$ for $0\leq\lambda\leq1$, where $S$ is the already-selected list, and use zero redundancy for empty $S$. Both similarities must use a comparable scale. Smaller $\lambda$ trades some profile alignment for novelty; validate with task-specific metrics.
+- **Fallback:** new items with metadata can be scored; new users lack a profile. Use onboarding, a context-based/eligible popularity baseline, and explicit missing-data handling. New item metadata can be misleading or incomplete; record coverage.
+
+Evaluate chronological recall, NDCG and hit rate on matched candidate policies. Also report item coverage, repeat rates and relevant group slices. Offline metrics are limited by exposure and feedback bias; online experiments (with safeguards and uncertainty) are needed for user impact. Content-based filtering is inspectable and supports item cold start, but narrow histories cause overspecialization. Collaborative filtering can find useful associations absent from metadata; hybrids combine signals under the same evaluation contract. Do not conflate explanation of a feature contribution with a causal explanation of a user's preference.
+
+## 5. Practice with worked solutions
+
+**1. Weighted profile.** Items $(2,0)$ and $(0,1)$ with weights 1 and 2 give profile $((2,0)+2(0,1))/3=(2/3,2/3)$. Its direction is the same as $(1,1)$, so cosine to that candidate is one. Normalize each row before averaging only if equal-magnitude item contributions are intended; doing that here changes the profile.
+
+**2. Recency.** One like today and one 14 days ago; half-life seven days. Weights are 1 and $2^{-2}=0.25$. For the original basis vectors the profile is $(0.8,0.2)$. Changing half-life requires validation rather than test tuning.
+
+**3. Debug an axis.** `V / np.linalg.norm(V, axis=0)` scales columns and may execute but computes the wrong geometry. Use `axis=1, keepdims=True` with a zero check. Verify each valid row norm equals one; an all-zero row remains excluded.
+
+**4. Policy.** A top-scoring lesson has already been completed and another lacks a prerequisite. Remove both before ranking eligible candidates. If none remain, return no eligible result or a clearly defined permitted fallback, not a repeated prohibited item. If the user has no history, don't compute a zero-vector cosine.
+
+**5. Diversity.** Two remaining candidates have profile scores .9 and .8, redundancies .95 and .2 relative to the already selected list. At $\lambda=.6$, MMR scores $.6\cdot.9-.4\cdot.95=.16$ and $.6\cdot.8-.4\cdot.2=.40$. Select the less redundant second candidate. This is a policy tradeoff, not a proof of utility.
+
+**6. Mini-project.** Extend the executed text example to multiple user origins: group interactions by user and time, create historical catalog snapshots, select profile recency on validation, freeze it, score held-out eligible completions, and compare popularity computed before each origin. Include zero-profile users and an unavailable duplicate. The provided three implementations solve the profile, scoring and filter stages; evaluate the extension without presenting invented clicks as observations.
+
+**Interview:** Why normalize vectors? To compare direction rather than magnitude. Why does new-item but not necessarily new-user cold start improve? Content exists for new items; preference evidence may not exist for new users. Is cosine a probability? No; a calibration model would need representative labeled evidence and validation. **Revision:** feature space, past history, weight normalization, eligibility, ranking and evaluation are separate contracts.
+
+## References
+
+- [Scikit-learn cosine similarity](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.pairwise.cosine_similarity.html)
+- [Scikit-learn TF-IDF vectorizer](https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html)
+- [Recommender Systems Handbook](https://link.springer.com/book/10.1007/978-1-0716-2197-4)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-content-based-filtering-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Choose which interactions represent preference and assign their weights. Sum feature vectors multiplied by those weights and divide by total weight. Normalize the profile and candidate vectors for cosine scoring. Filter eligibility before returning ranked IDs. A zero-history or zero-profile user requires a defined fallback instead of division by zero.
 
 ### Guided mathematical steps
@@ -61,15 +264,21 @@ $$\cos(p,(1,1)^T)=1$$
 
 $$p_{\mathrm{weighted}}=(3v_1+v_2)/4=(0.75,0.25)^T$$
 
-## Solved numerical example
+### Solved numerical example
+
 If a user likes feature vectors [1,0] and [0,1] equally, the mean profile is [0.5,0.5]. Candidate [1,1] has cosine one, while [1,0] has cosine about 0.7071. The ranking expresses attribute alignment, not a measured probability of satisfaction.
 
 ### Guided teaching lab
 
 Equally liking [1,0] and [0,1] gives profile [0.5,0.5]. Candidate [1,1] has the same direction and cosine one; [1,0] gives 1/sqrt2. Weighting the first liked item three times the second changes profile to [0.75,0.25] and favors the first attribute.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Available features capture useful preference distinctions. Weights are nonnegative in this averaging formulation and enough history exists for a nonzero profile.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import math
@@ -80,23 +289,6 @@ assert p==[.5,.5]
 assert abs(cosine(p,[1.,1.])-1.)<1e-12
 assert cosine(p,[1.,1.])>cosine(p,[1.,0.])
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import math` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `liked`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `p`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 4: Define `cosine(a, b)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 5: Check the independently stated condition `p == [0.5, 0.5]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check the independently stated condition `abs(cosine(p, [1.0, 1.0]) - 1.0) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Check the independently stated condition `cosine(p, [1.0, 1.0]) > cosine(p, [1.0, 0.0])`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
@@ -109,97 +301,9 @@ eligible = [i for i in range(len(V)) if i not in seen]
 assert eligible == [2] and abs(scores[2] - 1) < 1e-12
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `V`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `profile`. Average over the stated axis or collection. Check whether the denominator counts rows, columns or observed values.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `U`. This expression uses `divide` on `V` and `np.linalg.norm(V, axis=1, keepdims=True)`; grouping and shapes determine the mathematical operation.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `scores`. This expression uses `matrix-multiply` on `U` and `profile / np.linalg.norm(profile)`; grouping and shapes determine the mathematical operation.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `seen`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `eligible`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 8: Check the independently stated condition `eligible == [2] and abs(scores[2] - 1) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Scikit-learn cosine_similarity supplies the same normalized comparison and supports sparse item features. A real text feature pipeline must be persisted with its vocabulary.
-
 ```python
 from sklearn.metrics.pairwise import cosine_similarity
 import numpy as np
 s=cosine_similarity([[.5,.5]],[[1.,1.],[1.,0.]])[0]
 np.testing.assert_allclose(s,[1.,1/np.sqrt(2)])
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `from sklearn.metrics.pairwise import cosine_similarity` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `s`. Select the indicated key/index/slice; label, position and view/copy semantics follow the source object's API.
-- Line 4: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The checks verify profile construction, candidate filtering and cosine order. The supplied feature vectors are synthetic and provide no evidence about a real learner's preferences.
-
-## Visualization
-```text
-item metadata -> common feature space
-user history -> weighted profile -> eligible item similarity -> diversified ranking
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Version item features, interaction semantics and fallback policies. Track catalog coverage and repeated recommendations, and inspect whether metadata quality differs across item groups.
-
-## Assumptions
-Available features capture useful preference distinctions. Weights are nonnegative in this averaging formulation and enough history exists for a nonzero profile.
-
-## Advantages
-New items can be represented from metadata, user explanations can reference attributes and other-user histories are not strictly required.
-
-## Limitations
-New-user cold start remains. Missing metadata, narrow history and unmodeled context can produce repetitive or irrelevant suggestions.
-
-## Common mistakes
-Treating clicks as unquestioned positive labels, recommending already-consumed items unintentionally, dividing by a zero profile and calling similarity a probability misstate the model.
-
-### Guided teaching lab
-
-Do not equate missing interaction with dislike or count accidental duplicate events as repeated preference. Zero vectors and width mismatches need explicit validation. Persist the item-feature vocabulary with the ranker.
-
-## Comparison with alternatives
-Collaborative filtering learns from user-item interactions across users. Content-based methods use item attributes; hybrids combine signals but need explicit evaluation and fallback behavior.
-
-## Coding exercises
-Weight the first liked vector three times the second. Answer: the profile becomes [0.75,0.25], shifting cosine preference toward the first attribute. Verify the same interaction is not accidentally counted twice.
-
-### Guided teaching lab
-
-Compare candidates [1,0] and [0,1] under the weighted profile. Hint 1: the profile norm is shared between comparisons. Hint 2: dot numerators are 0.75 and 0.25. Worked solution: the first candidate’s cosine is three times the second’s. This ratio is not a ratio of satisfaction probabilities; evaluate relevance/diversity separately.
-
-## Mathematical exercises
-Can metadata solve new-user cold start by itself? Answer: not generally. It represents candidates, but user preference still needs history, onboarding or contextual information.
-
-## Quiz with answer explanations
-Does cosine one imply a 100% chance the user likes an item? A: yes; B: no. Answer B. It means identical vector direction under the chosen representation, not calibrated behavioral probability.
-
-## Real-world mini-project
-Build a course recommender over an authored item catalog with topic vectors and synthetic histories. Deliver profile calculations, seen-item filtering, cold-start fallbacks, diversity diagnostics and a clear distinction between toy checks and real recommendation quality.
-
-## Interview questions
-Why can content recommendation overspecialize? Answer: similar past features dominate the profile. How handle missing metadata? Answer: define fallback and coverage reporting rather than silently assigning misleading vectors.
-
-## Revision summary
-Content recommendation combines explicit item attributes with an evidence-based user profile. Similarity, eligibility and utility are distinct concepts.
-
-## Further reading
-- [Scikit-learn cosine similarity](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.pairwise.cosine_similarity.html).
-- [Recommender Systems Handbook publisher](https://link.springer.com/book/10.1007/978-1-0716-2197-4).

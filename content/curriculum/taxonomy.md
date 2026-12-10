@@ -272,61 +272,61 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Trees
 
-- `ensembles-decision-trees` — Decision Trees (planned)
-- `ensembles-entropy-gini-and-information-gain` — Entropy, Gini and Information Gain (planned)
-- `ensembles-tree-pruning` — Tree pruning (planned)
+- `ensembles-decision-trees` — Decision Trees (published)
+- `ensembles-entropy-gini-and-information-gain` — Entropy, Gini and Information Gain (published)
+- `ensembles-tree-pruning` — Tree pruning (published)
 
 ### Bagging
 
-- `ensembles-voting` — Voting (planned)
-- `ensembles-bootstrap-sampling-and-bagging` — Bootstrap sampling and bagging (planned)
-- `ensembles-random-forest-and-out-of-bag-evaluation` — Random Forest and out-of-bag evaluation (planned)
+- `ensembles-voting` — Voting (published)
+- `ensembles-bootstrap-sampling-and-bagging` — Bootstrap sampling and bagging (published)
+- `ensembles-random-forest-and-out-of-bag-evaluation` — Random Forest and out-of-bag evaluation (published)
 
 ### Boosting and combination
 
-- `ensembles-adaboost` — AdaBoost (planned)
-- `ensembles-gradient-boosting` — Gradient Boosting (planned)
-- `ensembles-stacking-and-blending` — Stacking and blending (planned)
-- `ensembles-xgboost` — XGBoost (planned)
-- `ensembles-lightgbm` — LightGBM (planned)
-- `ensembles-catboost` — CatBoost (planned)
+- `ensembles-adaboost` — AdaBoost (published)
+- `ensembles-gradient-boosting` — Gradient Boosting (published)
+- `ensembles-stacking-and-blending` — Stacking and blending (published)
+- `ensembles-xgboost` — XGBoost (published)
+- `ensembles-lightgbm` — LightGBM (published)
+- `ensembles-catboost` — CatBoost (published)
 
 ## Track 10: Unsupervised Learning
 
 ### Clustering
 
-- `unsupervised-distance-metrics` — Distance metrics (planned)
-- `unsupervised-k-means` — K-Means (planned)
-- `unsupervised-elbow-method-and-silhouette-score` — Elbow method and silhouette score (planned)
-- `unsupervised-hierarchical-clustering-and-dendrogram` — Hierarchical clustering and dendrogram (planned)
-- `unsupervised-dbscan` — DBSCAN (planned)
-- `unsupervised-gaussian-mixture-models` — Gaussian Mixture Models (planned)
+- `unsupervised-distance-metrics` — Distance metrics (published)
+- `unsupervised-k-means` — K-Means (published)
+- `unsupervised-elbow-method-and-silhouette-score` — Elbow method and silhouette score (published)
+- `unsupervised-hierarchical-clustering-and-dendrogram` — Hierarchical clustering and dendrogram (published)
+- `unsupervised-dbscan` — DBSCAN (published)
+- `unsupervised-gaussian-mixture-models` — Gaussian Mixture Models (published)
 
 ### Anomaly detection
 
-- `unsupervised-isolation-forest` — Isolation Forest (planned)
-- `unsupervised-local-outlier-factor` — Local Outlier Factor (planned)
-- `unsupervised-one-class-svm` — One-Class SVM (planned)
+- `unsupervised-isolation-forest` — Isolation Forest (published)
+- `unsupervised-local-outlier-factor` — Local Outlier Factor (published)
+- `unsupervised-one-class-svm` — One-Class SVM (published)
 
 ## Track 11: Model Evaluation and Optimization
 
 ### Validation
 
-- `evaluation-train-validation-test-splitting` — Train-validation-test splitting (planned)
-- `evaluation-k-fold-and-stratified-k-fold` — K-Fold and Stratified K-Fold (planned)
-- `evaluation-time-series-validation` — Time-series validation (planned)
-- `evaluation-cross-validation` — Cross-validation (planned)
-- `evaluation-learning-curves-and-validation-curves` — Learning curves and validation curves (planned)
+- `evaluation-train-validation-test-splitting` — Train-validation-test splitting (published)
+- `evaluation-k-fold-and-stratified-k-fold` — K-Fold and Stratified K-Fold (published)
+- `evaluation-time-series-validation` — Time-series validation (published)
+- `evaluation-cross-validation` — Cross-validation (published)
+- `evaluation-learning-curves-and-validation-curves` — Learning curves and validation curves (published)
 
 ### Search and decisions
 
-- `evaluation-grid-search-and-random-search` — Grid Search and Random Search (planned)
-- `evaluation-bayesian-optimization-and-optuna` — Bayesian Optimization and Optuna (planned)
-- `evaluation-class-imbalance-and-class-weights` — Class imbalance and class weights (planned)
-- `evaluation-undersampling-oversampling-and-smote` — Undersampling, oversampling and SMOTE (planned)
-- `evaluation-threshold-tuning` — Threshold tuning (planned)
-- `evaluation-calibration` — Calibration (planned)
-- `evaluation-model-selection` — Model selection (planned)
+- `evaluation-grid-search-and-random-search` — Grid Search and Random Search (published)
+- `evaluation-bayesian-optimization-and-optuna` — Bayesian Optimization and Optuna (published)
+- `evaluation-class-imbalance-and-class-weights` — Class imbalance and class weights (published)
+- `evaluation-undersampling-oversampling-and-smote` — Undersampling, oversampling and SMOTE (published)
+- `evaluation-threshold-tuning` — Threshold tuning (published)
+- `evaluation-calibration` — Calibration (published)
+- `evaluation-model-selection` — Model selection (published)
 
 ## Track 12: Deep Learning
 

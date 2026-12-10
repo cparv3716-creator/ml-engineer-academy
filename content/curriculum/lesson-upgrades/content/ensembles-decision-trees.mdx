@@ -1,0 +1,334 @@
+---
+id: ensembles-decision-trees
+title: "Decision Trees"
+status: published
+---
+
+# Decision Trees
+
+## Introduction
+A decision tree partitions feature space into regions and fits a simple prediction in each leaf. Greedy local split improvement does not guarantee a globally optimal tree.
+
+## Learning objectives
+- `ensembles-decision-trees-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Classification leaves estimate class proportions; regression leaves often use means for squared loss.
+
+## Real-world motivation
+Fit shallow and deeper Iris trees on fixed folds, inspect their rules and leaf support, and compare held-out log loss as well as accuracy. Do not infer confidence reliability from a pure small training leaf.
+
+## Intuitive explanation
+Ask a sequence of questions so each answer routes a case to a smaller, more homogeneous group.
+
+A tree is a sequence of questions applied to one record. A root might ask whether a petal is longer than 2.5 cm, then each branch asks a different question. At a leaf, the answer is a stored class distribution or numeric estimate. Unlike a linear decision boundary, multiple axis-aligned questions can create different local rules. A stump has one split and two leaves; a deeper tree can express feature interactions but can memorize noise.
+
+## Detailed theory
+Classification leaves estimate class proportions; regression leaves often use means for squared loss. Axis-aligned thresholds create rectangular regions. Depth, minimum leaf size and pruning regularize different aspects of the tree. Scaling is often less important than for distance models, but encoding order and missing-value policies still matter.
+
+### Training and prediction are different operations
+
+At a node, inspect only its assigned training rows. For each numeric feature, sort distinct values and consider thresholds between adjacent distinct values; equal values must stay together. Reject empty children and candidates violating minimum leaf count or weight. Compute parent impurity minus count-weighted child impurity. Greedy CART selects the best allowed split and recurses. Stop at a pure node, a depth/min-leaf limit or no acceptable improvement. The result is fitted state: feature index, threshold, child references and leaf values. At inference route one row using those frozen values; do not recompute the threshold with inference data.
+
+For multiclass classification, leaf probabilities are class counts (or weighted mass) divided by leaf total. Ties need an explicit class ordering. A tiny pure leaf may give probability one without reliable confidence; larger leaves, pruning or independent calibration may help. For squared-error regression the leaf prediction is the target mean; absolute-error leaves use a median instead. A tree cannot smoothly extrapolate a trend beyond its terminal regions. Missing-value routing and categorical encoding are implementation-specific; arbitrary category integers create arbitrary order. Validate unknown categories and missingness rather than assuming a library handles them automatically. Threshold search can scan sorted counts efficiently, but very deep unbalanced trees and high-dimensional search are expensive.
+
+## Mathematical formulation
+$Gain=I(parent)-(n_LI(L)+n_RI(R))/n$. For Gini, $I=1-\sum_cp_c^2$; a squared-loss regression leaf predicts its target mean.
+
+## Explanation of every symbol
+I impurity, n parent count, n L/n R child counts and p c class fraction. Gain compares weighted children, not the unweighted average of their impurities.
+
+## Step-by-step derivation
+1. Enumerate valid feature thresholds between distinct training values.
+
+2. For each candidate, split rows and compute class counts or residual sums in both children.
+
+3. Weight child impurity by child count and subtract from parent impurity.
+
+4. Choose the highest allowed gain, recurse and stop according to the declared constraints; freeze routing and leaf predictions for inference.
+
+### Derive split gain and the squared-error leaf
+
+**Step 1.** For C classes, p_c is the class fraction within a nonempty node. G is Gini impurity.
+
+$$
+G(p)=1-\sum_{c=1}^C p_c^2
+$$
+
+**Step 2.** In original toy x=0,1,2,3 and labels 0,0,1,1, parent has two of each class.
+
+$$
+G_P=1-(2/4)^2-(2/4)^2=.5
+$$
+
+**Step 3.** At threshold .5, left has one class-0 row; right has one class-0 and two class-1 rows.
+
+$$
+G_L(0.5)=0,\quad G_R(0.5)=1-(1/3)^2-(2/3)^2=4/9
+$$
+
+**Step 4.** Weight children by counts. At threshold 1.5 both children are pure and gain .5; .5 and 2.5 give symmetric smaller gains.
+
+$$
+\Delta G(.5)=.5-\left(\tfrac14\cdot0+\tfrac34\cdot\tfrac49\right)=\tfrac16
+$$
+
+**Step 5.** For a regression leaf with n_L nonzero rows and candidate constant a, differentiate the sum of squared residuals.
+
+$$
+J(a)=\sum_{i=1}^{n_L}(y_i-a)^2,\qquad J^\prime(a)=2n_L a-2\sum_i y_i
+$$
+
+**Step 6.** The mean is the unique squared-loss minimizer. For targets 2,4,9, mean=5, squared loss=9+1+16=26; using 4 gives 4+0+25=29.
+
+$$
+J^\prime(a)=0\implies a^*=\frac1{n_L}\sum_i y_i,\qquad J^{\prime\prime}(a)=2n_L>0
+$$
+
+## Solved numerical example
+Inputs (0,1,2,3) and labels (0,0,1,1) have parent Gini 0.5. Threshold 1.5 produces two pure children, weighted impurity zero and gain 0.5. Threshold 0.5 leaves a mixed three-row child and has smaller gain.
+
+| Threshold | Left counts (0,1) | Right counts | Weighted impurity | Gain |
+|---:|---:|---:|---:|---:|
+| .5 | (1,0) | (1,2) | 1/3 | 1/6 |
+| 1.5 | (2,0) | (0,2) | 0 | 1/2 |
+| 2.5 | (2,1) | (0,1) | 1/3 | 1/6 |
+
+With minimum leaf size two, only 1.5 is feasible. At inference x=1.5 goes left if the rule is `x <= threshold`; x=1.6 goes right. The fitted tree never needs to see the label of either query.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+x, y = np.arange(4.), np.array([0,0,1,1])
+def impurity(labels):
+    p = np.bincount(labels,minlength=2)/len(labels)
+    return 1-p@p
+thresholds = (x[:-1]+x[1:])/2
+gain = []
+for t in thresholds:
+    left = x <= t
+    child = left.mean()*impurity(y[left])+(~left).mean()*impurity(y[~left])
+    gain.append(impurity(y)-child)
+assert thresholds[np.argmax(gain)] == 1.5
+np.testing.assert_allclose(max(gain), .5)
+```
+
+**Code walkthrough.** The impurity helper calculates proportions from labels. Midpoints enumerate distinct one-dimensional partitions with nonempty children. The mask fraction supplies the child weight; argmax chooses the greedy stump. The expected threshold and gain follow from the hand-built pure split.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Define sorted four-row fixture and compute Gini from normalized class counts.
+- Lines 6–11: Enumerate midpoints, create masks, weight both child impurities, retain gains.
+- Lines 12–13: Check selected threshold and independently derived maximum gain.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+In the source stump, x and y are aligned one-dimensional arrays, thresholds are length three and `left` is a Boolean mask. Use `left.mean()` for child count fraction; `~left` is complement. `np.bincount(..., minlength=2)` preserves class columns. For multifeature data, `X[:,j] <= t` creates one mask per feature/threshold pair. Sort unique values first if original observations repeat or are unsorted.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.tree import DecisionTreeClassifier
+X, y = load_iris(return_X_y=True)
+model = DecisionTreeClassifier(max_depth=3, min_samples_leaf=3, random_state=7).fit(X,y)
+assert model.get_depth() <= 3
+np.testing.assert_allclose(model.predict_proba(X[:10]).sum(axis=1),1.)
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Load bundled Iris features and categorical labels.
+- Lines 5–5: Fit depth-limited tree with minimum leaf support.
+- Lines 6–7: Verify maximum depth and probability row sums; these are implementation checks, not held-out performance.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Build a small recursive CART and inspect fitted boundaries
+
+First implement a binary one-feature tree with ordinary Python. Then fit a two-feature sklearn tree on training-only Iris and visualize how its leaves partition the plane. The scratch tree is deliberately limited to finite numeric values and labels 0/1.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeClassifier,export_text
+# A small one-dimensional CART implementation.
+def impurity(rows):
+    p=sum(y for x,y in rows)/len(rows)
+    return 2*p*(1-p)
+def build(rows,depth=0,max_depth=3,min_leaf=1):
+    counts=[sum(y==c for x,y in rows) for c in [0,1]]
+    leaf=('leaf',int(counts[1]>counts[0]),counts)
+    if depth>=max_depth or impurity(rows)==0:return leaf
+    values=sorted(set(x for x,y in rows));best=None
+    for a,b in zip(values,values[1:]):
+        t=(a+b)/2;left=[r for r in rows if r[0]<=t];right=[r for r in rows if r[0]>t]
+        if min(len(left),len(right))<min_leaf:continue
+        gain=impurity(rows)-(len(left)*impurity(left)+len(right)*impurity(right))/len(rows)
+        if gain>1e-12 and (best is None or gain>best[0]):best=(gain,t,left,right)
+    if best is None:return leaf
+    _,t,left,right=best
+    return ('split',t,build(left,depth+1,max_depth,min_leaf),build(right,depth+1,max_depth,min_leaf))
+def predict(tree,x):
+    if tree[0]=='leaf':return tree[1]
+    return predict(tree[2] if x<=tree[1] else tree[3],x)
+toy=[(0,0),(1,0),(2,1),(3,1)]
+tree=build(toy,min_leaf=2);assert tree[1]==1.5
+assert [predict(tree,x) for x,y in toy]==[0,0,1,1]
+print('Scratch tree:',tree)
+# Fit and visualize a real bundled-data tree with two named features.
+X,y=load_iris(return_X_y=True);X=X[:,2:4]
+a,b=train_test_split(np.arange(len(y)),test_size=.25,stratify=y,random_state=7)
+m=DecisionTreeClassifier(max_depth=3,min_samples_leaf=3,random_state=7).fit(X[a],y[a])
+print(f'Held-out accuracy={m.score(X[b],y[b]):.3f}; leaves={m.get_n_leaves()}')
+print(export_text(m,feature_names=['petal length','petal width']).strip())
+u,v=np.meshgrid(np.linspace(X[:,0].min()-.2,X[:,0].max()+.2,180),np.linspace(X[:,1].min()-.1,X[:,1].max()+.1,150))
+z=m.predict(np.c_[u.ravel(),v.ravel()]).reshape(u.shape)
+fig,ax=plt.subplots(figsize=(6.7,4.6));ax.contourf(u,v,z,levels=[-.5,.5,1.5,2.5],alpha=.22,cmap='viridis')
+for c in range(3):
+    ax.scatter(*X[a][y[a]==c].T,s=22,label=f'Train class {c}',c=[plt.cm.viridis(c/2)])
+    ax.scatter(*X[b][y[b]==c].T,s=45,facecolors='none',edgecolors=[plt.cm.viridis(c/2)],marker='o')
+ax.set(xlabel='Petal length (cm)',ylabel='Petal width (cm)',title='Fitted axis-aligned regions; rings are held-out rows');ax.legend(fontsize=8);fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–9: Import tools and define binary-node impurity from the fraction of positives.
+- Lines 10–21: Compute a fallback leaf, stop when appropriate, scan distinct midpoint candidates and recurse using the best feasible gain.
+- Lines 22–28: Route through frozen tree tuples; verify hand threshold and predictions.
+- Lines 29–35: Fit a two-feature Iris tree on training IDs, report actual held-out accuracy and printable rules.
+- Lines 36–42: Predict a coordinate grid, plot fitted regions and training points plus held-out rings.
+
+**Observed output in the recorded environment.**
+
+```text
+Scratch tree: ('split', 1.5, ('leaf', 0, [2, 0]), ('leaf', 1, [0, 2]))
+Held-out accuracy=0.974; leaves=5
+|--- petal width <= 0.80
+|   |--- class: 0
+|--- petal width >  0.80
+|   |--- petal width <= 1.75
+|   |   |--- petal length <= 4.95
+|   |   |   |--- class: 1
+|   |   |--- petal length >  4.95
+|   |   |   |--- class: 2
+|   |--- petal width >  1.75
+|   |   |--- petal length <= 4.85
+|   |   |   |--- class: 2
+|   |   |--- petal length >  4.85
+|   |   |   |--- class: 2
+```
+
+The scratch tree implements greedy splitting and finite numeric two-class routing, not all sklearn options. The real-data regions use two features so they can be plotted; their score is not a comparison against a four-feature model. A deeper tree can create smaller regions and less reliable leaf probabilities.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Fit shallow and deeper Iris trees on fixed folds, inspect their rules and leaf support, and compare held-out log loss as well as accuracy. Do not infer confidence reliability from a pure small training leaf.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Split criteria must match the target task; nominal encodings, missing values and unseen schema require explicit handling.
+
+## Advantages
+Trees express nonlinear interactions and readable small rules.
+
+## Limitations
+Trees express nonlinear interactions and readable small rules; deep trees have high variance and discontinuous predictions. Ensembles stabilize or boost them at the cost of simplicity.
+
+## Common mistakes
+Do not average child impurities unweighted, split equal feature values, evaluate candidates with empty leaves, interpret tiny pure leaves as calibrated confidence, or select depth from final test. Numeric category encoding and missing-value handling need explicit contracts.
+
+## Comparison with alternatives
+Trees express nonlinear interactions and readable small rules; deep trees have high variance and discontinuous predictions. Ensembles stabilize or boost them at the cost of simplicity. **Computational cost:** A naive stump scans O(p n squared) work; presorted balanced recursive training can be much faster, while worst-case unbalanced growth can be expensive.
+
+## Coding exercises
+Forbid leaves with fewer than two examples in the toy. Hint: Discard thresholds 0.5 and 2.5. Answer: Threshold 1.5 remains valid and yields two leaves of size two.
+
+## Mathematical exercises
+Why does a regression leaf use the mean? Hint: Differentiate its squared residual sum. Answer: The stationary value is the leaf target average; positive leaf count gives positive scalar curvature.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: route a query
+
+**Hint 1.** Use the frozen threshold.
+
+**Hint 2.** The rule sends equality left.
+
+**Worked solution.** Threshold 1.5: x=1.5 reaches class 0, x=1.5001 class 1. No training labels are consulted during prediction.
+
+### 2. Calculation: regression leaf
+
+**Hint 1.** Targets 1,3,8.
+
+**Hint 2.** Differentiate squared loss or take mean.
+
+**Worked solution.** Mean=4, squared loss=(1−4)^2+(3−4)^2+(8−4)^2=26. At constant 3 the loss is 4+0+25=29, larger.
+
+### 3. Engineering: invalid candidate splits
+
+**Hint 1.** Sort distinct values, not every adjacent row.
+
+**Hint 2.** Min leaf count may forbid all thresholds.
+
+**Worked solution.** For x=[0,0,1,1,2] with min_leaf=3, thresholds .5 and 1.5 leave sizes (2,3) or (4,1), both invalid. Return a leaf and retain its counts. Do not divide by empty child or split equal values.
+
+## Quiz with answer explanations
+Does greedy best split prove globally best tree?
+
+A: Yes
+
+B: No
+
+Answer: B. Future partitions interact with the current split, so a locally best choice need not minimize the full constrained-tree objective.
+
+## Real-world mini-project
+Fit shallow and deeper Iris trees on fixed folds, inspect their rules and leaf support, and compare held-out log loss as well as accuracy. Do not infer confidence reliability from a pure small training leaf. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does greedy best split prove globally best tree? Answer: Future partitions interact with the current split, so a locally best choice need not minimize the full constrained-tree objective. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+A decision tree partitions feature space into regions and fits a simple prediction in each leaf. Greedy local split improvement does not guarantee a globally optimal tree. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Learn threshold, weighted gain, stopping and leaf state; route with the frozen tree. Greedy improvement is local, depth controls capacity and evaluation must use new rows.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/tree.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

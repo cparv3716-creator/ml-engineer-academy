@@ -1,50 +1,178 @@
 ---
 id: nlp-generative-bag-of-words-and-tf-idf
-title: "Bag of Words and TF-IDF: transparent sparse text features"
+title: "Bag of Words and TF-IDF"
 status: published
 ---
 
-# Bag of Words and TF-IDF: transparent sparse text features
-
-## Introduction
-Bag of Words represents a document by token counts. TF-IDF reweights counts so broadly shared terms contribute differently from rare terms. These sparse representations remain strong baselines for classification and lexical retrieval.
-
-## Learning objectives
-- `nlp-generative-bag-of-words-and-tf-idf-apply`: calculate smoothed IDF and normalized TF-IDF, fit a training-only vocabulary and interpret sparse cosine similarity.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `nlp-generative-tokenization-and-n-grams`, `mathematics-exponents-and-logarithms`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Bag of Words and TF-IDF
 
-## Why the concept exists
-Text models need fixed numerical features. Counts are easy to inspect, while inverse document frequency can reduce the influence of terms appearing in nearly every document.
+## 1. Turn documents into numerical feature rows
 
-## Real-world motivation
-A searchable technical knowledge base often benefits from exact identifiers and unusual terms. A lexical baseline establishes whether semantic embedding complexity is necessary and provides interpretable failure cases.
+A model cannot directly multiply a sentence by a matrix of learned weights. A bag-of-words (BoW) representation fixes one column per vocabulary term and counts occurrences in each document. For example, `cat cat dog` becomes $(2,1)$ with vocabulary `(cat,dog)`, and `dog` becomes $(0,1)$. The bag discards order: `dog bites man` and `man bites dog` have identical unigram counts. Add phrase N-grams when local order matters.
 
-## Intuitive explanation
-Counts record what appears. IDF asks how widely a term is distributed across the collection. A rare term can be more discriminative, but rarity alone does not imply relevance or truth.
+Term frequency–inverse document frequency (TF-IDF) changes the relative weight of terms. A word appearing in nearly every document often provides little discriminatory evidence, whereas a rarer term may help distinguish relevant documents. This is a statistical heuristic, not a claim that rare words are inherently important or factual. Lexical search remains particularly useful for exact identifiers and technical terminology.
 
-### Guided teaching lab
+## 2. Count, weight, normalize
 
-Bag-of-words counts what appears; IDF downweights terms appearing in many documents relative to rarer terms. Neither recovers word order unless the vocabulary includes ordered N-grams.
+Let $N$ be the number of fitted corpus documents, $V$ vocabulary size, $c_{dt}$ count of term $t$ in document $d$ and $df_t=\sum_d\mathbf1_{c_{dt}>0}$ its document frequency. The indicator equals one when the term is present; repeating it in one document does not increase its document frequency. The count matrix $C\in\mathbb R^{N\times V}$ is typically sparse. TF conventions include raw count $c_{dt}$, binary presence, and sublinear $1+\log c_{dt}$ for positive counts. Specify your choice.
 
-## Detailed theory
-A vocabulary fixes columns and a document-term matrix stores sparse counts. Term frequency may be raw, binary or logarithmically scaled; specify the convention. This lesson follows scikit-learn smoothed IDF and raw counts before L2 normalization. Document frequency counts documents containing a term, not total occurrences. Fit vocabulary and IDF on training data only. An unseen token contributes no column under a fixed vocabulary. Empty or all-unknown documents can yield zero vectors, which need explicit handling in cosine-based applications. Bag representations discard word order unless N-grams are included.
+We use scikit-learn's default smoothed IDF, raw TF and L2 normalization:
 
-### Guided teaching lab
+$$
+idf_t=1+\log\frac{1+N}{1+df_t},\qquad a_{dt}=c_{dt}idf_t,\qquad u_d=\frac{a_d}{\sqrt{\sum_t a_{dt}^2}}.
+$$
 
-Vocabulary columns, term-frequency convention, IDF smoothing and normalization are all part of the feature contract. Document frequency counts presence per document, not occurrences. Fit vocabulary and IDF on training documents, then transform future documents with frozen state.
+Here $a_d$ is the weighted row and $u_d$ its unit vector if nonzero; the log is natural. For a term in every fitted document, numerator and denominator coincide, so IDF is one (not zero) in this convention. Smoothing avoids division by zero and changes rare-term weights. Another IDF definition may give different values. A zero row cannot be normalized mathematically; scikit-learn leaves it zero, and a search system should explicitly handle the lack of matching features.
 
-## Mathematical formulation
-$\operatorname{idf}(t)=\log((1+N)/(1+df_t))+1$, $a_{dt}=c_{dt}\operatorname{idf}(t)$, and $u_d=a_d/\|a_d\|_2$ for a nonzero document vector. Cosine similarity between normalized vectors is $u_d^Tu_q$.
+### Fully worked original fixture
 
-## Explanation of every symbol
-N is fitted document count, df_t the number of fitted documents containing term t, c_dt its count in document d, a the unnormalized weighted vector and u its unit-length version. The Euclidean norm is the square root of the sum of squared coordinates; q denotes a query.
+Corpus `cat cat dog` and `dog`, vocabulary `(cat,dog)`. Count matrix and document frequencies:
 
-## Step-by-step derivation
+$$
+C=\begin{bmatrix}2&1\\0&1\end{bmatrix},\qquad df=(1,2).
+$$
+
+$$
+\begin{aligned}idf_{cat}&=1+\log(3/2)=1.405465,\\idf_{dog}&=1+\log(3/3)=1.\end{aligned}
+$$
+
+The first weighted row is $(2.810930,1)$; second $(0,1)$. First norm is $\sqrt{2.810930^2+1}\approx2.983509$ (use full-precision values internally). Divide each coordinate to obtain approximately $(0.942156,0.335176)$; the second remains $(0,1)$. The unit-vector dot product is about 0.3352. This is cosine similarity, not a probability or predicted relevance label. For nonzero vectors $a,b$,
+
+$$
+\cos(a,b)=\frac{a\cdot b}{\|a\|_2\|b\|_2}=u_a\cdot u_b.
+$$
+
+Multiplying either vector by a positive constant cancels between numerator and norm, so the score measures direction. Here nonnegative feature weights imply cosine in $[0,1]$; dense embeddings can also have negative cosine.
+
+### Pure Python from scratch
+
+No third-party package required. We fit fixed vocabulary and IDF using two training documents, transform the same documents and new queries, and leave all-unknown rows at zero. `None` means cosine is undefined for a zero row rather than treating unknown text as semantically meaningless.
+
+```python
+import math
+from collections import Counter
+docs=[['cat','cat','dog'],['dog']];vocab=['cat','dog'];N=len(docs)
+idf=[1+math.log((1+N)/(1+sum(t in d for d in docs))) for t in vocab]
+def transform(tokens):
+    c=Counter(tokens);a=[c[t]*w for t,w in zip(vocab,idf)]
+    norm=math.sqrt(sum(v*v for v in a));return a,[v/norm for v in a] if norm else [0.]*len(a)
+rows=[transform(d)[1] for d in docs]
+print('idf',[round(w,6) for w in idf])
+print('weighted first',transform(docs[0])[0],'norm',math.sqrt(sum(v*v for v in transform(docs[0])[0])))
+print('unit rows',[[round(v,6) for v in r] for r in rows])
+for q in [['cat'],['dog'],['unknown']]:
+    _,u=transform(q);scores=[round(sum(x*y for x,y in zip(u,r)),6) for r in rows] if any(u) else None
+    print(q,'scores',scores)
+```
+
+**Expected output (verified locally):**
+
+    idf [1.405465, 1.0]
+    weighted first [2.8109302162163288, 1.0] norm 2.9835094570719862
+    unit rows [[0.942156, 0.335176], [0.0, 1.0]]
+    ['cat'] scores [0.942156, 0.0]
+    ['dog'] scores [0.335176, 1.0]
+    ['unknown'] scores None
+
+Document one matches `cat` most strongly; document two matches `dog` exactly. Query IDF is computed using the *fitted corpus*, not the query itself. Unknown-only query produces a zero vector and an explicit fallback status. Mixed known/unknown queries retain only known coordinates.
+
+## 3. NumPy geometry and sparse library parity
+
+For a small matrix, compute all frequencies with `(C>0).sum(axis=0)`, broadcast IDF across columns, then normalize row-wise. The following plot displays the actual normalized coordinates, making cosine direction concrete. Its two-dimensional geometry is possible because our vocabulary has two terms; real vocabularies are much larger.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+C=np.array([[2.,1.],[0.,1.]])
+idf=1+np.log((1+len(C))/(1+(C>0).sum(axis=0)))
+A=C*idf;norm=np.linalg.norm(A,axis=1,keepdims=True)
+U=np.divide(A,norm,out=np.zeros_like(A),where=norm>0)
+print('count',C.tolist(),'cosine',np.round(U@U.T,6).tolist())
+fig,ax=plt.subplots(figsize=(4.8,4.5),layout='constrained')
+for v,label in zip([U[0],U[1],np.array([1.,0.])],['doc 1','doc 2','cat query']):
+    ax.quiver(0,0,*v,angles='xy',scale_units='xy',scale=1,label=label)
+ax.set(xlim=(-.1,1.2),ylim=(-.1,1.2),xlabel='cat coordinate',ylabel='dog coordinate',aspect='equal',title='Unit-length TF-IDF directions');ax.legend();ax.grid(alpha=.3);plt.show()
+```
+
+**Expected output (verified locally):**
+
+    count [[2.0, 1.0], [0.0, 1.0]] cosine [[1.0, 0.335176], [0.335176, 1.0]]
+
+The document-document cosine matrix has one on the diagonal because each nonzero row has unit norm. Document one points mostly toward cat, while document two is on the dog axis. Similarity measures feature geometry, not whether a statement is true.
+
+### Scikit-learn: sparse retrieval pipeline
+
+Native/local scikit-learn, NumPy and SciPy dependencies; no dataset download. Fit vectorizer on indexed corpus (for supervised evaluation, training documents only). Save the fitted vectorizer and stable document IDs. The toy search uses a sparse matrix product; `.toarray()` is only used for four scores and a tiny parity fixture, not the large document matrix.
+
+```python
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+v=TfidfVectorizer();X=v.fit_transform(['cat cat dog','dog'])
+print('features',v.get_feature_names_out().tolist(),'idf',np.round(v.idf_,6).tolist())
+print('unit rows',np.round(X.toarray(),6).tolist())
+assert np.allclose(v.idf_,[1+np.log(1.5),1])
+notes=['reset password account','error E107 cache reset','cache memory usage','authenticate sign in account']
+search=TfidfVectorizer(ngram_range=(1,2));M=search.fit_transform(notes)
+for query in ['E107 cache','password reset','login','unknown token']:
+    q=search.transform([query])
+    if not q.nnz:print(query,'-> no lexical match');continue
+    scores=(M@q.T).toarray().ravel();top=sorted(range(len(notes)),key=lambda i:(-scores[i],i))
+    print(query,'->',[(notes[i],round(float(scores[i]),4)) for i in top if scores[i]>0][:2])
+```
+
+**Expected output (verified locally):**
+
+    features ['cat', 'dog'] idf [1.405465, 1.0]
+    unit rows [[0.942156, 0.335176], [0.0, 1.0]]
+    E107 cache -> [('error E107 cache reset', 0.648), ('cache memory usage', 0.1786)]
+    password reset -> [('reset password account', 0.6182), ('error E107 cache reset', 0.1954)]
+    login -> no lexical match
+    unknown token -> no lexical match
+
+Feature coordinates and IDF agree with the scratch version. The query `login` has no shared term with the sign-in note even though their meanings may relate. This is a known lexical limitation, not an error in matrix multiplication. N-grams preserve some local phrases but enlarge vocabulary. BM25 instead uses term saturation and document-length normalization; dense semantic embeddings can bridge different words, but evaluate both against labeled queries and exact-code cases.
+
+## 4. Leakage and deployment
+
+```text
+training/indexed documents -> vocabulary + document-frequency fit -> frozen vectorizer
+new text -> fixed analyzer -> fixed count columns -> frozen IDF -> norm -> model/search
+```
+
+For a classifier, fit inside each training fold; fitting IDF over validation text reveals corpus statistics. For search, index the authorized searchable corpus and define time-based snapshots to evaluate new queries. A corpus change may justify refitting, but update vectorizer and index atomically. Preserve tokenizer and case rules. Store sparse features as CSR/CSC where appropriate; avoid quadratic dense all-pairs matrices at large scale. Track vocabulary coverage, all-unknown query rate and relevance labels. A rare typo can receive large weight; prune or correct only when justified. Do not use search relevance as an authorization check.
+
+## 5. Exercises and solved answers
+
+**1. Document frequency.** Add document `cat` to original corpus. **Solution:** $N=3$, both terms occur in two documents, so both IDFs are $1+\log(4/3)\approx1.287682$. First document's normalized vector is now proportional to $(2,1)$, giving $(2/\sqrt5,1/\sqrt5)\approx(0.894427,0.447214)$.
+
+**2. Normalization.** Row $(3,4)$ has norm 5 and unit vector $(0.6,0.8)$. A unit query $(0,1)$ scores 0.8. Doubling row to $(6,8)$ leaves cosine unchanged.
+
+**3. Debugging.** A developer divides by row norms and gets NaNs for empty documents. **Solution:** use a conditional division such as the NumPy example, keep zero rows zero, mark unknown-only queries as no lexical evidence and decide fallback behavior. A score zero is not proof of semantic irrelevance.
+
+**4. Leakage.** Why not call `fit_transform` on test rows? **Solution:** it creates a different vocabulary/IDF and leaks test distribution. Call `transform` using frozen fitted training vectorizer; pair it with the classifier. Cross-validation fits preprocessing inside each fold.
+
+**5. Design.** A technical corpus has many exact error codes and paraphrases. **Solution:** build lexical TF-IDF/BM25 baseline with identifier-aware analysis, compare dense retrieval and hybrid ranks using held-out labeled queries, inspect recall@k for exact codes versus paraphrases. Record no-match queries and authorized candidate filtering. Do not select weights using final test labels.
+
+**Interview:** Difference between TF and DF? TF counts within a document; DF counts documents. Why add one to IDF? This convention keeps ubiquitous terms at weight one. Why sparse? Most documents contain few of the vocabulary terms. Why can synonyms fail? No shared coordinates means no lexical match.
+
+**Revision:** state the exact TF-IDF convention, derive counts and norm, check feature order and unknown rows, fit only on the appropriate corpus, and measure real relevance rather than equating cosine with probability.
+
+## References
+
+- [Scikit-learn TF-IDF term weighting](https://scikit-learn.org/stable/modules/feature_extraction.html#tfidf-term-weighting)
+- [TfidfVectorizer](https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-bag-of-words-and-tf-idf-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Start with raw counts. Compare the smoothed corpus size to the smoothed document frequency, take a natural logarithm and add one. Multiply each column by its IDF. Divide a nonzero row by its Euclidean length. The resulting dot product depends on direction rather than document-vector magnitude.
 
 ### Guided mathematical steps
@@ -65,15 +193,21 @@ $$r=(2(\log1.5+1),1)$$
 
 $$\widehat r=r/\sqrt{r^Tr}$$
 
-## Solved numerical example
+### Solved numerical example
+
 For documents cat cat dog and dog, N=2, df(cat)=1 and df(dog)=2. IDFs are log(3/2)+1, about 1.4055, and 1. The first unnormalized row is [2.8109,1], then divide by its length about 2.9835. Dog has IDF one rather than zero under this convention.
 
 ### Guided teaching lab
 
 In cat cat dog and dog, cat occurs in one of two documents despite appearing twice overall. Smoothed IDF is log(3/2)+1, about 1.405465; dog appears in both and gets one. First raw TF-IDF row is [2.810930,1], whose norm is about 2.983509; dividing gives a unit vector. An all-unknown document has no active columns.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Training documents represent the intended corpus. Tokenization and case policy are fixed. The stated smoothed formula is a convention, not the only valid IDF definition.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import math
@@ -88,26 +222,6 @@ assert abs(idf[0] - 1.4054651081081644) < 1e-12 and idf[1] == 1.0
 assert abs(sum((v * v for v in unit)) - 1) < 1e-12
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import math` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `docs`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `vocab`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `N`. Count items in the supplied object; confirm this is the intended denominator or axis length.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `idf`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `row`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `norm`. Call `math.sqrt` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `unit`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 9: Check the independently stated condition `abs(idf[0] - 1.4054651081081644) < 1e-12 and idf[1] == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 10: Check the independently stated condition `abs(sum((v * v for v in unit)) - 1) < 1e-12`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 C = np.array([[2.0, 1.0], [0.0, 1.0]])
@@ -118,23 +232,6 @@ np.testing.assert_allclose(idf, [np.log(1.5) + 1, 1])
 assert 0 < U[0] @ U[1] < 1
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `C`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `idf`. This expression uses `add` on `np.log((1 + len(C)) / (1 + (C > 0).sum(axis=0)))` and `1`; grouping and shapes determine the mathematical operation.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `A`. This expression uses `multiply` on `C` and `idf`; grouping and shapes determine the mathematical operation.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `U`. This expression uses `divide` on `A` and `np.linalg.norm(A, axis=1, keepdims=True)`; grouping and shapes determine the mathematical operation.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Check the independently stated condition `0 < U[0] @ U[1] < 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-The library check verifies the exact IDF convention and feature ordering rather than assuming all TF-IDF implementations agree.
-
 ```python
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -144,76 +241,3 @@ assert v.get_feature_names_out().tolist() == ['cat', 'dog']
 np.testing.assert_allclose(v.idf_, [np.log(1.5) + 1, 1.0])
 assert v.transform(['unknown']).nnz == 0
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.feature_extraction.text import TfidfVectorizer` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `v`. Call `TfidfVectorizer` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `X`. Learn transformation state and apply it to the same permitted training input.
-- Line 5: Check the independently stated condition `v.get_feature_names_out().tolist() == ['cat', 'dog']`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Check the independently stated condition `v.transform(['unknown']).nnz == 0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The scratch and library IDF values agree. A zero vector for an unknown-only query is a known representation limit, not a failed fit or evidence that the query has no meaning.
-
-## Visualization
-```text
-training documents -> vocabulary + document frequencies -> IDF
-new document -> fixed counts -> IDF weights -> normalized sparse vector
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Use sparse operations for large vocabularies and save the vectorizer with the model. Evaluate lexical retrieval with query relevance judgments and include identifier-heavy examples.
-
-## Assumptions
-Training documents represent the intended corpus. Tokenization and case policy are fixed. The stated smoothed formula is a convention, not the only valid IDF definition.
-
-## Advantages
-Sparse features are efficient, interpretable and strong for exact term matching. No pretrained model or external API is needed.
-
-## Limitations
-Synonyms without shared terms can be missed, order is mostly lost and rare noise can receive high weight. Corpus drift changes the useful frequency distribution.
-
-## Common mistakes
-Fitting on the test set, using total token count as document frequency, densifying huge sparse matrices and assuming every query has a nonzero vector produce misleading results.
-
-### Guided teaching lab
-
-A zero-vector unknown document needs an explicit cosine/retrieval policy. Do not assume unsmoothed IDF or binary TF matches this implementation. Vocabulary order must remain aligned with downstream weights.
-
-## Comparison with alternatives
-Raw counts preserve frequency magnitude; TF-IDF adds corpus reweighting. BM25 uses different document-length and saturation treatment. Dense embeddings capture different semantic relationships but require separate evaluation.
-
-## Coding exercises
-Add a third document containing cat only and recompute IDF. Answer: both cat and dog occur in two of three documents, so both receive log(4/3)+1 under the stated smoothing.
-
-### Guided teaching lab
-
-Add a third document cat. Hint 1: recompute document count as three. Hint 2: both terms now occur in two documents. Worked solution: both IDFs become log(4/3)+1. Repeating cat within one document changes its term count but not the number of documents containing it.
-
-## Mathematical exercises
-Why does a term in every document receive IDF one? Answer: the smoothed ratio is one, its logarithm is zero and the final added one remains.
-
-## Quiz with answer explanations
-Does document frequency count repeated occurrences within one document multiple times? A: yes; B: no. Answer B. It counts documents with at least one occurrence.
-
-## Real-world mini-project
-Build an offline lexical search over ten authored technical notes. Deliver train/corpus boundaries, vectorizer persistence, top-k results and an evaluation table including unknown-only queries, synonyms and exact error codes.
-
-## Interview questions
-Why normalize rows? Answer: to compare direction rather than raw vector length under cosine similarity. Why keep sparse matrices? Answer: most vocabulary terms are absent from any one document.
-
-## Revision summary
-State TF and IDF conventions, fit them on the correct corpus and preserve sparse fixed-coordinate representations. Unknown terms and lost order remain visible limitations.
-
-## Further reading
-- [Scikit-learn TF-IDF](https://scikit-learn.org/stable/modules/feature_extraction.html#tfidf-term-weighting).
-- [TfidfVectorizer API](https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html).

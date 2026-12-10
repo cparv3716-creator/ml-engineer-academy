@@ -1,61 +1,266 @@
 ---
 id: data-tools-sql
-title: "SQL analysis: grouping, NULL and safe joins"
+title: "SQL"
 status: published
 ---
 
-# SQL analysis: grouping, NULL and safe joins
-
-## Introduction
-SQL describes which rows and summaries you want from relational tables. This lesson builds a small SQLite database from the provided CSV, checks grouped results manually and explains how NULL and joins change denominators. SQLite is the executable local teaching engine; no database service is provisioned.
-
-## Learning objectives
-- `sql-analysis-apply`: write SELECT, WHERE, GROUP BY, HAVING and an ordered aggregate query with explicit missingness counts.
-- Use parameterized values, understand left-join filtering and explain the difference between a window result and a grouped result.
-
-## Prerequisites
 Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
 
-Review files, CSV parsing and means. Run examples from `content/curriculum`. The study-session CSV is explicitly synthetic teaching data with documented provenance.
+# SQL
 
-## Why the concept exists
-Loading a full database into Python just to filter and aggregate it wastes data movement and can exceed memory. SQL lets the database plan those operations near stored data. A clear query can also expose group keys and counts more explicitly than ad hoc loops.
+SQL is a declarative language for working with relational tables. Instead of manually looping over rows, describe the result you need: select columns, filter rows, combine relations, summarize groups or calculate values across a window. The database chooses an execution plan. For machine learning, SQL can construct auditable feature datasets, but the row grain and time semantics matter more than syntactic elegance.
 
-## Real-world motivation
-Report observed study minutes by cohort without treating an empty duration as zero. Analysts also need to know how many sessions were excluded from an average. These six rows teach query semantics; they support no claim about learning outcomes or independent students.
+## Learning objectives
 
-## Intuitive explanation
-Think of the query as building a relation: find source rows, filter them, form groups, compute summaries, filter groups and order the result. This is a reasoning model for logical query semantics, not a promise of the database's physical execution order.
+- Use SELECT, WHERE, GROUP BY, HAVING and ORDER BY with explicit row grain.
+- Distinguish SQL NULL from zero and count rows versus observed values.
+- Understand join cardinality, scalar subqueries, CTEs and window functions.
+- Bind values safely, inspect a query plan, and prevent feature leakage.
 
-### Guided teaching lab
+Prerequisites: pandas DataFrames and basic grouping. Python examples use standard-library SQLite in memory, no external database. SQL syntax shown is compatible with modern SQLite and common analytical engines; specific date types, plans and dialect features differ. The synthetic session data mirrors the six-duration fixture in the source curriculum.
 
-A SQL query defines both which records participate and what one output row means. Grouped summaries collapse observations; windows attach summaries to individual rows.
+## 1. Rows, columns, and relations
 
-## Detailed theory
-SELECT chooses expressions, FROM identifies sources, WHERE filters rows and GROUP BY forms groups. HAVING filters grouped results. ORDER BY defines result ordering; storage order alone is not a guarantee. Use aliases to name computed columns.
+| id | cohort | minutes |
+|---|---|---:|
+| s1 | A | 30 |
+| s2 | A | 45 |
+| s3 | A | NULL |
+| s4 | B | 60 |
+| s5 | B | 0 |
+| s6 | B | 45 |
 
-NULL represents missing or unknown information. `minutes = NULL` is not the correct missingness test; use `IS NULL`. COUNT(*) counts rows, COUNT(minutes) counts non-NULL durations and AVG(minutes) averages non-NULL durations. A group containing only NULL durations has no observed mean. SUM ignores NULL values but all-NULL behavior should be checked in the selected engine.
+Each row is a session, not a unique student. `id` is a primary key; cohort may repeat. SELECT chooses output expressions, FROM identifies source tables, WHERE filters input rows, GROUP BY creates groups, HAVING filters groups, and ORDER BY establishes deterministic output order. The logical processing order differs from the written syntax; the optimizer may choose a different physical plan without changing semantics.
 
-An equality join can multiply rows if keys repeat. A left join retains unmatched left rows, but a WHERE predicate requiring a right-table value can discard them afterward. Put the condition in ON when unmatched left rows must remain. A window function such as `AVG(minutes) OVER (PARTITION BY cohort)` attaches a group statistic to each original row instead of reducing to one row per group.
+```text
+FROM / JOIN -> WHERE -> GROUP BY / aggregates -> HAVING -> SELECT -> ORDER BY
+```
 
+A database is not obliged to return rows in insertion order. Include deterministic tie-breakers in ORDER BY where order matters. Avoid `SELECT *` in stable feature contracts; project named fields and verify their types.
 
-A subquery can compute a scalar threshold or a relation used by an outer query. A correlated subquery depends on an outer row and can have very different cost from an independent aggregate. Use EXPLAIN QUERY PLAN to inspect the selected plan rather than guessing from SQL word order. A common table expression starts with WITH and names an intermediate relation for readability; it is not a promise that results are cached or that the query is faster.
+```python
+import sqlite3
+from contextlib import closing
+with closing(sqlite3.connect(':memory:')) as db:
+    db.execute('CREATE TABLE sessions(id TEXT PRIMARY KEY,cohort TEXT NOT NULL,minutes REAL CHECK(minutes>=0))')
+    db.executemany('INSERT INTO sessions VALUES (?,?,?)',[('s1','A',30),('s2','A',45),('s3','A',None),('s4','B',60),('s5','B',0),('s6','B',45)])
+    query = 'SELECT id,minutes FROM sessions WHERE minutes > ? ORDER BY minutes DESC,id'
+    print(db.execute(query,(30,)).fetchall())
+```
 
-INNER JOIN retains matching pairs; LEFT JOIN also retains unmatched left rows. CROSS JOIN forms every pair and is useful only when that Cartesian product is intended. RIGHT/FULL support varies with engine version; an introductory portable solution can usually express the needed relationship using LEFT JOIN and an explicit unmatched-row policy. A self-join relates rows in the same table through aliases.
+Expected output:
 
-For windows, PARTITION BY identifies independent groups and ORDER BY establishes within-group order. ROW_NUMBER assigns positions and needs a deterministic tie-breaker when reproducibility matters. A running SUM should state a ROWS frame explicitly: the default frame can treat equal ordering keys as peers. Window expressions are computed after WHERE in the logical model, so filter their output through a subquery or CTE instead of putting ROW_NUMBER directly in WHERE. Grouped and windowed queries answer different questions about the output unit.
+```text
+[('s4', 60.0), ('s2', 45.0), ('s6', 45.0)]
+```
 
-### Guided teaching lab
+`?` is SQLite's placeholder syntax, with values passed separately. Other drivers use different parameter conventions. The NULL row is not selected by the comparison because its comparison result is unknown. `id` breaks the tie between 45-minute sessions. CHECK permits NULL when the expression is unknown in SQLite; use NOT NULL as well if missing durations are forbidden. Here missing is allowed deliberately.
 
-WHERE filters before grouping; HAVING filters group results. COUNT(*) counts rows, COUNT(minutes) counts observed durations, and AVG excludes NULL durations. Window partitions preserve input rows while calculating within-group values. ORDER BY and tie-breakers make presentation and rankings deterministic.
+## 2. Grouping and missing values
 
-## Mathematical formulation
-For cohort g, the observed mean is $\bar m_g=\sum_{i\in O_g}m_i/|O_g|$ when $|O_g|>0$. The missing count is $N_g-|O_g|$. SQL implements these distinct denominators with AVG(minutes), COUNT(*) and COUNT(minutes).
+For group g, let n be total rows, m observed durations, and $S=\sum_{i: x_i\text{ observed}}x_i$. The observed mean is $S/m$ when m>0. Missing count is n-m. Group A: n=3,m=2,S=75, mean 37.5, missing 1. Group B: n=3,m=3,S=105, mean 35, missing 0. Zero is a measured duration and belongs in the denominator. The combined observed mean is $(75+105)/(2+3)=36$, not the unweighted mean of the two group means (36.25).
 
-## Explanation of every symbol
-g identifies a cohort, $N_g$ its total row count, $O_g$ the set with known minutes and $m_i$ a known duration. The notation does not assume that missing rows were random or that sessions from the same learner are independent.
+```python
+values = {'A':[30.,45.,None],'B':[60.,0.,45.]}
+for group, durations in values.items():
+    known = [x for x in durations if x is not None]
+    print(group,len(durations),len(known),len(durations)-len(known),sum(known)/len(known))
+```
 
-## Step-by-step derivation
+Expected output:
+
+```text
+A 3 2 1 37.5
+B 3 3 0 35.0
+```
+
+Equivalent grouped SQL. The first CTE defines the six synthetic rows inside this fence, so it does not depend on a previous browser run. In a database that already contains the table, omit the fixture CTE.
+
+```sql
+WITH sessions(id, cohort, minutes) AS (
+  VALUES ('s1','A',30.0), ('s2','A',45.0), ('s3','A',NULL),
+         ('s4','B',60.0), ('s5','B',0.0), ('s6','B',45.0)
+)
+SELECT cohort, COUNT(*) AS n_rows, COUNT(minutes) AS observed,
+       COUNT(*) - COUNT(minutes) AS missing, AVG(minutes) AS mean_minutes
+FROM sessions
+GROUP BY cohort
+HAVING COUNT(*) >= 3
+ORDER BY cohort;
+```
+
+`COUNT(*)` counts rows; `COUNT(minutes)` counts non-NULL minutes. AVG ignores NULL. A group with no known values has NULL mean, not zero. `minutes = NULL` is not the correct missingness test: use `IS NULL`. SQL uses three-valued logic (true, false, unknown); WHERE retains only true. `COALESCE(minutes,0)` changes the statistical question and must not be used merely to hide missing values.
+
+```python
+import sqlite3
+from contextlib import closing
+with closing(sqlite3.connect(':memory:')) as db:
+    db.execute('CREATE TABLE sessions(id TEXT PRIMARY KEY,cohort TEXT,minutes REAL)')
+    db.executemany('INSERT INTO sessions VALUES (?,?,?)',[('s1','A',30),('s2','A',45),('s3','A',None),('s4','B',60),('s5','B',0),('s6','B',45)])
+    query = 'SELECT cohort,COUNT(*),COUNT(minutes),COUNT(*)-COUNT(minutes),AVG(minutes) FROM sessions GROUP BY cohort HAVING COUNT(*)>=? ORDER BY cohort'
+    print('Grouped:',db.execute(query,(3,)).fetchall())
+    print('Missing:',db.execute('SELECT COUNT(*) FROM sessions WHERE minutes IS NULL').fetchone()[0])
+    print('Overall mean:',db.execute('SELECT AVG(minutes) FROM sessions').fetchone()[0])
+```
+
+Expected output:
+
+```text
+Grouped: [('A', 3, 2, 1, 37.5), ('B', 3, 3, 0, 35.0)]
+Missing: 1
+Overall mean: 36.0
+```
+
+WHERE before grouping changes the input. HAVING after grouping changes which groups are reported. Do not include arbitrary non-grouped columns in a grouped SELECT; some SQLite queries permit choices that other engines reject or that are not deterministic. Explicitly select grouping keys and aggregates.
+
+## 3. Joins and cardinality
+
+An INNER JOIN retains matching pairs. A LEFT JOIN preserves each left row even when no right match exists, with NULL right fields. CROSS JOIN forms every pair. RIGHT and FULL OUTER JOIN support varies with engine/version. A self-join uses aliases to relate rows within a table. None guarantees correct business semantics; keys must identify the intended relation.
+
+If key k occurs $l_k$ times on the left and $r_k$ times on the right, an inner equality join contributes $l_k r_k$ matching rows (for non-NULL keys). If cohort A has 3 sessions and 2 mentor rows, the A portion yields 6 joined rows, doubling A's statistical weight. For B with no mentor, LEFT JOIN retains its 3 sessions. Define expected one-to-one, many-to-one or one-to-many relationships and inspect duplicate keys before joining.
+
+```python
+import sqlite3
+from contextlib import closing
+with closing(sqlite3.connect(':memory:')) as db:
+    db.execute('CREATE TABLE sessions(id TEXT,cohort TEXT)')
+    db.executemany('INSERT INTO sessions VALUES (?,?)',[('s1','A'),('s2','A'),('s3','A'),('s4','B'),('s5','B'),('s6','B')])
+    db.execute('CREATE TABLE mentors(cohort TEXT PRIMARY KEY,name TEXT)')
+    db.execute('INSERT INTO mentors VALUES (?,?)',('A','Mira'))
+    q = 'SELECT s.id,m.name FROM sessions AS s LEFT JOIN mentors AS m ON s.cohort=m.cohort ORDER BY s.id'
+    print('Left join:',db.execute(q).fetchall())
+    q2 = "SELECT COUNT(*) FROM sessions AS s LEFT JOIN mentors AS m ON s.cohort=m.cohort WHERE m.name='Mira'"
+    print('After right-side WHERE:',db.execute(q2).fetchone()[0])
+    q3 = "SELECT COUNT(*) FROM sessions AS s LEFT JOIN mentors AS m ON s.cohort=m.cohort AND m.name='Mira'"
+    print('Right condition in ON:',db.execute(q3).fetchone()[0])
+```
+
+Expected output:
+
+```text
+Left join: [('s1', 'Mira'), ('s2', 'Mira'), ('s3', 'Mira'), ('s4', None), ('s5', None), ('s6', None)]
+After right-side WHERE: 3
+Right condition in ON: 6
+```
+
+A right-side WHERE predicate requiring a non-NULL match removes unmatched rows. Moving the predicate into ON changes matching while retaining all left rows. These two queries answer different questions. Use the form matching your intended unit and validate retained IDs. In SQL ordinary equality does not match two NULL keys; pandas merge can differ.
+
+## 4. Subqueries, CTEs and windows
+
+A scalar subquery produces a single value, e.g. overall observed mean. A CTE (`WITH`) names an intermediate relation. A correlated subquery refers to outer-row values and may be executed or optimized differently. A CTE is not a guarantee of materialization or speed. For ranking and running totals, window functions preserve input rows instead of collapsing groups. `PARTITION BY` defines groups; `ORDER BY` defines sequence inside each partition; `ROWS ...` controls which rows contribute to the current calculation.
+
+```sql
+WITH sessions(id, cohort, minutes) AS (
+  VALUES ('s1','A',30.0), ('s2','A',45.0), ('s3','A',NULL),
+         ('s4','B',60.0), ('s5','B',0.0), ('s6','B',45.0)
+), ranked AS (
+  SELECT id, cohort, minutes,
+         ROW_NUMBER() OVER (PARTITION BY cohort ORDER BY minutes DESC,id) AS position
+  FROM sessions WHERE minutes IS NOT NULL
+)
+SELECT cohort,id,minutes FROM ranked WHERE position=1 ORDER BY cohort;
+```
+
+This selects s2 (45) in A and s4 (60) in B. The CTE lets us filter a window result in an outer query. Filtering with ROW_NUMBER directly in WHERE is generally not valid because the window is computed later. The `id` tie-breaker makes the top-one policy reproducible.
+
+```python
+import sqlite3
+from contextlib import closing
+with closing(sqlite3.connect(':memory:')) as db:
+    db.execute('CREATE TABLE sessions(id TEXT PRIMARY KEY,cohort TEXT,minutes REAL)')
+    db.executemany('INSERT INTO sessions VALUES (?,?,?)',[('s1','A',30),('s2','A',45),('s3','A',None),('s4','B',60),('s5','B',0),('s6','B',45)])
+    print('Above overall mean:',db.execute('SELECT id FROM sessions WHERE minutes > (SELECT AVG(minutes) FROM sessions) ORDER BY id').fetchall())
+    ranked = 'WITH ranked AS (SELECT id,cohort,ROW_NUMBER() OVER(PARTITION BY cohort ORDER BY minutes DESC,id) AS position FROM sessions WHERE minutes IS NOT NULL) SELECT cohort,id FROM ranked WHERE position=1 ORDER BY cohort'
+    print('Top per group:',db.execute(ranked).fetchall())
+    running = 'SELECT id,SUM(minutes) OVER(PARTITION BY cohort ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM sessions ORDER BY id'
+    print('Running:',db.execute(running).fetchall())
+    mean_window = 'SELECT id,AVG(minutes) OVER(PARTITION BY cohort) FROM sessions ORDER BY id'
+    print('Row-preserving means:',db.execute(mean_window).fetchall())
+```
+
+Expected output:
+
+```text
+Above overall mean: [('s2',), ('s4',), ('s6',)]
+Top per group: [('A', 's2'), ('B', 's4')]
+Running: [('s1', 30.0), ('s2', 75.0), ('s3', 75.0), ('s4', 60.0), ('s5', 60.0), ('s6', 105.0)]
+Row-preserving means: [('s1', 37.5), ('s2', 37.5), ('s3', 37.5), ('s4', 35.0), ('s5', 35.0), ('s6', 35.0)]
+```
+
+The explicit ROWS frame includes all preceding rows in the partition plus the current row. Default RANGE frames can treat tied ordering values as peers. For actual temporal features, use an event timestamp and a deterministic tie-breaker, not arbitrary lexical IDs. A group mean over the entire dataset can include future outcomes: for inference, calculate features only from rows available by each prediction cutoff, or fit aggregates on a training partition as appropriate. Do not assume a window expression is automatically leakage-safe.
+
+## 5. Parameters, indexes, and plans
+
+Use parameterized values rather than interpolated input. Indexes can support filtered lookups and joins but cost storage and write maintenance; not every index is chosen. Inspect execution plans for representative data and actual database versions. SQLite's EXPLAIN QUERY PLAN is engine-specific; it does not measure runtime.
+
+```python
+import sqlite3
+from contextlib import closing
+with closing(sqlite3.connect(':memory:')) as db:
+    db.execute('CREATE TABLE sessions(id TEXT PRIMARY KEY,cohort TEXT)')
+    db.executemany('INSERT INTO sessions VALUES (?,?)',[('s1','A'),('s2','B')])
+    db.execute('CREATE INDEX sessions_cohort ON sessions(cohort)')
+    plan = db.execute('EXPLAIN QUERY PLAN SELECT * FROM sessions WHERE cohort=?',('A',)).fetchall()
+    print('Plan rows present:',bool(plan))
+    print('Mentions index:',any('sessions_cohort' in str(row) for row in plan))
+    suspicious = "A' OR 1=1 --"
+    print('Literal match:',db.execute('SELECT COUNT(*) FROM sessions WHERE cohort=?',(suspicious,)).fetchone()[0])
+```
+
+Expected output on the local SQLite fixture:
+
+```text
+Plan rows present: True
+Mentions index: True
+Literal match: 0
+```
+
+The planner may differ on other versions; do not assert this index is always selected or faster. The literal value remains data, not SQL syntax. Parameter binding does not by itself enforce user authorization; use read-only roles, permitted queries and privacy constraints.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Track the total row count and non-NULL count separately, including a measured zero in the latter. Use a group-level condition for the coding exercise; a row-level filter would remove observations before the group is summarized.
+
+**Numerical.** A cohort has 3 rows with minutes 0, NULL and 9. COUNT(*)=3, COUNT(minutes)=2, missing=1, mean $(0+9)/2=4.5$. Treating missing as zero gives 3, a different statistic.
+
+**Coding.** Find groups with at least three rows but fewer than three observed durations. Use HAVING on both counts.
+
+```python
+import sqlite3
+from contextlib import closing
+with closing(sqlite3.connect(':memory:')) as db:
+    db.execute('CREATE TABLE sessions(cohort TEXT,minutes REAL)')
+    db.executemany('INSERT INTO sessions VALUES (?,?)',[('A',30),('A',45),('A',None),('B',60),('B',0),('B',45)])
+    q = 'SELECT cohort FROM sessions GROUP BY cohort HAVING COUNT(*)>=3 AND COUNT(minutes)<3 ORDER BY cohort'
+    print(db.execute(q).fetchall())
+```
+
+Expected output:
+
+```text
+[('A',)]
+```
+
+**Debugging.** A LEFT JOIN unexpectedly has more rows than the source table. Check duplicates on the right join key using `GROUP BY key HAVING COUNT(*)>1`; decide whether right multiplicity is valid. If one mentor per cohort is required, enforce uniqueness or choose a documented temporal resolution rule, then compare source and resulting distinct session IDs. Do not fix it with arbitrary DISTINCT if values differ.
+
+**Applied.** Build an approved feature query for each event at prediction time. Use explicit event keys, cutoff timestamps, defined timezone, train/test entity or temporal split, and joins to records that existed by the cutoff. Verify rows, missingness, join cardinality and sample feature calculations. Document query/version, source freshness, indexes and plan; evaluate model performance on held-out data, not on the query's successful execution.
+
+**Interview.** Contrast GROUP BY and a window. GROUP BY reduces input to one row per group; `AVG(minutes) OVER(PARTITION BY cohort)` retains each session with a group statistic. The resulting grain controls later joins and learning examples.
+
+## References
+
+[SQLite SELECT](https://www.sqlite.org/lang_select.html), [aggregate functions](https://www.sqlite.org/lang_aggfunc.html), [window functions](https://www.sqlite.org/windowfunctions.html), [query planner](https://www.sqlite.org/queryplanner.html), [Python sqlite3](https://docs.python.org/3/library/sqlite3.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `sql-analysis-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Load validated values as numbers and missing fields as Python None, which SQLite binds as SQL NULL. Group by cohort. Count every row, count known durations and compute their average. Subtract counts to obtain missingness. Only then apply a group-size criterion if required, and order by cohort for deterministic comparison.
 
 ### Guided mathematical steps
@@ -76,14 +281,22 @@ $$\bar x_B=(60+0+45)/3=35$$
 
 $$\bar x=(75+105)/(2+3)=36$$
 
-## Solved numerical example
+### Solved numerical example
+
 Cohort A contains 30,45,NULL: total rows 3, observed count 2, missing count 1 and average 37.5. Cohort B contains 60,0,45: total/observed 3, missing 0 and average 35. Zero remains in the denominator. Filtering `minutes > 0` before aggregation would change B's question and its mean.
 
 ### Guided teaching lab
 
 A has three rows, two observed durations totaling seventy-five, and mean 37.5. B has three observed durations totaling 105 and mean 35. Overall observed mean is 180/5=36, so s2,s4,s6 exceed it. Running totals within A are 30,75,75; its missing third duration contributes no new observed value. B totals are 60,60,105.
 
-## Python implementation from scratch
+### Assumptions
+
+The fixture follows its documented schema and the installed SQLite supports window functions. The primary key rejects duplicate sessions. Transaction commit and connection closing are separate concepts; this in-memory read exercise does not persist a database artifact.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
 ```python
 values = {'A': [30., 45., None], 'B': [60., 0., 45.]}
 summary = {}
@@ -93,23 +306,6 @@ for cohort, durations in values.items():
 assert summary == {'A': (3, 2, 37.5), 'B': (3, 3, 35.0)}
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `values`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `summary`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Visit `values.items()` one item at a time, binding `(cohort, durations)`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `observed`. The comprehension visits its input and computes one item per included iteration; a generator defers item computation until consumption.
-- Line 5: Evaluate the right-hand side, then assign it to `summary[cohort]`. This attribute/item assignment can mutate an existing object visible through other references. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Check the independently stated condition `summary == {'A': (3, 2, 37.5), 'B': (3, 3, 35.0)}`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-NumPy can compute equivalent known-value means after explicit missing-value conversion, but it does not implement relational query semantics. Do not compare a NumPy mean that propagates NaN to SQL AVG without first aligning their missingness policies.
-
-## Professional library implementation
 ```python
 import csv
 import sqlite3
@@ -133,10 +329,6 @@ try:
 finally:
     connection.close()
 ```
-
-### Subqueries, CTEs, joins and explicit window frames
-
-This independent SQLite fixture mirrors the six synthetic session durations used above. Run the whole block. First predict which rows exceed the observed mean of 36, then compare grouped top-one results with six row-preserving running totals.
 
 ```python
 import sqlite3
@@ -169,124 +361,3 @@ with closing(sqlite3.connect(":memory:")) as db:
     plan = db.execute("EXPLAIN QUERY PLAN SELECT * FROM sessions WHERE cohort=?", ("A",)).fetchall()
     assert plan and len(plan[0])==4
 ```
-
-The scalar subquery selects s2, s4 and s6. The ranked CTE returns s2 for A and s4 for B; ORDER BY id breaks a hypothetical tie. Running totals preserve the NULL row while SUM ignores its missing duration. The left join retains all six sessions even though B has no mentor. The query-plan shape is checked without assuming identical planner text across SQLite versions. An index on this tiny table is a teaching operation, not evidence of a measured speed improvement.
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import csv` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `import sqlite3` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `records`. Call `list` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `connection`. Call `sqlite3.connect` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Run the protected block and handle only the named failure cases; a missing expected exception should remain visible rather than silently passing.
-- Line 7: Run the fixed SQL structure with separately supplied parameter values; inspect query cardinality.
-- Line 8: Execute the parameterized statement for each supplied record, preserving value/SQL separation.
-- Line 9: Execute the parameterized statement for each supplied record, preserving value/SQL separation.
-- Line 10: Execute the parameterized statement for each supplied record, preserving value/SQL separation.
-- Line 11: Evaluate the right-hand side and assign it to the shown name(s) `query`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 12: Evaluate the right-hand side and assign it to the shown name(s) `query`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 13: Evaluate the right-hand side and assign it to the shown name(s) `query`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 14: Check the independently stated condition `connection.execute(query, (3,)).fetchall() == [('A', 3, 2, 1, 37.5), ('B', 3, 3, 0, 35.0)]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 15: Check the independently stated condition `connection.execute('SELECT COUNT(*) FROM sessions WHERE minutes IS NULL').fetchone()[0] == 1`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 16: Check the independently stated condition `connection.execute('SELECT COUNT(*) FROM sessions WHERE cohort = ?', ("A' OR 1=1 --",)).fetchone()[0] == 0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 17: Evaluate the right-hand side and assign it to the shown name(s) `window`. Read the complete result rows; large outputs may need bounded iteration.
-- Line 18: Evaluate the right-hand side and assign it to the shown name(s) `window`. Read the complete result rows; large outputs may need bounded iteration.
-- Line 19: Check the independently stated condition `len(window) == 6 and window[0] == ('s1', 37.5)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 20: Enter cleanup as control leaves the try construct, on ordinary or exceptional paths under normal interpreter execution; cleanup does not prove the work succeeded.
-- Line 21: Call `connection.close` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-
-**Core example 2: read before executing.**
-
-- Line 1: Execute `import sqlite3` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from contextlib import closing` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 4: Run the fixed SQL structure with separately supplied parameter values; inspect query cardinality.
-- Line 5: Execute the parameterized statement for each supplied record, preserving value/SQL separation.
-- Line 6: Execute the parameterized statement for each supplied record, preserving value/SQL separation.
-- Line 7: Execute the parameterized statement for each supplied record, preserving value/SQL separation.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `above`. Read the complete result rows; large outputs may need bounded iteration.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `above`. Read the complete result rows; large outputs may need bounded iteration.
-- Line 10: Evaluate the right-hand side and assign it to the shown name(s) `above`. Read the complete result rows; large outputs may need bounded iteration.
-- Line 11: Check the independently stated condition `above == [('s2',), ('s4',), ('s6',)]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 12: Evaluate the right-hand side and assign it to the shown name(s) `top`. Call `db.execute('WITH ranked AS (\n        SELECT id, cohort, ROW_NUMBER() OVER (\n          PARTITION BY cohort ORDER BY minutes DESC, id) AS position\...` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 13: Evaluate the right-hand side and assign it to the shown name(s) `top`. Call `db.execute('WITH ranked AS (\n        SELECT id, cohort, ROW_NUMBER() OVER (\n          PARTITION BY cohort ORDER BY minutes DESC, id) AS position\...` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 14: Evaluate the right-hand side and assign it to the shown name(s) `top`. Call `db.execute('WITH ranked AS (\n        SELECT id, cohort, ROW_NUMBER() OVER (\n          PARTITION BY cohort ORDER BY minutes DESC, id) AS position\...` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 15: Evaluate the right-hand side and assign it to the shown name(s) `top`. Call `db.execute('WITH ranked AS (\n        SELECT id, cohort, ROW_NUMBER() OVER (\n          PARTITION BY cohort ORDER BY minutes DESC, id) AS position\...` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 16: Evaluate the right-hand side and assign it to the shown name(s) `top`. Call `db.execute('WITH ranked AS (\n        SELECT id, cohort, ROW_NUMBER() OVER (\n          PARTITION BY cohort ORDER BY minutes DESC, id) AS position\...` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 17: Check the independently stated condition `top == [('A', 's2'), ('B', 's4')]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 18: Evaluate the right-hand side and assign it to the shown name(s) `running`. Call `db.execute('SELECT id, SUM(minutes) OVER (\n        PARTITION BY cohort ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)\n        FROM...` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 19: Evaluate the right-hand side and assign it to the shown name(s) `running`. Call `db.execute('SELECT id, SUM(minutes) OVER (\n        PARTITION BY cohort ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)\n        FROM...` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 20: Evaluate the right-hand side and assign it to the shown name(s) `running`. Call `db.execute('SELECT id, SUM(minutes) OVER (\n        PARTITION BY cohort ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)\n        FROM...` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 21: Check the independently stated condition `running == [('s1', 30), ('s2', 75), ('s3', 75), ('s4', 60), ('s5', 60), ('s6', 105)]`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 22: Run the fixed SQL structure with separately supplied parameter values; inspect query cardinality.
-- Line 23: Run the fixed SQL structure with separately supplied parameter values; inspect query cardinality.
-- Line 24: Evaluate the right-hand side and assign it to the shown name(s) `joined`. Read the complete result rows; large outputs may need bounded iteration.
-- Line 25: Evaluate the right-hand side and assign it to the shown name(s) `joined`. Read the complete result rows; large outputs may need bounded iteration.
-- Line 26: Check the independently stated condition `len(joined) == 6 and joined[0] == ('s1', 'Mira') and (joined[-1] == ('s6', None))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 27: Run the fixed SQL structure with separately supplied parameter values; inspect query cardinality.
-- Line 28: Evaluate the right-hand side and assign it to the shown name(s) `plan`. Read the complete result rows; large outputs may need bounded iteration.
-- Line 29: Check the independently stated condition `plan and len(plan[0]) == 4`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Assertions pass silently. The suspicious-looking cohort string is treated as data, returning no matches rather than changing the query. Window output keeps six session rows while grouped output has two rows. The connection is closed explicitly even on an assertion or query failure.
-
-## Visualization
-```text
-FROM/joins → WHERE → groups → aggregates → HAVING → SELECT/ORDER BY
-COUNT(*) = all rows; COUNT(minutes) = known durations
-group aggregate → two cohorts; window aggregate → six sessions
-```
-
-## Practical implications
-Parameter placeholders bind values, not arbitrary table names or column syntax. Choose identifiers from a reviewed allowlist when dynamically selecting them. Use database constraints plus application validation. Inspect an execution plan and representative measurements before adding an index; indexes trade read performance against storage and write work.
-
-## Assumptions
-The fixture follows its documented schema and the installed SQLite supports window functions. The primary key rejects duplicate sessions. Transaction commit and connection closing are separate concepts; this in-memory read exercise does not persist a database artifact.
-
-## Advantages
-Declarative queries make grouping and filtering visible, can reduce transferred data and support constraints close to storage.
-
-## Limitations
-SQL dialects differ, including types, date handling and execution-plan syntax. A correct query cannot repair incorrect source semantics or sampling. A tiny in-memory example measures neither scalability nor production performance.
-
-## Common mistakes
-Using `= NULL`, averaging after a multiplying join, selecting non-grouped arbitrary columns in an aggregate, interpolating values into SQL text and assuming result order without ORDER BY are independent errors. SQLite permits some aggregate forms stricter engines reject; write explicit portable group keys.
-
-### Guided teaching lab
-
-minutes=NULL is not a missingness predicate; use IS NULL. WHERE conditions on the right table can remove left-join unmatched rows. A CTE improves naming but does not promise caching or faster execution. These queries execute locally in SQLite, not in a browser engine.
-
-## Comparison with alternatives
-Pandas supports convenient local inspection and transformations. SQL often keeps aggregation near stored data. A window preserves row-level detail, whereas GROUP BY reduces it. Choose according to data location, workload and the required output unit.
-
-## Coding exercises
-`sql-coding`: select cohorts with at least three rows but fewer than three observed durations. Answer: use `HAVING COUNT(*) >= 3 AND COUNT(minutes) < 3`; A qualifies, B does not. Verify counts before inferring a cause for missingness.
-
-### Guided teaching lab
-
-Select cohorts with three rows but fewer than three observations. Hint 1: compare COUNT(*) and COUNT(minutes). Hint 2: group before using HAVING. Worked solution: `HAVING COUNT(*)>=3 AND COUNT(minutes)<3` retains A only, with one missing duration. Separately predict a right-table filter after a LEFT JOIN: requiring a nonmissing mentor in WHERE removes the unmatched B rows.
-
-## Mathematical exercises
-`sql-math`: can the overall mean be computed by averaging the two cohort means here? Answer: not without weights. The correct observed mean is (2×37.5+3×35)/5=36; the unweighted group mean is 36.25.
-
-## Quiz with answer explanations
-`sql-quiz`: does COUNT(minutes) count a row whose minutes is zero? A: yes; B: no. Answer A. Zero is non-NULL and is included; COUNT excludes NULL rather than falsey numbers.
-
-## Real-world mini-project
-Extend the SQL project with a unique cohort metadata table and a left-join audit. Include an unmatched cohort and demonstrate how moving a right-side condition from ON to WHERE can change retained rows. Deliver queries, constraints and hand-checked totals.
-
-## Interview questions
-Why can AVG change after a join even when no numeric value was edited? Answer: duplicated matches reweight source rows. Check key multiplicity, event identity and intended sampling weights before aggregating.
-
-## Revision summary
-Keep row and observed-value counts separate. Declare join cardinality, bind values safely, specify ordering and choose grouped versus row-preserving window output deliberately.
-
-## Further reading
-- [SQLite SELECT semantics](https://www.sqlite.org/lang_select.html).
-- [Python sqlite3 placeholders](https://docs.python.org/3.12/library/sqlite3.html#sqlite3-howto-sql-placeholders).
-- [SQLite aggregate functions](https://www.sqlite.org/lang_aggfunc.html).

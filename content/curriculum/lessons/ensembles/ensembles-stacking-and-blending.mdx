@@ -1,0 +1,320 @@
+---
+id: ensembles-stacking-and-blending
+title: "Stacking and blending"
+status: published
+---
+
+# Stacking and blending
+
+## Introduction
+Stacking trains a meta-model on out-of-fold base predictions. Blending uses a separate holdout for meta-training. Both fail if base models supply optimistic in-sample predictions to the meta-learner.
+
+## Learning objectives
+- `ensembles-stacking-and-blending-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ensembles-voting`, `evaluation-cross-validation`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+A stacking feature is a learned data product, so its provenance matters as much as raw input provenance.
+
+## Real-world motivation
+Compare base models, soft voting, blending and OOF stacking on shared outer Iris folds. Record the source rows for every meta-feature and avoid fitting a meta-model to base training predictions.
+
+## Intuitive explanation
+Teach a combiner from predictions made when each case was unseen by the base model that produced its feature.
+
+Voting combines base predictions using a fixed rule. Stacking learns the combination from examples. The second-level model must learn how base models behave on cases they did not train on. Otherwise it sees unrealistically clean in-sample predictions and learns to trust overfitting. Blending makes a separate held-out meta-training split; stacking rotates inner folds to obtain an out-of-fold prediction for every development row.
+
+## Detailed theory
+A stacking feature is a learned data product, so its provenance matters as much as raw input provenance. After OOF meta-training, bases are typically refitted on all development data for future inference. Blending uses less data per base fit but is simpler. Passthrough raw features add another modeling choice, not a leakage exemption.
+
+A stack contains M base pipelines and a meta-learner. For regression, each base supplies one numeric meta-feature per row; for C-class classification it can supply C aligned probabilities (one redundant column may be dropped for binary or multiclass). `Z` is learned data, not raw input, so record row ID, producing fold, recipe and class mapping. For each inner validation fold, fit fresh base pipelines on complementary development rows only, predict held-out rows, then assemble Z in original order. Fit meta model on Z and development labels. For future inputs refit bases on full allowed development, obtain their aligned features, and pass to frozen meta model. Base-fit training size changes from OOF to full, which may shift meta feature distribution; verify the whole stack on outer rows.
+
+Blending reserves one development subset to fit bases and a disjoint subset to fit meta; it is simpler but each uses less data. If refitting bases afterward, this changes meta-input distribution and should be part of a validated policy. The lab retains the blending base fits. A pretrained base can be used only if its meta-training rows were not used to fit that base, or if another legitimate disjoint protocol applies. Passthrough raw features must be evaluated under the same boundary. Group/time dependencies apply to inner and outer splitters; a default random splitter is not a universal choice.
+
+## Mathematical formulation
+$Z_{im}=f_m^{(-fold(i))}(x_i)$, then $g=\operatorname{fit}(Z,y)$. Future prediction uses $g(f_1^{all}(x),\ldots,f_M^{all}(x))$.
+
+## Explanation of every symbol
+Z meta-feature matrix, i row, m base model, fold i its held-out fold, g meta-learner and superscript all refitted base models trained on allowed development rows.
+
+## Step-by-step derivation
+1. Partition development rows into inner folds.
+
+2. Fit every base only on the complement and store predictions at that fold’s held-out indices.
+
+3. Fit the meta-learner to the completed OOF table and targets.
+
+4. Refit bases on allowed development data and evaluate the whole stack on independent outer rows; keep all preprocessing inside each base fit.
+
+### Trace OOF provenance and meta-feature shapes
+
+**Step 1.** n development rows, K inner validation folds, each row held out exactly once.
+
+$$
+V_1\cup\cdots\cup V_K=\{1,\ldots,n\},\quad V_k\cap V_j=\varnothing\ (k\ne j)
+$$
+
+**Step 2.** For base m and fold k, fit only complementary rows including all learned transforms.
+
+$$
+f_{m,k}=\mathrm{Fit}_m(D\setminus V_k)
+$$
+
+**Step 3.** For regression one feature per base; k(i) is row i held-out fold. Its own label cannot directly influence that fitted base.
+
+$$
+Z_{i,m}=f_{m,k(i)}(x_i)
+$$
+
+**Step 4.** If M multiclass bases each output C aligned probabilities, concatenating gives MC columns per row (or a documented reduced representation).
+
+$$
+Z\in\mathbb R^{n\times MC}
+$$
+
+**Step 5.** Train meta on complete OOF ledger and labels; separately refit bases on development.
+
+$$
+g=\mathrm{Fit}_{\mathrm{meta}}(Z,y),\quad f_m^{\mathrm{all}}=\mathrm{Fit}_m(D)
+$$
+
+**Step 6.** At new x, use the same feature ordering; outer evaluation sees neither base nor meta fit. No in-sample base predictions are used to construct Z.
+
+$$
+\widehat y(x)=g([f_1^{\mathrm{all}}(x),\ldots,f_M^{\mathrm{all}}(x)])
+$$
+
+## Solved numerical example
+If held-out rows 0 and 1 have remaining targets (1,10,3,5), a mean baseline supplies meta-feature 4.75 to both rows and a median baseline supplies 4. Changing row 0’s own target must not change either feature for row 0.
+
+For source y=(0,2,1,10,3,5) and folds (0,1),(2,3),(4,5), remaining targets for first fold are 1,10,3,5. Mean=19/4=4.75, median=(3+5)/2=4. Both rows 0 and 1 get these features. If row 0's label changes from 0 to 100, its own features stay 4.75 and 4, but other folds' features may change because row 0 belongs to their training complement. A two-base three-class probability stack has six columns; each base probability vector sums to one, so columns are redundant but still valid with regularized meta fitting.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+y = np.array([0.,2.,1.,10.,3.,5.])
+folds = np.array_split(np.arange(6),3)
+def oof(labels):
+    Z = np.empty((6,2))
+    for valid in folds:
+        train = np.setdiff1d(np.arange(6),valid)
+        Z[valid,0] = labels[train].mean()
+        Z[valid,1] = np.median(labels[train])
+    return Z
+Z = oof(y)
+np.testing.assert_allclose(Z[0],[4.75,4.])
+changed = y.copy()
+changed[0] = 100.
+np.testing.assert_allclose(oof(changed)[0],Z[0])
+meta = np.linalg.lstsq(np.column_stack([np.ones(6),Z]),y,rcond=None)[0]
+assert np.isfinite(meta).all()
+```
+
+**Code walkthrough.** Each validation fold gets statistics calculated only from complementary targets. The own-label perturbation test audits a real information boundary. The final least-squares meta-fit uses OOF features and labels legitimately; evaluating it on those same rows would still be training evaluation, not an outer estimate.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–3: Define six-row label fixture and disjoint folds.
+- Lines 4–10: Compute complementary means and medians at held-out row positions.
+- Lines 11–15: Check exact OOF features and perturb own target to verify exclusion.
+- Lines 16–17: Fit a meta regression using OOF features and verify finite coefficients.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The original Z shape `(6,2)` stores mean/median predictions at original validation indices. `np.column_stack([ones,Z])` adds intercept for least squares. For classification concatenate probability matrices along columns, not along rows. A `seen` vector of length n audits exact once-per-row assignment; check each row's producing fold does not include it.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.ensemble import StackingClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.naive_bayes import GaussianNB
+from sklearn.tree import DecisionTreeClassifier
+X, y = load_iris(return_X_y=True)
+model = StackingClassifier([('nb',GaussianNB()),('tree',DecisionTreeClassifier(max_depth=2,random_state=7))],final_estimator=LogisticRegression(max_iter=1000),cv=3,n_jobs=1).fit(X,y)
+np.testing.assert_allclose(model.predict_proba(X[:10]).sum(axis=1),1.)
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–7: Load Iris and two base classifiers plus logistic meta learner.
+- Lines 8–8: Fit library stacking with three-fold OOF meta-training on fixture.
+- Lines 9–9: Verify prediction probability normalization; not outer evaluation.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Compare voting, blending and OOF stacking with explicit row ledger
+
+Use fixed Iris outer holdout. On development, fit two bases (Gaussian NB and a shallow tree). Build three-fold OOF probability features, fit a logistic meta learner, and refit bases for inference. A separate blending protocol fits bases on one subset and meta on a disjoint subset. All recipes are fixed before evaluating holdout.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split,StratifiedKFold
+from sklearn.naive_bayes import GaussianNB
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.base import clone
+from sklearn.metrics import accuracy_score,log_loss
+X,y=load_iris(return_X_y=True);dev,te=train_test_split(np.arange(len(y)),test_size=.3,stratify=y,random_state=7)
+A,b=X[dev],y[dev];recipes=[GaussianNB(),DecisionTreeClassifier(max_depth=2,random_state=7)]
+def fit_bases(X,y):return [clone(m).fit(X,y) for m in recipes]
+def features(models,X):
+    assert all(np.array_equal(m.classes_,[0,1,2]) for m in models)
+    return np.concatenate([m.predict_proba(X) for m in models],axis=1)
+Z=np.empty((len(b),6));seen=np.zeros(len(b),int)
+for tr,va in StratifiedKFold(3,shuffle=True,random_state=11).split(A,b):
+    assert set(dev[tr]).isdisjoint(dev[va]) and set(dev[tr]).isdisjoint(te)
+    Z[va]=features(fit_bases(A[tr],b[tr]),A[va]);seen[va]+=1
+assert np.all(seen==1) and np.isfinite(Z).all()
+meta=LogisticRegression(max_iter=1000).fit(Z,b)
+full=fit_bases(A,b);Ztest=features(full,X[te]);stack=meta.predict_proba(Ztest)
+# Blending uses genuinely disjoint meta rows and retains its base fits.
+u,v=train_test_split(np.arange(len(b)),test_size=.35,stratify=b,random_state=13)
+assert set(u).isdisjoint(v)
+blend_bases=fit_bases(A[u],b[u]);blend_meta=LogisticRegression(max_iter=1000).fit(features(blend_bases,A[v]),b[v])
+blend=blend_meta.predict_proba(features(blend_bases,X[te]))
+reports=[('NB',Ztest[:,:3]),('Tree',Ztest[:,3:]),('Soft vote',(Ztest[:,:3]+Ztest[:,3:])/2),('OOF stack',stack),('Blend',blend)]
+acc=[];loss=[]
+for name,p in reports:
+    np.testing.assert_allclose(p.sum(axis=1),1.)
+    acc.append(accuracy_score(y[te],p.argmax(axis=1)));loss.append(log_loss(y[te],p,labels=[0,1,2]))
+    print(f'{name}: accuracy={acc[-1]:.3f}, log loss={loss[-1]:.3f}')
+print('OOF rows/features:',Z.shape,'blend base/meta rows:',len(u),len(v))
+fig,ax=plt.subplots(1,2,figsize=(9,3.8));names=[r[0] for r in reports]
+ax[0].bar(names,acc);ax[0].set(ylim=(0,1.05),ylabel='Held-out accuracy');ax[1].bar(names,loss);ax[1].set_ylabel('Held-out log loss')
+for a in ax:a.tick_params(axis='x',labelrotation=25)
+fig.suptitle('Fixed base and ensemble recipes on identical outer cases');fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–15: Seal outer holdout, define base cloning and class-aligned probability feature contract.
+- Lines 16–22: Create OOF ledger with explicit relative-to-global split audit and fit meta; refit full bases for outer predictions.
+- Lines 23–27: Create disjoint blending base/meta splits and retain base models for future features.
+- Lines 28–34: Compare predeclared recipes on the same outer cases; check probability normalization and report shapes.
+- Lines 35–38: Plot different metrics on separate labelled axes.
+
+**Observed output in the recorded environment.**
+
+```text
+NB: accuracy=0.978, log loss=0.157
+Tree: accuracy=0.889, log loss=0.360
+Soft vote: accuracy=0.911, log loss=0.178
+OOF stack: accuracy=0.911, log loss=0.204
+Blend: accuracy=0.978, log loss=0.209
+OOF rows/features: (105, 6) blend base/meta rows: 68 37
+```
+
+All OOF rows receive six probability features from bases that excluded them. Blending trains bases on fewer rows; its performance differences reflect that design, not just the choice of meta algorithm. The comparison is a fixed split; choosing an ensemble based on it would consume outer evidence.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare base models, soft voting, blending and OOF stacking on shared outer Iris folds. Record the source rows for every meta-feature and avoid fitting a meta-model to base training predictions.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Fold design must respect entity/time structure. Pretrained estimators require a truly disjoint meta-training source; reusing their fitted rows causes leakage.
+
+## Advantages
+Stacking can learn complementary strengths.
+
+## Limitations
+Stacking can learn complementary strengths; it adds many fits, distribution differences between OOF and refitted bases, and meta-overfitting risk. Blending is simpler but holds back more data.
+
+## Common mistakes
+Never train meta on ordinary in-sample predictions, concatenate class probabilities with inconsistent ordering, use test to fit weights, or forget group/time boundaries. Refitting bases changes feature distribution; evaluate entire inference pipeline.
+
+## Comparison with alternatives
+Stacking can learn complementary strengths; it adds many fits, distribution differences between OOF and refitted bases, and meta-overfitting risk. Blending is simpler but holds back more data. **Computational cost:** Approximately M times K base fits plus M refits and a meta-fit; inference evaluates all bases and the combiner.
+
+## Coding exercises
+Replace OOF mean features with the row’s own target. Hint: The answer is now copied into a predictor. Answer: A meta-model can appear perfect during fitting but has no legitimate corresponding feature for a new case; this is target leakage.
+
+## Mathematical exercises
+Can perturbing row zero affect other rows’ OOF features? Hint: It belongs to some other folds’ training sets. Answer: Yes; the invariant is exclusion from its own held-out fold, not exclusion from every fit.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: OOF row count
+
+**Hint 1.** n=90, K=3, M=2 regression bases.
+
+**Hint 2.** Each row held out once for each base.
+
+**Worked solution.** Z has shape (90,2); each base fits three times for meta-training, then once on full development. Six inner base fits plus two refits, one meta fit.
+
+### 2. Calculation: source own-label perturbation
+
+**Hint 1.** First fold holds indices 0 and 1.
+
+**Hint 2.** Change y0 but complementary rows 2–5 unchanged.
+
+**Worked solution.** Features for rows 0,1 remain mean 4.75 and median 4. Other folds may change; exclusion is per producing fold, not globally.
+
+### 3. Engineering: pretrained model leakage
+
+**Hint 1.** Inspect which rows fitted the base.
+
+**Hint 2.** In-sample predictions are not honest meta features.
+
+**Worked solution.** Use a truly disjoint blending set for pretrained bases, or refit fresh bases in OOF folds. Store producing fold, training IDs, class mappings and transforms; fit meta from honest predictions, assess full stack on independent outer groups/time.
+
+## Quiz with answer explanations
+Should the meta-learner train on ordinary in-sample base predictions?
+
+A: Yes
+
+B: No
+
+Answer: B. Those features can encode base overfitting; OOF or disjoint blending predictions are required.
+
+## Real-world mini-project
+Compare base models, soft voting, blending and OOF stacking on shared outer Iris folds. Record the source rows for every meta-feature and avoid fitting a meta-model to base training predictions. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Should the meta-learner train on ordinary in-sample base predictions? Answer: Those features can encode base overfitting; OOF or disjoint blending predictions are required. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Stacking trains a meta-model on out-of-fold base predictions. Blending uses a separate holdout for meta-training. Both fail if base models supply optimistic in-sample predictions to the meta-learner. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Stacking learns from honest OOF base predictions; blending uses disjoint base/meta sets. Preserve row and feature provenance and test the complete refitted composition independently.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/ensemble.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

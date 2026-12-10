@@ -1,50 +1,238 @@
 ---
 id: software-engineering-unit-tests-and-integration-tests
-title: "Testing ML code: invariants, boundaries and reproducible evidence"
+title: "Unit tests and integration tests"
 status: published
 ---
 
-# Testing ML code: invariants, boundaries and reproducible evidence
-
-## Introduction
-Tests check specified behavior under controlled inputs. Unit tests isolate small contracts; integration tests check collaborating components. ML tests must also address data transformations, leakage and stateful fit/predict behavior without pretending every valid model run has one exact score.
-
-## Learning objectives
-- `software-engineering-unit-tests-and-integration-tests-apply`: write meaningful boundary and invariant checks, distinguish test layers and verify pipeline persistence predictions.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `python-unit-testing`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Unit tests and integration tests
 
-## Why the concept exists
-A model can produce numeric outputs while computing the wrong feature order, using leaked statistics or loading incompatible state. Tests make these failures visible before manual metric inspection.
+## Software tests and model evaluation answer different questions
 
-## Real-world motivation
-An inference artifact should reproduce predictions after serialization and reject malformed inputs. A training pipeline should fit preprocessing only on training rows and preserve expected shape/order.
+A model may achieve a high validation score while its feature pipeline occasionally swaps columns, drops rows, or loads the wrong artifact. Unit tests check narrow contracts in isolation. Integration tests check collaborating parts such as feature processing, model fit, serialization, reload and prediction. Evaluation estimates model performance under a declared data-splitting and metric protocol. None substitutes for the others.
 
-## Intuitive explanation
-A unit test checks one instrument; an integration test checks that the instruments connect correctly. A performance evaluation asks a different question: how well the complete predictor generalizes under a defined data protocol.
+You will design independent expected outcomes, test boundaries and non-mutation, choose numerical tolerances, verify a small pipeline reload, and test train/held-out separation. You should know Python testing, functions, and basic feature scaling. The ML integration lab uses synthetic data and installed scikit-learn, NumPy and joblib; no service or private dataset is involved.
 
-### Guided teaching lab
+## Choose the test scope
 
-A unit test isolates one promise; an integration test checks that components preserve a promise when combined. Passing a round trip alone can preserve a shared mistake.
+```text
+many focused unit tests: validation, functions, error paths
+        |
+smaller integration suite: schema -> fit -> save/load -> predict
+        |
+selected end-to-end tests: whole supported workflow
+        |
+separate model evaluation: held-out data + metrics + uncertainty
+```
 
-## Detailed theory
-Arrange inputs, act through the public behavior and assert an independently justified outcome. Include normal, boundary and invalid cases rather than duplicating implementation details. Floating-point comparisons need tolerances justified by numerical scale, not arbitrary equality. Stochastic tests should control seeds where possible and assert robust properties instead of fragile universal metrics. Integration tests can use temporary files and small local datasets; avoid paid services in ordinary checks. Train/test separation, permutation invariance where appropriate and future-perturbation leakage checks are useful ML properties. Passing tests proves only tested contracts, not broad production readiness or statistical validity.
+A unit test isolates a function's public behavior and should use small deterministic fixtures. Integration tests exercise real collaborators and can use temporary files or a local test client. End-to-end tests cover a wider path, often at higher cost. The exact balance depends on risk; do not turn every test into a slow external-service test. Mock an external boundary when the unit's behavior is the target, but do not treat a mock as proof of the external provider. Run actual integration checks where permitted.
 
-### Guided teaching lab
+Use arrange-act-assert with an expected result derived independently. Include ordinary, boundary and invalid cases; test schema, shape, order and failure policy. Assertions are appropriate in tests. In production code use explicit validation for externally supplied data rather than relying on assertions that optimized Python can remove. Record actual test command and output instead of reporting planned checks as passed.
 
-Expected outputs should come from an independent specification, not a second invocation of the same algorithm. Include boundaries, invalid inputs and a meaningful tolerance. A trusted local serialization round trip checks persistence parity, while an independent known prediction checks semantic correctness.
+## Numerical comparisons and units
 
-## Mathematical formulation
-A numerical closeness rule can use $|a-b|\leq atol+rtol|b|$, where b is a reference. Absolute tolerance matters near zero; relative tolerance scales with reference magnitude. This is a comparison policy, not a proof of numerical correctness.
+Floating-point arithmetic often requires tolerances. NumPy `assert_allclose` compares an actual value a with a reference b using a reference-based tolerance of the form
 
-## Explanation of every symbol
-a is an actual computed value, b an independently justified reference, atol absolute tolerance and rtol relative tolerance. Different libraries may use asymmetric or symmetric conventions; state the one applied.
+$$
+|a-b|\leq \text{atol}+\text{rtol}|b|.
+$$
 
-## Step-by-step derivation
+Here atol is an absolute tolerance in the units of the quantity and rtol is a dimensionless relative tolerance. For b=1000, rtol=0.001 and atol=0, the allowance is 1. An error of 0.9 would pass, which may be too loose for a feature-order regression. Near zero, relative tolerance alone provides almost no allowance; choose a justified absolute tolerance when needed. Check shapes explicitly so broadcasting cannot accidentally hide a mismatch, and specify NaN/finite behavior separately. The symmetric standard-library `math.isclose` rule differs; use the intended API rather than mixing definitions.
+
+## Start with independent unit cases
+
+### Test a pure mean and its boundary
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def mean(values):
+    if not values:
+        raise ValueError("nonempty input")
+    return sum(values) / len(values)
+
+assert mean([1.0, 3.0]) == 2.0
+assert mean([5.0]) == 5.0
+try:
+    mean([])
+except ValueError as error:
+    print(error)
+else:
+    raise AssertionError("empty input must fail")
+print("two known-value cases passed")
+```
+
+**Expected stdout:**
+
+```text
+nonempty input
+two known-value cases passed
+```
+
+The expected results are independently calculated from two simple fixtures. A singleton mean is the value itself. Empty input is explicitly rejected. The function assumes a sequence of finite comparable numbers; a production boundary could validate the domain separately.
+
+## Test an ML integration boundary
+
+A pipeline should apply the same fitted preprocessing at prediction time that it learned during fit. For training inputs x=[0,1,2] and outputs y=[1,3,5], the underlying deterministic line is y=2x+1. For x=1.5, the expected prediction is 4. StandardScaler fits its mean and scale on the training inputs; LinearRegression then learns the linear relationship in standardized coordinates. The test below uses the actual libraries and a temporary artifact. Joblib uses pickle-style mechanisms: only load artifacts from trusted sources. This test loads only the artifact it created itself in the same execution. Do not use this example to authorize arbitrary model uploads.
+
+### Fit, save, reload and compare predictions
+
+**Requires:** joblib, numpy, scikit-learn.
+
+**Runtime:** Native CPython with installed dependencies and writable temporary filesystem; no network or external artifact.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import joblib
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+
+X_train = [[0.0], [1.0], [2.0]]
+y_train = [1.0, 3.0, 5.0]
+model = make_pipeline(StandardScaler(), LinearRegression()).fit(X_train, y_train)
+expected = np.array([4.0])
+before = model.predict([[1.5]])
+assert before.shape == expected.shape
+np.testing.assert_allclose(before, expected, rtol=0, atol=1e-10)
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "model.joblib"
+    joblib.dump(model, path)
+    restored = joblib.load(path)
+    after = restored.predict([[1.5]])
+    assert after.shape == expected.shape
+    np.testing.assert_allclose(after, before, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(after, expected, rtol=0, atol=1e-10)
+    print("prediction:", round(float(after[0]), 6))
+    print("reload agreement: True")
+```
+
+**Expected stdout:**
+
+```text
+prediction: 4.0
+reload agreement: True
+```
+
+This checks both the known mathematical line and reload parity: comparing a model to its restored copy alone could preserve the same wrong result. Shape checks precede the tolerance checks. The small, unit-scale linear example justifies a tight absolute tolerance for numerical rounding, not a universal production tolerance. The native test runs the real pipeline and loads a same-test trusted artifact.
+
+## Check training boundaries, not just output shape
+
+A model must not learn preprocessing or parameters from held-out test data when the evaluation protocol requires isolation. One useful regression property: changing only held-out inputs must not change state fitted on unchanged training inputs. This does not prove the absence of every possible form of leakage, but it can catch a specific accidental fit-on-all-data path. The next lab demonstrates how to check the scaler state and known prediction without retraining from the held-out data.
+
+### Held-out perturbation check
+
+**Requires:** numpy, scikit-learn.
+
+```python
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+
+def fit_training(X, y):
+    return make_pipeline(StandardScaler(), LinearRegression()).fit(X, y)
+
+X = [[0.0], [1.0], [2.0]]
+y = [1.0, 3.0, 5.0]
+first = fit_training(X, y)
+held_out_a = [[3.0]]
+held_out_b = [[300.0]]
+before = first.named_steps["standardscaler"].mean_.copy()
+print("held-out prediction:", round(float(first.predict(held_out_a)[0]), 6))
+first.predict(held_out_b)
+after = first.named_steps["standardscaler"].mean_
+np.testing.assert_array_equal(before, after)
+np.testing.assert_array_equal(after, [1.0])
+print("training mean:", float(after[0]))
+print("fit state unchanged: True")
+```
+
+**Expected stdout:**
+
+```text
+held-out prediction: 7.0
+training mean: 1.0
+fit state unchanged: True
+```
+
+The training mean is (0+1+2)/3=1. The line predicts 7 at x=3. Perturbing the held-out request changes the input to predict, not the fitted scaler state. This is a regression test for inference not mutating the fitted mean; a full leakage test must also exercise the real split-and-fit orchestration and ensure held-out data never enters fit.
+
+## Design reliable test evidence
+
+Use deterministic fixtures, synthetic data, temporary artifacts and explicit random generators or seeds where appropriate. Stochastic algorithms may need robust property or distribution tests rather than brittle exact metric thresholds. Define expected shapes and units. A passing test confirms the checked contracts in the tested environment, not all production behavior, statistical validity, security or generalization. In CI, run unit tests on every suitable change and integration tests in the intended environment; review failures rather than suppressing them. Document actual dependency versions and commands. Avoid using the test split to tune the model repeatedly.
+
+## Practice with full solutions
+
+### 1. Non-mutation contract
+
+A transformation must return doubled feature values without modifying its input. Write a test checking both properties.
+
+### Worked input-preservation test
+
+**Requires:** numpy.
+
+```python
+import numpy as np
+
+def double_features(values):
+    return values * 2
+
+original = np.array([1.0, 3.0])
+snapshot = original.copy()
+result = double_features(original)
+np.testing.assert_array_equal(original, snapshot)
+np.testing.assert_array_equal(result, [2.0, 6.0])
+print(original.tolist(), result.tolist())
+```
+
+**Expected stdout:**
+
+```text
+[1.0, 3.0] [2.0, 6.0]
+```
+
+The snapshot is an independent copy made before calling the function. One assertion checks no mutation; the other checks the independently expected output. This example uses ndarray elementwise multiplication, not Python list repetition.
+
+### 2. A tolerance trap
+
+A reference value is 1000, computed value 1000.8, atol=0, rtol=0.001 in the stated NumPy rule. Does it pass? Is passing necessarily acceptable?
+
+**Solution.** Allowed error is 0.001*1000=1. Actual absolute error is approximately 0.8, so it passes. If the required measurement accuracy is 0.01 in these units, the tolerance is far too loose. Justify tolerances from the numerical method and domain, and test known wrong values that must fail.
+
+### 3. Test an artifact reload correctly
+
+A model's prediction equals the restored model's prediction, but both are wrong relative to a simple known fixture. What is missing?
+
+**Solution.** Reload equality tests serialization parity, not mathematical correctness. Add an independently expected prediction, shape and schema validation before and after reload. The fit/save/reload lab does both. Test invalid/missing/incompatible artifact behavior separately and load only trusted artifacts.
+
+### 4. ML mini-project: test a small pipeline
+
+**Worked plan.** Unit-test schema validation, empty inputs, feature order, zero-scale policy and input non-mutation. Integrate a real small training fixture with a known line, verify fitting uses training data only, predict a held-out synthetic input, save/reload a trusted temporary artifact and compare predictions with the independently calculated line. Add a held-out perturbation case at the actual split-and-fit entry point. Record the test command and observed results; separate held-out evaluation metrics from contract checks. Do not claim that a small deterministic fixture measures real-world generalization.
+
+## Interview and revision
+
+- Unit tests isolate behavior; integration tests exercise real collaborators; evaluation estimates model performance.
+- Derive expectations independently and include boundary/failure cases.
+- Choose numerical tolerances with units and method in mind, and check shape/finite policy explicitly.
+- Check fitted-state boundaries and trusted artifact reload; parity alone is insufficient.
+- Record real execution evidence and environment limitations instead of inferring readiness from coverage or a high score.
+
+References: [NumPy testing assert_allclose](https://numpy.org/doc/stable/reference/generated/numpy.testing.assert_allclose.html), [scikit-learn pipelines](https://scikit-learn.org/stable/modules/compose.html), [scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html), [joblib persistence](https://joblib.readthedocs.io/en/latest/persistence.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-unit-tests-and-integration-tests-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Start from the behavior that would matter to a consumer. Choose a tiny case with a hand-calculated result, then add a boundary and rejection case. For collaborating components, run an actual fit/save/load/predict path in a temporary location. Compare outputs and inspect whether the test would fail if a meaningful contract were broken.
 
 ### Guided mathematical steps
@@ -61,15 +249,21 @@ $$\mathrm{rtol}|b|=0.001(1000)=1$$
 
 $$\widehat y(1.5)=1+2(1.5)=4$$
 
-## Solved numerical example
+### Solved numerical example
+
 Comparing 0 with a reference near zero requires an absolute allowance because a relative tolerance alone contributes almost nothing. For reference 1000 and rtol=0.001, the relative allowance is one, which may be far too loose for a feature-order regression test.
 
 ### Guided teaching lab
 
 Mean [1,3] is two, singleton [5] is five, empty input raises. The local pipeline fits y=1+2*x, so query 1.5 should predict four before and after reload. A relative tolerance 0.001 against reference 1000 permits roughly one unit, potentially too loose for a schema regression.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+Expected values are independently reasoned and temporary artifacts are trusted. The asserted invariance is valid for the operation, not blindly applied to order-sensitive models.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def mean(values):
@@ -82,24 +276,6 @@ except ValueError: pass
 else: raise AssertionError('empty input must fail')
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Define `mean(values)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 2: Test `not values` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 3: Return `sum(values) / len(values)` to the caller and stop this function call; later statements in this call do not run.
-- Line 4: Check the independently stated condition `mean([1.0, 3.0]) == 2.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check the independently stated condition `mean([5.0]) == 5.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Average over the stated axis or collection. Check whether the denominator counts rows, columns or observed values.
-- Line 7: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 8: Raise `AssertionError('empty input must fail')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 X=np.array([[1.,2.],[3.,4.]])
@@ -107,21 +283,6 @@ np.testing.assert_allclose(X.mean(axis=0),[2.,3.],rtol=0,atol=1e-12)
 np.testing.assert_allclose(X[[1,0]].mean(axis=0),X.mean(axis=0))
 assert not np.allclose(X.mean(axis=0),[3.,2.])
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `X`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 4: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 5: Check the independently stated condition `not np.allclose(X.mean(axis=0), [3.0, 2.0])`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-This integration check uses a temporary local artifact. Only load joblib/pickle-style artifacts from trusted sources; the temporary file here is created by the same test.
 
 ```python
 import tempfile
@@ -138,81 +299,3 @@ with tempfile.TemporaryDirectory() as tmp:
     restored = joblib.load(path)
     np.testing.assert_allclose(m.predict([[1.5]]), restored.predict([[1.5]]))
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import tempfile` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from pathlib import Path` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `import joblib` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 5: Execute `from sklearn.pipeline import make_pipeline` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 6: Execute `from sklearn.preprocessing import StandardScaler` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 7: Execute `from sklearn.linear_model import LinearRegression` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `m`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 9: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 10: Evaluate the right-hand side and assign it to the shown name(s) `path`. This expression uses `divide` on `Path(tmp)` and `'model.joblib'`; grouping and shapes determine the mathematical operation.
-- Line 11: Call `joblib.dump` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 12: Evaluate the right-hand side and assign it to the shown name(s) `restored`. Call `joblib.load` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 13: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The tests check empty-input rejection, a hand-calculated mean, row-order invariance for that operation and persistence equality. They do not establish a predictor's generalization score.
-
-## Visualization
-```text
-contract -> independent fixture -> unit checks -> local component integration -> separate held-out evaluation
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Keep fixtures small and deterministic. Name tests after behavior, record actual commands and failures and remove brittle thresholds that have no task justification.
-
-## Assumptions
-Expected values are independently reasoned and temporary artifacts are trusted. The asserted invariance is valid for the operation, not blindly applied to order-sensitive models.
-
-## Advantages
-Targeted tests catch regressions quickly and make interfaces reviewable. Integration checks expose mismatched serialization and preprocessing boundaries.
-
-## Limitations
-Tests cover finite cases and can encode the wrong expectation. Mocking every component can hide real integration problems.
-
-## Common mistakes
-Mirroring implementation line by line, claiming tests ran when only written, demanding exact floating equality and using the test set as a tuning loop misrepresent validation.
-
-### Guided teaching lab
-
-Control stochastic state where appropriate and avoid paid network services in unit tests. Only load artifacts trusted before deserialization. Tests establish their specified cases, not universal production or statistical validity.
-
-## Comparison with alternatives
-Unit tests check narrow logic, integration tests check collaboration and statistical evaluation measures performance under a data protocol. All are useful and none substitutes completely for the others.
-
-## Coding exercises
-Add a test that a transform does not mutate its input. Answer: copy the input, call the transform and compare original with the copy, while separately checking the returned value.
-
-### Guided teaching lab
-
-Strengthen the round-trip check. Hint 1: compute 1+2*1.5 by hand. Hint 2: assert both original and restored predictions equal four, not merely each other. Worked solution: compare both with [4] under a justified small tolerance and verify feature schema. A pair of identical wrong models would otherwise pass parity.
-
-## Mathematical exercises
-Can a passing accuracy threshold prove no leakage? Answer: no. Leakage can make the score better; use split and transformation-boundary tests plus data provenance review.
-
-## Quiz with answer explanations
-Does a successful save/load prediction equality test prove real-world model quality? A: yes; B: no. Answer B. It checks persistence behavior, not generalization.
-
-## Real-world mini-project
-Create a test suite for a small local ML pipeline covering schema, fit boundaries, invalid inputs and artifact reload. Deliver actual test output and a held-out evaluation report kept separate from software contract checks.
-
-## Interview questions
-What makes a test meaningful? Answer: it would fail for a plausible important behavioral regression. Why temporary files? Answer: isolated reproducible integration without overwriting user artifacts.
-
-## Revision summary
-Test consumer contracts with independent expectations. Separate software behavior, component integration and statistical model evaluation.
-
-## Further reading
-- [Pytest documentation](https://docs.pytest.org/en/stable/).
-- [NumPy assert_allclose](https://numpy.org/doc/stable/reference/generated/numpy.testing.assert_allclose.html).

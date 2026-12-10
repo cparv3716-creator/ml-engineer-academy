@@ -1,0 +1,307 @@
+---
+id: unsupervised-k-means
+title: "K-Means"
+status: published
+---
+
+# K-Means
+
+## Introduction
+K-means minimizes within-cluster squared Euclidean distance by alternating assignments and centroid updates. Its objective defines compact centroid geometry, not semantic categories.
+
+## Learning objectives
+- `unsupervised-k-means-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `unsupervised-distance-metrics`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Each Lloyd step does not increase the objective when nonempty clusters are handled correctly.
+
+## Real-world motivation
+Compare K-means initializations and scaling on Iris without supplying species during fitting. Report inertia and stability separately from a post hoc species audit.
+
+## Intuitive explanation
+Place K representatives, assign each point to its closest representative and move each representative to its assigned average.
+
+Imagine placing K service centers so that each observation is close to its assigned center. With center positions fixed, send every point to the nearest one. With assignments fixed, move each center to the mean of its members. Repeat. Each move reduces or preserves the objective, but a poor initial arrangement may settle in an inferior local solution. K-means optimizes compactness under squared Euclidean distance; it does not infer domain meanings or discover arbitrary-shaped density clusters.
+
+## Detailed theory
+Each Lloyd step does not increase the objective when nonempty clusters are handled correctly. Convergence is generally local and initialization matters. Feature scaling changes the objective. Clusters can differ from target classes, and squared distances make outliers influential.
+
+Use an n-by-d numeric matrix and K centers, with K fixed before fitting and at most n observations. K-means minimizes the sum of within-cluster squared Euclidean distances (inertia). The assignments are discrete, so optimize alternating subproblems rather than solving one convex global problem. For fixed centers, assign each observation to its nearest center (squared distance preserves ranking). For fixed assignments, the arithmetic mean minimizes sum of squared distances by a strictly convex quadratic for a nonempty cluster. These two exact updates do not increase the objective. A stable partition, tolerance or maximum iteration can stop; a tolerance-stopped result need not have fully converged means/assignments. Resolve ties deterministically and handle empty clusters (the source retains old center), or use a documented reseeding policy and monitor objective.
+
+K-means++ samples the first center and selects subsequent centers with probabilities proportional to squared distance to nearest selected center, spreading initializations; variants may use extra local trials. Multiple restarts pick the lowest achieved inertia, reducing but not eliminating local-optimum risk. MiniBatchKMeans uses stochastic approximate updates for large datasets; different behavior and convergence guarantees need measurement. Scale features based on intended geometry, fit scaler and centers on allowed development rows when predicting future assignments, and assign future rows by nearest frozen center. Cluster labels are arbitrary permutations, not ordered class labels; inertia cannot compare different scales directly. Compare partitions via co-membership or permutation-invariant indices. Actual species are not supplied to unsupervised fit; a post-hoc species alignment score would answer a separate question.
+
+## Mathematical formulation
+$J=\sum_i\lVert x_i-\mu_{z_i}\rVert^2$, $z_i=\arg\min_j\lVert x_i-\mu_j\rVert^2$, $\mu_j=\sum_{i:z_i=j}x_i/n_j$.
+
+## Explanation of every symbol
+K chosen cluster count, x i input, z i assignment, mu j centroid and n j cluster count.
+
+## Step-by-step derivation
+1. With centers fixed, each point independently minimizes its contribution by choosing the nearest center.
+
+2. With assignments fixed, differentiate a cluster squared-loss sum with respect to its center.
+
+3. The stationary equation is cluster count times center equal to cluster sum, giving the mean for nonempty clusters.
+
+4. Alternate until stable or capped. An empty cluster needs a documented policy such as retaining its old center or reseeding.
+
+### Derive centroid update and monotonic objective
+
+**Step 1.** n rows in d dimensions, K centers mu_j, z_i assigned cluster index. J is unnormalized within-cluster squared error.
+
+$$
+J(z,\mu)=\sum_{i=1}^n\|x_i-\mu_{z_i}\|^2
+$$
+
+**Step 2.** For fixed centers the terms are independent across i. Nearest center minimizes each term, so reassignment cannot increase J.
+
+$$
+z_i^{\mathrm{new}}\in\arg\min_{j\in\{1,\ldots,K\}}\|x_i-\mu_j\|^2
+$$
+
+**Step 3.** Fix one nonempty group j of n_j points and expand squared vector loss.
+
+$$
+J_j(\mu_j)=\sum_{i:z_i=j}(x_i-\mu_j)^T(x_i-\mu_j)
+$$
+
+**Step 4.** Derivative of each squared displacement with respect to center is 2(center−point). Set sum to zero.
+
+$$
+\nabla_{\mu_j}J_j=2n_j\mu_j-2\sum_{i:z_i=j}x_i=0
+$$
+
+**Step 5.** Solve for mean; Hessian is positive definite for nonempty group so unique optimum. Empty groups need explicit policy.
+
+$$
+\mu_j^{\mathrm{new}}=\frac{1}{n_j}\sum_{i:z_i=j}x_i,\quad \nabla^2 J_j=2n_j I
+$$
+
+**Step 6.** Both updates minimize their block. Monotonic decrease does not imply global optimum because partitions and centers jointly are nonconvex.
+
+$$
+J(z^{t+1},\mu^{t+1})\le J(z^{t+1},\mu^t)\le J(z^t,\mu^t)
+$$
+
+**Step 7.** Original scalar points 0,2,8,10 with initial centers 0,10. Updated means 1 and 9 reduce inertia by four.
+
+$$
+J_{\mathrm{before}}=0+4+4+0=8,\quad J_{\mathrm{after}}=1+1+1+1=4
+$$
+
+## Solved numerical example
+Points (0,2,8,10), K=2 and centers (0,10) form groups (0,2),(8,10). Means become (1,9), reducing squared distance sum from 8 to 4; the next assignment leaves them unchanged.
+
+For the original scalar example, distances squared for point 2 are (4,64), so assign to cluster with center 0. Point 8 has (64,4), so assign to center 10. New means (0+2)/2=1 and (8+10)/2=9. Reassign point 2 with new squared distances (1,49), still cluster 0; point 8 distances (49,1), still cluster 1. Both means stay fixed. A test point 4 has distances squared 9 and 25, so its assignment is first center without re-fitting. Point 5 ties at 16 and 16, and a first-minimum index tie policy is deterministic but not scientifically superior. Duplicate initial centers may leave one empty; keeping its old value is defined but may leave fewer occupied groups.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+X = np.array([[0.],[2.],[8.],[10.]])
+centers = np.array([[0.],[10.]])
+history = []
+for _ in range(10):
+    distance = np.sum((X[:,None,:]-centers[None,:,:])**2,axis=2)
+    labels = distance.argmin(axis=1)
+    updated = centers.copy()
+    for j in range(2):
+        if np.any(labels==j):
+            updated[j] = X[labels==j].mean(axis=0)
+    history.append(np.sum((X-updated[labels])**2))
+    if np.allclose(updated,centers):
+        break
+    centers = updated
+np.testing.assert_allclose(updated.ravel(),[1.,9.])
+np.testing.assert_allclose(history[-1],4.)
+```
+
+**Code walkthrough.** Broadcasting intentionally forms all point-to-center distances. Assignment uses the feature-reduced squared distance, not per-coordinate argmin. The update preserves old centers for empty groups. Objective history and the known final means audit the complete tiny Lloyd loop rather than assuming convergence from iteration count.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Initialize scalar data, two centers and history.
+- Lines 5–7: Broadcast point-center displacement, sum features, choose nearest center.
+- Lines 8–11: Copy centers and compute means for nonempty member groups.
+- Lines 12–15: Track post-update objective and stop on tolerance, otherwise store update.
+- Lines 16–17: Verify expected means and inertia independently.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+Broadcast `X[:,None,:]-centers[None,:,:]` to (n,K,d), reduce feature axis 2 and take `argmin(axis=1)` to get n cluster IDs. Avoid taking argmin across feature coordinates. Boolean member mask selects rows before `mean(axis=0)`. Recompute nearest labels at the end before reporting final inertia or predicting new rows; if tolerance breaks early, labels can be inconsistent with updated centers unless recomputed. Naive broadcast requires O(nKd) temporary space; chunk or use squared norm plus dot product for large n with roundoff clipping where appropriate.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import StandardScaler
+from sklearn.cluster import KMeans
+X = StandardScaler().fit_transform(load_iris().data)
+model = KMeans(n_clusters=3,n_init=10,random_state=7).fit(X)
+np.testing.assert_allclose(model.inertia_,np.sum((X-model.cluster_centers_[model.labels_])**2))
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Load and standardize Iris for a geometry-only fit; no species targets.
+- Lines 6–7: Fit seeded multiple restarts and independently reconstruct inertia from assigned centers.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Implement predict-capable Lloyd iterations and compare cluster geometry
+
+Use two-dimensional synthetic blobs and the same initial centers in scratch and sklearn. Compare objective and partition; show initial and final assignments and a monotone inertia trace.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.cluster import KMeans
+from sklearn.datasets import make_blobs
+from sklearn.metrics import adjusted_rand_score
+X,_=make_blobs(n_samples=90,centers=[(-3,0),(0,3),(3,0)],cluster_std=.55,random_state=7)
+init=X[[0,1,2]].copy();centers=init.copy();hist=[];snapshots=[]
+def assign(A,C): return ((A[:,None,:]-C[None,:,:])**2).sum(axis=2).argmin(axis=1)
+for t in range(100):
+    labels=assign(X,centers);before=((X-centers[labels])**2).sum();updated=centers.copy()
+    for j in range(len(centers)):
+        if np.any(labels==j): updated[j]=X[labels==j].mean(axis=0)
+    after=((X-updated[labels])**2).sum();assert after<=before+1e-9
+    if hist: assert after<=hist[-1]+1e-9
+    hist.append(after);snapshots.append(updated.copy());stable=np.allclose(updated,centers,rtol=0,atol=1e-12);centers=updated
+    if stable: break
+labels=assign(X,centers);J=((X-centers[labels])**2).sum()
+lib=KMeans(n_clusters=3,init=init,n_init=1,tol=1e-12,max_iter=100,random_state=7).fit(X)
+np.testing.assert_allclose(J,lib.inertia_,rtol=1e-8);assert adjusted_rand_score(labels,lib.labels_)==1.
+query=np.array([[-2.8,0.],[.1,3.],[3.1,0.]]);pred=assign(query,centers);np.testing.assert_array_equal(pred,lib.predict(query))
+print(f'Iterations={len(hist)}; scratch inertia={J:.4f}; library inertia={lib.inertia_:.4f}; partition ARI=1.0')
+print('Query assignments:',pred.tolist(),'; occupied groups:',np.bincount(labels,minlength=3).tolist())
+fig,ax=plt.subplots(1,3,figsize=(11,3.7))
+for a,C,title in zip(ax[:2],[init,centers],['Initial assignment','Final assignment']):
+    a.scatter(*X.T,c=assign(X,C),cmap='viridis',vmin=0,vmax=2,s=13);a.scatter(*C.T,c='red',marker='X',s=95);a.set(xlabel='Feature 1',ylabel='Feature 2',title=title);a.set_aspect('equal')
+ax[2].plot(range(1,len(hist)+1),hist,'o-');ax[2].set(xlabel='Lloyd update',ylabel='Within-cluster SSE',title='Nonincreasing objective');fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–8: Generate synthetic geometry, retain fixed initialization, implement broadcast nearest-center assignment.
+- Lines 9–16: Alternate assignment and means, retain empty centers, assert both within-round and across-round monotonicity.
+- Lines 17–22: Recompute final assignments, compare actual library objective and permutation-invariant partition, validate frozen query prediction.
+- Lines 23–26: Plot initial/final assignment and objective on distinct axes.
+
+**Observed output in the recorded environment.**
+
+```text
+Iterations=5; scratch inertia=328.6993; library inertia=328.6993; partition ARI=1.0
+Query assignments: [0, 0, 1] ; occupied groups: [60, 11, 19]
+```
+
+The synthetic blobs are constructed, not observed classes; their true generation labels are intentionally discarded. Notice the final assignment merges the visibly separated left and upper clouds while splitting the right cloud: this fixed initialization gives a poor local solution despite monotone inertia and exact library parity. Try `init='k-means++', n_init=20` in the library and compare inertia at the same K and scale, without using generating labels. Matching scratch and library for one fixed initialization is not proof of equivalence for every empty-cluster policy, tolerance or tie. ARI compares two obtained partitions invariant to their ID numbering; the plot uses fixed color normalization. The red X markers are center coordinates, not data labels. For deployment, save fitted scaler/centroids and apply the same transformation to new rows.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare K-means initializations and scaling on Iris without supplying species during fitting. Report inertia and stability separately from a post hoc species audit.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Euclidean squared geometry must be meaningful and K must be feasible. A cluster mean need not represent a valid physical observation.
+
+## Advantages
+K-means is simple and fast for compact groups.
+
+## Limitations
+K-means is simple and fast for compact groups; nonconvex shapes, unequal densities and outliers can make its partition inappropriate.
+
+## Common mistakes
+Do not average cluster IDs, fit K-means without considering scaling or shape, assume label 0 is a meaningful category, take per-coordinate argmin, compute empty means, or confuse local convergence and global optimality.
+
+## Comparison with alternatives
+K-means is simple and fast for compact groups; nonconvex shapes, unequal densities and outliers can make its partition inappropriate. **Computational cost:** O(n K p) per dense Lloyd iteration; an n-by-K distance table can be avoided through batching.
+
+## Coding exercises
+Initialize both centers at zero. Hint: Inspect empty assignments under ties. Answer: The chosen tie rule may empty one cluster; test the explicit keep/reseed policy and do not silently compute an empty mean.
+
+## Mathematical exercises
+Why does replacing a center by a median not solve this objective? Hint: Match center estimator to loss. Answer: Means minimize squared Euclidean residuals; coordinate medians correspond to a different absolute-loss objective.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: one-cluster mean
+
+**Hint 1.** Points 1,4,7.
+
+**Hint 2.** Add and divide by three.
+
+**Worked solution.** Center=4, inertia=(1−4)^2+0+(7−4)^2=18. At center 5 it is 16+1+4=21, illustrating mean optimality.
+
+### 2. Calculation: one full Lloyd update
+
+**Hint 1.** Points 0,3,7,8; start at centers 0,8.
+
+**Hint 2.** Squared-distance comparisons split first two and last two.
+
+**Worked solution.** Means=1.5,7.5. Initial inertia=0+9+1+0=10; new inertia=2.25+2.25+.25+.25=5. Next assignments stay unchanged.
+
+### 3. Engineering: duplicate centers and arbitrary IDs
+
+**Hint 1.** Same two centers cause first-index tie rule to choose one.
+
+**Hint 2.** Check occupied group count and objective.
+
+**Worked solution.** Keep empty center only if policy accepts fewer effective groups, or reseed with a far point and recompute assignments; document convergence implications. Compare repeated runs by inertia at same K/scale and adjusted Rand agreement, not by raw ID equality.
+
+## Quiz with answer explanations
+Does convergence prove a global optimum?
+
+A: Yes
+
+B: No
+
+Answer: B. Alternating local minimization can settle at a local solution depending on initialization.
+
+## Real-world mini-project
+Compare K-means initializations and scaling on Iris without supplying species during fitting. Report inertia and stability separately from a post hoc species audit. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does convergence prove a global optimum? Answer: Alternating local minimization can settle at a local solution depending on initialization. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+K-means minimizes within-cluster squared Euclidean distance by alternating assignments and centroid updates. Its objective defines compact centroid geometry, not semantic categories. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Nearest assignment, nonempty arithmetic mean, repeat and record squared inertia. Freeze learned centers for prediction, compare restarts with same geometry, and treat semantic interpretation as a separate validation problem.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/clustering.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

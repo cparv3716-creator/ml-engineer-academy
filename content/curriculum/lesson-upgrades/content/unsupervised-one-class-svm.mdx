@@ -1,0 +1,325 @@
+---
+id: unsupervised-one-class-svm
+title: "One-Class SVM"
+status: published
+---
+
+# One-Class SVM
+
+## Introduction
+One-Class SVM learns a boundary around a reference distribution in feature space. Its nu parameter constrains the optimization geometry, not a guaranteed real-world anomaly rate.
+
+## Learning objectives
+- `unsupervised-one-class-svm-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `supervised-support-vector-machines-and-kernels`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+The kernel determines what support shapes can be represented.
+
+## Real-world motivation
+Compare nu/gamma settings on a declared Iris reference population plus explicitly constructed perturbations. Treat held-out species shift as a distribution change, not verified malicious or erroneous behavior.
+
+## Intuitive explanation
+Map normal-reference cases into a feature space and separate most of their mass from the origin, allowing controlled slack.
+
+Instead of learning a boundary between two labeled classes, One-Class SVM learns a region of support from a reference sample intended to represent ordinary behavior. A kernel lets it describe that region using similarities to reference observations rather than a straight line in original coordinates. New observations with sufficiently low support score fall outside the learned boundary. This is a geometric decision under a reference model, not a calibrated probability of being malicious, broken or abnormal.
+
+## Detailed theory
+The kernel determines what support shapes can be represented. With an RBF kernel, gamma controls locality and nu affects support/violations. Under standard nondegenerate conditions nu bounds training errors and support-vector fraction in specified directions; finite samples and ties need care. Reference contamination and deployment shift can invalidate the intended normality interpretation.
+
+The standard nu-One-Class SVM separates mapped reference observations from the origin with a hyperplane in feature space while permitting slack violations. The objective trades small squared weight norm, nonnegative slack penalty, and larger offset rho. A positive-semidefinite kernel K(x,z) equals an inner product in feature space. RBF kernel exp(−gamma times squared Euclidean distance) has gamma positive; larger gamma reduces similarity faster with distance and can make local fragmented support. sklearn `gamma=scale` uses 1/(d times fitted overall feature variance) when variance is nonzero, while `auto` uses 1/d. Fit feature scaling only on reference, because feature units change RBF geometry. Gamma, nu, sample size and contamination interact.
+
+The constrained dual has one alpha per training row, nonnegative, capped by 1/(nu n), summing to one. Only nonzero alphas contribute to the kernel expansion; they are support vectors. At a free alpha (strictly between zero and cap), complementary slackness yields equality with rho and zero slack. If no free support exists, recover a feasible offset interval from KKT bounds or use a documented solver policy; do not take mean of an empty array. Under standard assumptions and nondegenerate conditions nu gives an upper bound on fraction of training errors and lower bound on support-vector fraction; numerical tolerances, ties and boundary definitions matter. It does not guarantee future false-positive or anomaly prevalence. Some solver libraries expose scaled dual coefficients/offset relative to this normalized derivation; verify their documented score relation rather than demanding equality of raw alpha values. sklearn `decision_function` is score_samples minus offset, positive for inliers under default sign convention, negative for outliers.
+
+The source projected-gradient solver is a complete tiny convex quadratic example, not the production SVM solver. Its projection onto a capped simplex clips a shifted vector, using bisection to satisfy sum one. Kernel matrix storage is O(n²) in the explicit scratch approach; real training can be costly on large n. Reference contamination, changing normal population, scaling and poor hyperparameters affect usefulness. When only ordinary data are available, use separate reference-development calibration, reviewed challenge cases and a stated false-positive budget; keep final evaluation separate. Alternatives such as Isolation Forest or LOF have different support/density assumptions.
+
+## Mathematical formulation
+$\min_{w,\rho,\xi}\tfrac12\lVert w\rVert^2+(\nu n)^{-1}\sum_i\xi_i-\rho$, subject to $w^T\phi(x_i)\ge\rho-\xi_i$. Dual minimizes $\tfrac12\alpha^TK\alpha$ with $\sum_i\alpha_i=1$ and $0\le\alpha_i\le1/(\nu n)$.
+
+## Explanation of every symbol
+phi feature map, rho boundary offset, xi nonnegative slack, nu in (0,1], n training count, K kernel Gram matrix and alpha dual weights. Decision is kernel expansion minus rho.
+
+## Step-by-step derivation
+1. Introduce multipliers for reference-support constraints and slack nonnegativity.
+
+2. Stationarity gives w as the weighted feature sum, total alpha one, and the displayed upper bound.
+
+3. Substitute into the primal Lagrangian to obtain the capped-simplex quadratic dual.
+
+4. At free support vectors, rho equals the kernel expansion value; new cases with negative expansion-minus-rho fall outside the learned reference boundary.
+
+### Derive the normalized dual and decision boundary
+
+**Step 1.** w is feature-space hyperplane normal, rho offset, xi_i nonnegative slack, n reference rows and nu in (0,1]. C is slack penalty.
+
+$$
+\min_{w,\rho,\xi}\ \tfrac12\|w\|^2+C\sum_{i=1}^{n}\xi_i-\rho,\quad C=(\nu n)^{-1}
+$$
+
+**Step 2.** Each reference point should lie on support side of hyperplane up to slack. phi is kernel feature map.
+
+$$
+w^T\phi(x_i)-\rho+\xi_i\ge0,\quad\xi_i\ge0
+$$
+
+**Step 3.** Introduce nonnegative multipliers alpha and beta for the two inequalities. phi_i=phi(x_i).
+
+$$
+\mathcal L=\tfrac12\|w\|^2+C\sum_i\xi_i-\rho-\sum_i\alpha_i(w^T\phi_i-\rho+\xi_i)-\sum_i\beta_i\xi_i
+$$
+
+**Step 4.** Stationarity in w, rho and each slack yields feature expansion, total weight one and upper bound alpha_i at most C.
+
+$$
+w=\sum_i\alpha_i\phi_i,\quad \sum_i\alpha_i=1,\quad C-\alpha_i-\beta_i=0
+$$
+
+**Step 5.** Substitute stationarity into Lagrangian to obtain maximizing negative quadratic, equivalently minimizing positive quadratic. K_ij=kernel(x_i,x_j) is positive semidefinite.
+
+$$
+\min_{\alpha}\ \tfrac12\alpha^TK\alpha,\quad \sum_i\alpha_i=1,\quad 0\le\alpha_i\le C
+$$
+
+**Step 6.** Complementary slackness: beta positive forces zero slack; alpha positive forces support constraint tight. Recover rho from free support vectors when they exist.
+
+$$
+0<\alpha_i<C\ \Longrightarrow\ \beta_i>0,\ \xi_i=0,\ \rho=\sum_j\alpha_j K(x_j,x_i)
+$$
+
+**Step 7.** For RBF gamma positive, far queries have small similarity, so positive rho implies negative decision. The score is not a probability.
+
+$$
+f(x)=\sum_j\alpha_j K(x_j,x)-\rho,\quad K(x_j,x)=e^{-\gamma\|x_j-x\|^2}
+$$
+
+**Step 8.** Source tiny example starts with uniform weights; projection and optimization seek lower quadratic under the cap.
+
+$$
+n=3,\ \nu=1/2\ \Longrightarrow\ C=2/3,\quad \alpha=(1/3,1/3,1/3)\ \text{is feasible}
+$$
+
+## Solved numerical example
+For n=3 and nu=0.5, each alpha is capped at 2/3 and their sum must equal one. Uniform weights 1/3 are feasible. A distant query under an RBF kernel has near-zero similarity to all three points, so a positive learned rho gives a negative decision score.
+
+For source X=(−1,0,1) and RBF gamma=1, kernel matrix rows are (1,e^(−1),e^(−4)), (e^(−1),1,e^(−1)), (e^(−4),e^(−1),1). By symmetry let edge weights a and center weight 1−2a. A free solution equalizes all kernel expansions: edge a(1+e^(−4))+(1−2a)e^(−1) equals center 2a e^(−1)+(1−2a). Rearrange to get a=(1−e^(−1))/(3+e^(−4)−4e^(−1)), approximately .409. Center weight ≈.182, all within cap .667. Offset is the common expansion, approximately .483. At x=10 all kernel similarities are tiny; decision approximately −rho. The optimizer finds the feasible minimum, not maximum. At nu=1 each cap is 1/n and the sum constraint forces uniform weights; there may be no free support vector, so offset recovery must not average an empty set.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+X = np.array([-1.,0.,1.])
+K = np.exp(-(X[:,None]-X[None,:])**2)
+cap = 1/(.5*len(X))
+def project(v):
+    lo,hi = v.min()-cap,v.max()
+    for _ in range(70):
+        mid = (lo+hi)/2
+        if np.clip(v-mid,0,cap).sum()>1:
+            lo = mid
+        else:
+            hi = mid
+    return np.clip(v-(lo+hi)/2,0,cap)
+alpha = np.full(len(X),1/len(X))
+before = .5*alpha@K@alpha
+for _ in range(200):
+    alpha = project(alpha-.2*(K@alpha))
+np.testing.assert_allclose(alpha.sum(),1.)
+assert np.all((alpha>=0)&(alpha<=cap))
+assert .5*alpha@K@alpha <= before+1e-12
+free = (alpha>1e-6)&(alpha<cap-1e-6)
+rho = (K@alpha)[free].mean()
+assert np.exp(-(10-X)**2)@alpha-rho < 0
+```
+
+**Code walkthrough.** The scratch solver forms a tiny RBF Gram matrix and projects gradient steps onto the capped simplex. Bisection finds the common clipping shift while preserving total weight. Objective and feasibility checks audit the actual optimization. Free support vectors estimate rho, then a distant new query tests the decision convention; production solvers use more sophisticated methods.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Construct symmetric scalar RBF Gram matrix and normalized dual cap.
+- Lines 5–13: Implement bisection projection onto nonnegative capped simplex with sum one.
+- Lines 14–19: Start uniform, take projected-gradient updates, verify sum/cap and objective decrease.
+- Lines 20–23: Identify free supports, recover rho and verify distant query falls outside reference.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+For scalar reference points, broadcasting X[:,None]-X[None,:] gives an n-by-n difference matrix and RBF transformation gives a symmetric positive-semidefinite Gram matrix. The quadratic gradient is K@alpha when K symmetric. Projection of trial v solves nearest Euclidean vector on the capped simplex: clipping v minus a common shift into [0,C] yields candidate weights; bisection uses the monotone decreasing sum to find shift. The source verifies feasibility and decreased dual objective. The guided lab independently solves the symmetric three-point problem and compares it to projected gradient and a real native one-class support boundary on separate synthetic queries.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import OneClassSVM
+X = load_iris().data
+scale = StandardScaler().fit(X[:100])
+model = OneClassSVM(nu=.1,kernel='rbf',gamma='scale').fit(scale.transform(X[:100]))
+query = scale.transform(X[100:])
+np.testing.assert_allclose(model.decision_function(query),model.score_samples(query)-model.offset_[0])
+assert set(model.predict(query)).issubset({-1,1})
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Load actual sklearn OneClassSVM, fit training-only scaler on Iris reference.
+- Lines 6–9: Fit fixed RBF configuration, transform genuinely held-out rows, verify actual decision/offset identity and signs.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Solve tiny dual and visualize genuine one-class support boundaries
+
+Independently derive the symmetric optimum, verify a projected solver against it and check free-support KKT. Fit two native RBF configurations to a synthetic ordinary reference and evaluate on disjoint ordinary and remote challenge points.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.svm import OneClassSVM
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import roc_auc_score
+X=np.array([-1.,0.,1.]);K=np.exp(-(X[:,None]-X[None,:])**2);cap=2/3
+u=np.exp(-1);v=np.exp(-4);edge=(1-u)/(3+v-4*u);analytic=np.array([edge,1-2*edge,edge]);rho=(K@analytic).mean();np.testing.assert_allclose(K@analytic,rho)
+def project(v):
+    lo=v.min()-cap;hi=v.max()
+    for _ in range(60):
+        mid=(lo+hi)/2
+        if np.clip(v-mid,0,cap).sum()>1: lo=mid
+        else: hi=mid
+    return np.clip(v-(lo+hi)/2,0,cap)
+alpha=np.ones(3)/3
+for _ in range(500): alpha=project(alpha-.2*(K@alpha))
+np.testing.assert_allclose(alpha,analytic,atol=1e-8);assert np.exp(-(10-X)**2)@alpha-rho<0
+print('Normalized dual:',analytic.round(6).tolist(),f'; rho={rho:.6f}')
+rng=np.random.default_rng(7);ref=rng.normal(size=(160,2));ordinary=rng.normal(size=(60,2));theta=rng.uniform(0,2*np.pi,20);remote=4*np.column_stack([np.cos(theta),np.sin(theta)]);Q=np.vstack([ordinary,remote]);y=np.r_[np.zeros(len(ordinary),int),np.ones(len(remote),int)]
+sc=StandardScaler().fit(ref);R=sc.transform(ref);V=sc.transform(Q);grid=np.linspace(-4.5,4.5,150);gx,gy=np.meshgrid(grid,grid);G=sc.transform(np.column_stack([gx.ravel(),gy.ravel()]))
+fig,axes=plt.subplots(1,2,figsize=(9,4.5),sharex=True,sharey=True)
+for ax,gamma in zip(axes,[.1,2.]):
+    m=OneClassSVM(nu=.1,kernel='rbf',gamma=gamma).fit(R);d=m.decision_function(V);raw=m.score_samples(V);np.testing.assert_allclose(d,raw-m.offset_[0]);flags=m.predict(V)==-1
+    print(f'gamma={gamma}: support={len(m.support_)}; AUC={roc_auc_score(y,-raw):.4f}; flagged ordinary={flags[:len(ordinary)].sum()}; flagged remote={flags[len(ordinary):].sum()}')
+    Z=m.decision_function(G).reshape(gx.shape);ax.contour(gx,gy,Z,levels=[0],colors='black');ax.scatter(*ref.T,s=9,alpha=.25,label='Reference');ax.scatter(*ordinary.T,s=13,label='New ordinary');ax.scatter(*remote.T,s=24,marker='x',label='Remote');ax.set(title=f'gamma={gamma}; nu=.1',xlabel='Raw feature 1');ax.set_aspect('equal')
+axes[0].set_ylabel('Raw feature 2');axes[1].legend(fontsize=7,loc='upper right');fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–7: Set exact tiny kernel and independently solve equal-expansion stationary equation by symmetry.
+- Lines 8–15: Implement capped-simplex projection using monotone bisection; initialize feasible uniform weights.
+- Lines 16–18: Run projected gradient, verify analytic optimum, decision sign and actual fitted rho.
+- Lines 19–21: Generate disjoint synthetic normal/remote queries, fit scaler only on reference and prepare raw-space plotting grid.
+- Lines 22–26: Fit each native gamma, verify API score identity and compare ranking/flag counts; draw actual zero-level contour.
+
+**Observed output in the recorded environment.**
+
+```text
+Normalized dual: [0.408664, 0.182672, 0.408664] ; rho=0.483350
+gamma=0.1: support=18; AUC=1.0000; flagged ordinary=7; flagged remote=20
+gamma=2.0: support=64; AUC=0.9983; flagged ordinary=22; flagged remote=20
+```
+
+The tiny normalized dual solution is independently checked against the projected optimizer. In the native experiment, contours represent zero decision in raw coordinates after applying the same fitted scaling as queries. Black outlines are learned support boundaries, not probability contours. A higher gamma can create more localized regions. Remote points are known synthetic perturbations; ordinary flags are measured false positives only under this constructed definition. Neither nu=.1 nor observed fractions predict future population prevalence.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare nu/gamma settings on a declared Iris reference population plus explicitly constructed perturbations. Treat held-out species shift as a distribution change, not verified malicious or erroneous behavior.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Reference rows should represent the intended normal process, scaling must be frozen and the kernel must be valid. Learned scores are not anomaly probabilities.
+
+## Advantages
+Kernel boundaries capture nonlinear support.
+
+## Limitations
+Kernel boundaries capture nonlinear support; training can be expensive and contaminated reference data or poor gamma can produce unhelpful support. Isolation and local-density methods use different anomaly assumptions.
+
+## Common mistakes
+Avoid treating one-class support as calibrated probability, choosing gamma without scale consideration, recovering rho from an empty free-support set, interpreting raw solver coefficient scaling as normalized dual, or assuming nu equals deployment anomaly prevalence.
+
+## Comparison with alternatives
+Kernel boundaries capture nonlinear support; training can be expensive and contaminated reference data or poor gamma can produce unhelpful support. Isolation and local-density methods use different anomaly assumptions. **Computational cost:** Kernel storage can be O(n squared), with optimization often superlinear; queries evaluate support-vector similarities.
+
+## Coding exercises
+Increase gamma while holding all data fixed. Hint: RBF similarities decay more quickly with distance. Answer: The model can form more local fragmented support; validate rather than assuming a universally better anomaly boundary.
+
+## Mathematical exercises
+At nu=1, what dual weights satisfy the bounds? Hint: Each cap is 1/n and the weights sum to one. Answer: Every weight must equal 1/n, because any smaller weight would make the sum below one unless another violated its cap.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: cap and feasibility
+
+**Hint 1.** n=8, nu=.25.
+
+**Hint 2.** C=1/(nu n).
+
+**Worked solution.** Cap=.5. Uniform weights 1/8 are feasible. At least two weights must be nonzero to sum one, consistent with nu lower-bound intuition.
+
+### 2. Calculation: kernel decay
+
+**Hint 1.** Squared distance=4; compare gamma=.25 and 1.
+
+**Hint 2.** Exponent −gamma×4.
+
+**Worked solution.** K=exp(−1)≈.3679 versus exp(−4)≈.0183. Larger gamma reduces similarity faster.
+
+### 3. Engineering: offset without free supports
+
+**Hint 1.** At nu=1 all alpha are capped.
+
+**Hint 2.** Free support mask may be empty.
+
+**Worked solution.** Use KKT-compatible offset interval or solver policy instead of taking mean of empty free set. Fit reference-only and validate decision threshold on appropriate development data. Record score sign, scaling, nu/gamma and review capacity.
+
+## Quiz with answer explanations
+Is nu a calibrated deployment anomaly probability?
+
+A: Yes
+
+B: No
+
+Answer: B. It is an optimization parameter with training-bound interpretations under assumptions, not a verified future prevalence.
+
+## Real-world mini-project
+Compare nu/gamma settings on a declared Iris reference population plus explicitly constructed perturbations. Treat held-out species shift as a distribution change, not verified malicious or erroneous behavior. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Is nu a calibrated deployment anomaly probability? Answer: It is an optimization parameter with training-bound interpretations under assumptions, not a verified future prevalence. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+One-Class SVM learns a boundary around a reference distribution in feature space. Its nu parameter constrains the optimization geometry, not a guaranteed real-world anomaly rate. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Define reference support, map via valid kernel, solve capped-simplex dual, recover offset under KKT and score new observations with frozen scaling. Validate rankings and cutoff independently.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/outlier_detection.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

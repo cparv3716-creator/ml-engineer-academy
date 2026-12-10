@@ -309,3 +309,25 @@ Cumulative: 226 reviewed/improved/code/configuration/executed lessons, 154 mathe
 - Tests: pre-import curriculum suite 158 passed / 1 skipped; four focused curation/guard tests pass; frontend typecheck and lint pass. Full frontend unit run initially found one stale Backpropagation fallback test; the test now validates the actual authored sidecar against exact source lines.
 - Integration: reuse the existing frontend engine snapshot `8d74ba5`; no independently rebuilt renderer or backend changes. Legacy generators are blocked from overwriting a staged specialist snapshot. Independent teaching approval and optional native/GPU execution remain separate, pending states.
 - Pending: finish isolated execution, transactional apply with external rollback journal, final canonical tests/build and real production desktop/mobile checks before staging acceptance.
+
+
+## Four-author staging milestone 2 — 2026-12-10
+
+The transactional import applied 685 files after all 222 candidate lessons passed 1,234 isolated core checks and the trusted frontend interaction contract. Two hardware-dependent benchmark examples are explicitly optional; a display-only signed-zero normalization leaves Backpropagation training unchanged. Three fixture-dependent lessons now pass with the canonical synthetic CSV streamed into the disposable guest. Initial failures are retained as evidence.
+
+Canonical validation passes with 18 tracks / 54 modules / 285 IDs: 259 published, 26 planned. Exactly 33 new publications belong to ChatGPT 4's Ensembles, Unsupervised and Evaluation tracks. All 63 ChatGPT 3 lesson source hashes remain unchanged, including absent planned files. Prerequisites are unchanged. Strict compilation passes all 259 MDX lessons and 1,206 sidecar derivation steps. The external journal preserves pre-import bytes and supports drift-safe rollback.
+
+In development: final full suites, production build and production browser acceptance. Optional native/GPU/service examples and independent teaching/mathematical approval are not represented as passing execution or human review. No known remaining canonical identity, range or static compilation blocker at this checkpoint.
+
+
+## Four-author staging milestone 3 — production acceptance, 2026-12-10
+
+Completed the production build (296 routes), strict display-mode KaTeX validation (259 lessons / 1,206 sidecar steps), 1,234 isolated core checks, 161 curriculum tests and 417 frontend unit/component tests. Each suite has one documented skip. Frontend typecheck and lint pass. A local dependency junction initially blocked Turbopack; it was preserved under ignored dist/node_modules and a lockfile-exact local install succeeded without root configuration changes. A misplaced backup also caused a typecheck heap failure before its path was corrected; the final build passes.
+
+The first 28-session browser pass found two real mobile overflows in Model Monitoring. Reformatting its five tables into vertical cases preserves every label/value and code fence. All 12 core checks were replayed, compilation repeated, and the four monitoring viewport/theme sessions now pass. Final combined acceptance is 28/28 sessions with zero console errors. Actual intro/math screenshots and inspected contact sheets are retained. Backpropagation's original public coding question described MSE while the engine checked sigmoid/BCE; its stable ID now has matching instructions and a stable-sigmoid worked solution. The MSE MCQ now names its loss explicitly; its earlier worked lab remains in the lesson.
+
+The browser regression tests were updated to use actual sidecar titles/ranges, actual registered answers, the intended Python cell and scoped experiment controls. Initial stale-selector and paste-indentation failures are preserved in logs. Final regression replay passed all seven tests (2.7 minutes), including the actual registered stable-sigmoid answer through its public deterministic checker. The authored solution is tested in the actual browser checker rather than a replacement solution.
+
+The all-285 tracker distinguishes 259 source/code/sidecar-verified lessons, 222 specialist integrations and seven browser-tested lessons from independent review: independent teaching/mathematical approval remains pending. Optional native/GPU/service examples are not certified; a monitoring-specific experiment is still a frontend capability gap. ChatGPT 3's 63 sources and all backend infrastructure remain untouched. No push, merge or deployment.
+
+The opt-in generic importer isolation fixture also passed separately against the explicit local RepoDigest (one additional test); the original digest guard was preserved. Whitespace review retained 47 warnings from exact original code/output spacing and raw command logs, with zero unexpected prose issues. All seven final production regression tests pass.

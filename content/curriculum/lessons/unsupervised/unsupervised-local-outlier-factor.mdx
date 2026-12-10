@@ -1,0 +1,297 @@
+---
+id: unsupervised-local-outlier-factor
+title: "Local Outlier Factor"
+status: published
+---
+
+# Local Outlier Factor
+
+## Introduction
+Local Outlier Factor compares a point’s local reachability density with its neighbors’ densities. It can flag relative sparsity even when a global distance threshold would be misleading.
+
+## Learning objectives
+- `unsupervised-local-outlier-factor-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `unsupervised-distance-metrics`, `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Reachability uses the neighbor’s kth-distance, not the query’s own kth-distance.
+
+## Real-world motivation
+Compare LOF neighborhoods and global-distance anomaly rules on Iris plus controlled sparse points. Distinguish fitted-data outlier scores from new-row novelty evaluation and record neighbor-count sensitivity.
+
+## Intuitive explanation
+Ask whether a case is much less densely supported than nearby cases, using a distance floor to stabilize tiny within-group separations.
+
+A point in a sparse region is not necessarily suspicious if its neighbors are equally sparse. LOF asks whether a point's own local density is low relative to its neighboring densities. A single global distance threshold may overflag a legitimate sparse region, while LOF can highlight an isolated point within an otherwise dense group. The reachability-distance floor prevents tiny pairwise distances from making a density estimate excessively sensitive to a single very close neighbor.
+
+## Detailed theory
+Reachability uses the neighbor’s kth-distance, not the query’s own kth-distance. LOF near one suggests comparable local density, but finite small neighborhoods can differ even for ordinary points. Standard outlier fitting and novelty mode have distinct APIs; novelty scores should concern genuinely new rows.
+
+For each reference row, find k nearest other rows under the chosen metric. Its kth-neighbor distance describes local neighborhood scale. For a query p and neighbor o, reachability distance is max of raw d(p,o) and kth distance of o, not kth distance of p. This asymmetric quantity is deliberately not a metric. Local reachability density (LRD) is the reciprocal of the mean reachability distance across the query's neighbors. LOF is mean neighbor LRD divided by query LRD; one means similar local reachability densities, greater than one means relatively sparse, and less than one means relatively denser. It is a ratio, not a probability. The original LOF definition may include all distance ties at kth boundary and therefore use at least k neighbors; the source and sklearn teaching comparison use an exact-k selection with a tie/numerical policy. Duplicate points can cause zero mean reachability; the source defines a small floor. sklearn adds a small denominator stabilization, so exact equality is not expected in degenerate neighborhoods.
+
+In standard outlier mode, `negative_outlier_factor_` gives negative LOF-like training scores and `fit_predict` flags reference rows. For novelty detection instantiate with `novelty=True`, fit on reference rows and apply `score_samples`, `decision_function` or `predict` only to genuinely unseen rows. These new queries use the fixed training neighborhoods and reference LRDs; they do not change those neighborhoods. Novelty scoring on training rows can include the same reference row in a query neighborhood and is not the same as its fit-time factor. Smaller raw scores are more anomalous; offset defines the default threshold. K must be chosen relative to reference count and relevant density scales. Very small neighborhoods are noisy and very large ones can wash out locality; high-dimensional distances, repeated points, scaling and reference contamination matter. Report performance with known or reviewed cases separately from unsupervised relative scores.
+
+## Mathematical formulation
+$reach_k(p,o)=\max(kdist(o),d(p,o))$, $lrd_k(p)=1/mean_{o\in N_k(p)}reach_k(p,o)$, $LOF_k(p)=mean_{o\in N_k(p)}lrd_k(o)/lrd_k(p)$.
+
+## Explanation of every symbol
+p query, o neighbor, k neighborhood size, kdist(o) neighbor o’s kth-nearest distance and lrd inverse average reachability. The displayed teaching implementation fixes exactly k neighbors with a tie rule.
+
+## Step-by-step derivation
+1. Find each row’s neighbors and kth-distance while excluding itself.
+
+2. For each query-neighbor pair, floor raw distance by that neighbor’s kth-distance.
+
+3. Invert mean reachability to obtain local density.
+
+4. Compare average neighbor density to the query density; higher ratios indicate relative sparsity.
+
+### Compute local reachability and relative density ratios
+
+**Step 1.** p is query; o is a reference neighbor, o_(k) its kth nearest other reference row. Here exactly k rows with deterministic tie rule; for training exclude self.
+
+$$
+N_k(p)=\text{the }k\text{ nearest distinct reference rows to }p,\quad k\mathrm{dist}(o)=d(o,o_{(k)})
+$$
+
+**Step 2.** Neighbor o supplies the reachability floor. The direction matters; swapping p and o can change the value.
+
+$$
+\mathrm{reach}_k(p,o)=\max\{k\mathrm{dist}(o),d(p,o)\}
+$$
+
+**Step 3.** Average k reachability distances then invert; document stabilization if zero. Higher value means greater local reachability density.
+
+$$
+\mathrm{lrd}_k(p)=\left(\frac1k\sum_{o\in N_k(p)}\mathrm{reach}_k(p,o)\right)^{-1}
+$$
+
+**Step 4.** Compare average fixed reference density with query density. Equal densities give one.
+
+$$
+\mathrm{LOF}_k(p)=\frac{\frac1k\sum_{o\in N_k(p)}\mathrm{lrd}_k(o)}{\mathrm{lrd}_k(p)}
+$$
+
+**Step 5.** Source points 0,1,2,10 and k=2; 10 neighbors are 2 and 1. Their kth-distances 2 and 1 are smaller than raw 8,9.
+
+$$
+\mathrm{lrd}(10)=1/[(8+9)/2]=2/17
+$$
+
+**Step 6.** Point 2 uses neighbors 1 and 0; reachability floors 1 and 2. Point 1 uses 0 and 2, each with kth-distance two.
+
+$$
+\mathrm{lrd}(2)=1/[(1+2)/2]=2/3,\quad\mathrm{lrd}(1)=1/[(2+2)/2]=1/2
+$$
+
+**Step 7.** The last point is much less locally dense than its two reference neighbors. The ratio is not a probability.
+
+$$
+\mathrm{LOF}(10)=\frac{(2/3+1/2)/2}{2/17}=119/24\approx4.9583
+$$
+
+## Solved numerical example
+For points (0,1,2,10) and k=2, point 10 has reachability distances 8 and 9, so lrd=2/17. Its neighbors 2 and 1 have lrd 2/3 and 1/2. LOF is their average divided by 2/17, giving 119/24, approximately 4.9583.
+
+The source distance matrix (diagonal excluded) gives kth distances (2,1,2,9) at 0,1,2,10. At 0, neighbors 1 and 2 have reachability max(1,1)=1 and max(2,2)=2, giving LRD 2/3. At 1, both nearest neighbors have kth distance two, giving LRD 1/2. At 2, LRD 2/3 by symmetry. At 10, LRD 2/17. Then LOF(0)=((1/2+2/3)/2)/(2/3)=7/8; LOF(1)=((2/3+2/3)/2)/(1/2)=4/3; LOF(2)=7/8; LOF(10)=119/24. Even ordinary points can be above one because their local density is lower than neighbors. A hypothetical new point 11 with fixed training neighbors 10 and 2 has raw distances 1 and 9. Their reference kth distances are 9 and 2. Reachability distances are 9,9; new LRD=1/9. Its LOF is ((2/17+2/3)/2)/(1/9)=60/17≈3.5294. Reference densities remain frozen; do not recompute them with the new point included.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+X = np.array([0.,1.,2.,10.])
+D = np.abs(X[:,None]-X[None,:])
+np.fill_diagonal(D,np.inf)
+neighbors = np.argsort(D,axis=1,kind='stable')[:,:2]
+kdist = np.take_along_axis(D,neighbors,axis=1)[:,-1]
+reach = np.maximum(kdist[neighbors],np.take_along_axis(D,neighbors,axis=1))
+density = 1/np.maximum(reach.mean(axis=1),1e-12)
+lof = np.mean(density[neighbors]/density[:,None],axis=1)
+np.testing.assert_allclose(density[-1],2/17)
+np.testing.assert_allclose(lof[-1],119/24)
+```
+
+**Code walkthrough.** An infinite diagonal excludes self from nearest-neighbor ordering. Gathered kth-distances are indexed by neighbor, a common source of implementation mistakes. A small denominator floor defines duplicate handling for this toy. The final two independent fractions verify both density and relative-density ratio.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–6: Form scalar pairwise distances, exclude self and gather exact-k neighbors and reference kth distances.
+- Lines 7–9: Gather neighbor-specific floors, compute stable reciprocal local densities and ratios.
+- Lines 10–11: Verify isolated-point density and LOF exact fractions.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+With reference distance matrix D shape (n,n), fill its diagonal with infinity to exclude self before sorting. `neighbors` shape (n,k) indexes reference rows; `kdist[neighbors]` gathers the floor for each neighbor. `take_along_axis` gathers raw distances aligned to those same positions. Reduce axis 1 for mean reachability and broadcast query densities as shape (n,1) when dividing neighbor densities. For new queries use a (m,n) distance matrix without a fake diagonal mask: they are disjoint observations. The guided cell implements both settings explicitly and compares fit-time and unseen-query values with sklearn for a nondegenerate small fixture.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import StandardScaler
+from sklearn.neighbors import LocalOutlierFactor
+X = load_iris().data
+scale = StandardScaler().fit(X[:100])
+model = LocalOutlierFactor(n_neighbors=10,novelty=True).fit(scale.transform(X[:100]))
+score = model.score_samples(scale.transform(X[100:]))
+assert score.shape == (50,) and np.isfinite(score).all()
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Load Iris features and fit scaling only on first 100 reference rows.
+- Lines 6–8: Fit actual novelty-enabled LOF on transformed reference, score held-out rows and check shape/finite values.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Check frozen-reference novelty math and compare local density with global distance
+
+Reproduce every tiny LOF factor and a new query with an independent hand checkpoint. Then compare actual LOF novelty ranking against a global distance baseline on two synthetic normal-density regions and constructed sparse queries.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.neighbors import LocalOutlierFactor
+from sklearn.metrics import pairwise_distances, roc_auc_score
+A=np.array([[0.],[1.],[2.],[10.]]);k=2;D=pairwise_distances(A);np.fill_diagonal(D,np.inf)
+nb=np.argsort(D,axis=1,kind='stable')[:,:k];dist=np.take_along_axis(D,nb,axis=1);kd=dist[:,-1];lrd=1/np.maximum(kd[nb],dist).mean(1);lof=(lrd[nb]/lrd[:,None]).mean(1)
+np.testing.assert_allclose(lof,[7/8,4/3,7/8,119/24]);fit=LocalOutlierFactor(n_neighbors=2,novelty=True).fit(A);np.testing.assert_allclose(lof,-fit.negative_outlier_factor_,rtol=1e-8)
+Q=np.array([[11.]]);d=pairwise_distances(Q,A);nbq=np.argsort(d,axis=1)[:,:k];newlrd=1/np.maximum(kd[nbq],np.take_along_axis(d,nbq,axis=1)).mean(1);newlof=(lrd[nbq]/newlrd[:,None]).mean(1)
+np.testing.assert_allclose(newlof,60/17);np.testing.assert_allclose(newlof,-fit.score_samples(Q),rtol=1e-8);print('Fit LOF:',lof.round(5).tolist(),'; new 11:',newlof.round(5).tolist())
+rng=np.random.default_rng(7);dense=rng.normal([-2,0],.16,(150,2));sparse=rng.normal([2,0],.65,(150,2));ref=np.vstack([dense,sparse])
+ordinary=np.vstack([rng.normal([-2,0],.16,(45,2)),rng.normal([2,0],.65,(45,2))]);out=rng.normal([-2,1.0],.09,(15,2));queries=np.vstack([ordinary,out]);y=np.r_[np.zeros(len(ordinary),int),np.ones(len(out),int)]
+global_score=np.linalg.norm(queries-ref.mean(0),axis=1);print(f'Global distance AUC={roc_auc_score(y,global_score):.4f}')
+fig,ax=plt.subplots(1,2,figsize=(10,4));ax[0].scatter(*ref.T,s=9,alpha=.22,label='Reference');ax[0].scatter(*ordinary.T,s=13,label='New ordinary');ax[0].scatter(*out.T,marker='x',s=25,label='Constructed sparse');ax[0].set(xlabel='Feature 1',ylabel='Feature 2',title='Different local reference densities');ax[0].legend(fontsize=7)
+for k in [5,20,50]:
+    m=LocalOutlierFactor(n_neighbors=k,novelty=True,contamination=.05).fit(ref);score=-m.score_samples(queries);dec=m.decision_function(queries);np.testing.assert_allclose(dec,-score-m.offset_)
+    print(f'k={k}: AUC={roc_auc_score(y,score):.4f}; flagged ordinary={(dec[:len(ordinary)]<0).sum()}; flagged sparse={(dec[len(ordinary):]<0).sum()}')
+    ax[1].scatter(score[:len(ordinary)],np.full(len(ordinary),k)-1,s=9,alpha=.4,color='tab:blue');ax[1].scatter(score[len(ordinary):],np.full(len(out),k)+1,s=14,color='tab:red');ax[1].plot([-m.offset_,-m.offset_],[k-3,k+3],color='black')
+ax[1].set(xlabel='Negated novelty score (larger = stranger)',yticks=[5,20,50],ylabel='Neighbors k',title='Blue ordinary; red sparse; black cutoff');fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–7: Compute exact-k reference neighborhoods and LRD/LOF; compare all hand-known factors to actual fit-time scores.
+- Lines 8–9: Use frozen reference kth distances/LRD for new query 11 and check exact ratio versus sklearn novelty scoring.
+- Lines 10–13: Generate unequal-density synthetic regions and separate ordinary/sparse queries; define global distance comparator.
+- Lines 14–17: Fit LOF in novelty mode for each neighborhood, verify offset and compute actual labeled challenge diagnostics.
+- Lines 18–18: Plot high-is-anomalous scores and reference-derived cutoff, distinguish synthetic labels.
+
+**Observed output in the recorded environment.**
+
+```text
+Fit LOF: [0.875, 1.33333, 0.875, 4.95833] ; new 11: [3.52941]
+Global distance AUC=0.7504
+k=5: AUC=1.0000; flagged ordinary=7; flagged sparse=15
+k=20: AUC=1.0000; flagged ordinary=7; flagged sparse=15
+k=50: AUC=1.0000; flagged ordinary=9; flagged sparse=15
+```
+
+The tiny new-row result is 60/17, and the reference fit-time factors match within tolerance for this nondegenerate fixture. The synthetic sparse queries are constructed to be unusual relative to the dense left region; some globally distant ordinary right-region rows remain legitimate by construction. The global comparator is a simple distance-to-reference-mean baseline, not every possible global detector. AUC and flagged counts use known synthetic labels only for evaluation. Score differences across k reflect changed reference neighborhoods; no score is a calibrated probability.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare LOF neighborhoods and global-distance anomaly rules on Iris plus controlled sparse points. Distinguish fitted-data outlier scores from new-row novelty evaluation and record neighbor-count sensitivity.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Distance geometry and local sample support must be meaningful. Duplicate points, distance ties and sparse neighborhoods need a numerical policy.
+
+## Advantages
+LOF adapts to relative local density.
+
+## Limitations
+LOF adapts to relative local density; choosing k and scaling is consequential, and very small dense anomalous groups can hide one another.
+
+## Common mistakes
+Avoid flooring with query kth distance, including self in training neighborhoods, changing reference densities with each new query, dividing by zero duplicates, treating negative_outlier_factor_ as positive LOF, or selecting k using final test outcomes.
+
+## Comparison with alternatives
+LOF adapts to relative local density; choosing k and scaling is consequential, and very small dense anomalous groups can hide one another. **Computational cost:** Brute-force neighbors can cost O(n squared p); stored neighbor graphs can be smaller when efficient search works.
+
+## Coding exercises
+Replace the reachability floor with the query’s own kth-distance. Hint: You have changed the definition. Answer: Recompute and observe different ratios; it is not the original LOF formula even if dimensions and code run.
+
+## Mathematical exercises
+What does LOF equal if all involved local densities are equal? Hint: Every density ratio is one. Answer: Exactly one in the ideal calculation.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: reachability floor
+
+**Hint 1.** Raw distance 2, neighbor kth distance 5, query kth distance 3.
+
+**Hint 2.** Use neighbor scale.
+
+**Worked solution.** Reachability=max(5,2)=5, not three. This is asymmetric by construction.
+
+### 2. Calculation: relative sparsity
+
+**Hint 1.** Query reachability distances 4 and 6; neighbor LRDs .3 and .5.
+
+**Hint 2.** Query LRD=1/5=.2.
+
+**Worked solution.** LOF=(.3+.5)/2/.2=2. Its average neighbor density is twice its own.
+
+### 3. Engineering: score new transactions
+
+**Hint 1.** A reference-fitted default outlier estimator has no novelty prediction interface.
+
+**Hint 2.** Choose novelty mode before fit.
+
+**Worked solution.** Fit novelty=True on a frozen, permitted reference with stable scaling, then score genuinely unseen rows. Evaluate cutoff on reviewed development cases and final held-out data; do not compare training novelty scores to fit-time LOF as equivalent.
+
+## Quiz with answer explanations
+May novelty=True predictions on training rows be interpreted identically to fit-time LOF scores?
+
+A: Yes
+
+B: No
+
+Answer: B. Novelty scoring uses a different query-neighborhood setting; reserve it for new observations.
+
+## Real-world mini-project
+Compare LOF neighborhoods and global-distance anomaly rules on Iris plus controlled sparse points. Distinguish fitted-data outlier scores from new-row novelty evaluation and record neighbor-count sensitivity. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+May novelty=True predictions on training rows be interpreted identically to fit-time LOF scores? Answer: Novelty scoring uses a different query-neighborhood setting; reserve it for new observations. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Local Outlier Factor compares a point’s local reachability density with its neighbors’ densities. It can flag relative sparsity even when a global distance threshold would be misleading. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Compute reference neighbor distances, use neighbor-specific reachability floors, invert mean reachability, compare local density ratios. Distinguish fit-time and novelty APIs, choose k and threshold under relevant reference geometry.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/outlier_detection.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

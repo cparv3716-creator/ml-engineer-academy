@@ -1,61 +1,307 @@
 ---
 id: software-engineering-fastapi-and-pydantic
-title: "FastAPI and Pydantic: typed boundaries around trusted inference"
+title: "FastAPI and Pydantic"
 status: published
 ---
 
-# FastAPI and Pydantic: typed boundaries around trusted inference
-
-## Introduction
-FastAPI connects Python callables to HTTP routes, while Pydantic validates structured input and output models. Type annotations support tooling and runtime validation through those libraries, but ordinary Python hints alone do not enforce a request contract.
-
-## Learning objectives
-- `software-engineering-fastapi-and-pydantic-apply`: define bounded typed request/response models, separate inference from transport and test rejection paths locally.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `software-engineering-apis-and-rest`, `python-type-hints`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# FastAPI and Pydantic
 
-## Why the concept exists
-Handwritten request parsing is easy to make inconsistent. A typed schema centralizes field rules and lets a framework generate documentation, while custom validators capture domain constraints.
+## Put a typed boundary around trusted inference
 
-## Real-world motivation
-A prediction endpoint needs finite numeric features, a bounded batch and stable output names. A request containing strings, unexpected fields or the wrong feature width should fail before the model is invoked.
+A Python prediction function expects two numeric features. A network client might send a string, an extra field, a missing feature or a huge number. An ordinary annotation like `list[float]` does not enforce a runtime schema by itself. Pydantic validates and constructs typed data from inputs according to a configured policy. FastAPI uses Pydantic models and type annotations to interpret HTTP requests, route calls, serialize responses and generate OpenAPI descriptions. The model function should still be independent of the HTTP layer.
 
-## Intuitive explanation
-Pydantic is the checkpoint inspecting the package; FastAPI is the delivery counter routing it to a function. The model remains a separate trusted component with its own preprocessing and state.
+You will define request and response schemas, choose a strict or coercing policy intentionally, build a route, run actual in-process contract tests, and distinguish application validation from deployment security and capacity. Prerequisites: REST, functions, type hints and exceptions. These examples use Pydantic v2 and a compatible FastAPI/TestClient stack in a native Python environment.
 
-### Guided teaching lab
+## Architecture: validate before prediction
 
-Typed request models can reject malformed data before inference. Their coercion rules are part of the contract, so annotations alone do not mean strict types.
+```text
+HTTP request -> body limits / auth boundary -> schema validation
+                                                     |
+                                      invalid -> documented error
+                                                     |
+                                                    valid
+                                                     v
+                                          trusted pure predictor
+                                                     |
+                                            response validation
+                                                     v
+                                              HTTP response
+```
 
-## Detailed theory
-Pydantic may coerce some types unless configured otherwise; choose coercion deliberately rather than assuming every annotation is strict. Extra fields can be forbidden, numeric finiteness checked and collection lengths bounded. FastAPI derives request bodies from model annotations and serializes documented responses. Use application startup/lifespan for trusted model loading rather than loading on each request. async does not make CPU-bound model inference nonblocking by itself; execution placement and concurrency limits are separate design choices. Validation does not supply authentication, authorization or secure execution of arbitrary code. This lesson defines a standalone teaching example only and changes no repository API.
+FastAPI maps a method and path to a function. A Pydantic BaseModel represents a declared schema with fields, types, constraints and validators. It can coerce some input values under its default policies (for example certain numeric strings). Coercion is not inherently wrong, but must match the contract. Configure strictness explicitly, forbid unexpected fields when appropriate, and validate list length, finiteness, range, and semantic feature order. Type hints guide validation and tools, but arbitrary Python functions do not automatically enforce them.
 
-### Guided teaching lab
+Our teaching predictor uses two ordered features x0 and x1, finite numbers in [-1000,1000]. It returns the score
 
-The optional standalone FastAPI example declares bounds, forbids extras and checks finiteness. Pydantic may coerce values into floats under this configuration, while the scratch function explicitly rejects numeric strings. This intentional difference should be understood before choosing strictness. No repository API is changed.
+$$
+s=2x_0-x_1.
+$$
 
-## Mathematical formulation
-The teaching predictor is $s=2x_0-x_1$ for exactly two finite numeric features. Batch output length must equal batch input length under the stated whole-request policy. These invariants are independent of the web framework.
+With [2,3], s=4-3=1. With [3,2], s=6-2=4. The bound gives $|s|\leq2|x_0|+|x_1|\leq3000$, so these inputs cannot cause unbounded arithmetic. The score is not a probability. A wrong-length request must fail, not silently return zero. Define feature meanings and units outside the positional list too.
 
-## Explanation of every symbol
-x0 and x1 are ordered feature values, s the returned score and n batch size when batching is added. Model version identifies the prediction rule; schema version identifies the request/response interpretation.
+### Test a pure prediction function first
 
-## Step-by-step derivation
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def score(features):
+    if not isinstance(features, list) or len(features) != 2:
+        raise ValueError("two features required")
+    if any(type(v) not in (int, float) or not -1000 <= v <= 1000 for v in features):
+        raise ValueError("bounded numeric features required")
+    return float(2 * features[0] - features[1])
+
+print(score([2.0, 3.0]), score([3.0, 2.0]))
+for invalid in [[1.0], [float("nan"), 2.0], ["2", 3.0], [True, 3.0]]:
+    try:
+        score(invalid)
+    except ValueError:
+        print("rejected")
+    else:
+        raise AssertionError("invalid input accepted")
+```
+
+**Expected stdout:**
+
+```text
+1.0 4.0
+rejected
+rejected
+rejected
+rejected
+```
+
+The function handles shape and domain before arithmetic and explicitly rejects bool. The chained comparisons reject NaN and out-of-range values. Keeping this logic independent of the web service makes it testable in a batch or notebook.
+
+## Define typed schemas and a route
+
+In a project venv, install reviewed compatible versions of `fastapi`, `pydantic` (v2), `httpx`, and the ASGI server `uvicorn` if a local server exercise is required. Use the intended interpreter with `-m pip`; record and pin the tested versions according to project policy. The next example uses the installed FastAPI TestClient stack and no Uvicorn process. TestClient sends in-process ASGI requests, exercising routing, validation and response behavior without opening a public socket.
+
+We use `ConfigDict(extra="forbid")` to reject extra fields, a length-constrained list, and a before validator to check raw JSON-like values strictly. This policy accepts numeric ints and floats but rejects booleans and numeric strings. Pydantic then represents the numbers as floats. A bounded domain avoids overflow for this teaching formula. FastAPI validates body data before executing the route function. `response_model` documents and validates the response shape; its rules are not a substitute for a sound predictor.
+
+### Build and test a strict FastAPI endpoint
+
+**Requires:** fastapi, pydantic, httpx.
+
+**Runtime:** Native CPython, compatible FastAPI/Pydantic v2/TestClient stack; in-process ASGI only, not browser-verified.
+
+Runtime boundary: Optional native/framework environment: fastapi, pydantic. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+class PredictionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    features: list[float] = Field(min_length=2, max_length=2)
+
+    @field_validator("features", mode="before")
+    @classmethod
+    def check_raw_values(cls, values):
+        if not isinstance(values, list) or len(values) != 2:
+            raise ValueError("two features required")
+        if any(type(x) not in (int, float) or not -1000 <= x <= 1000 for x in values):
+            raise ValueError("bounded numeric features required")
+        return values
+
+class PredictionResponse(BaseModel):
+    score: float = Field(ge=-3000, le=3000, allow_inf_nan=False)
+    model_version: str
+
+app = FastAPI()
+calls = []
+
+@app.post("/v1/predictions", response_model=PredictionResponse)
+def predict(body: PredictionRequest):
+    calls.append("inference")
+    a, b = body.features
+    return PredictionResponse(score=2 * a - b, model_version="teaching-v1")
+
+with TestClient(app) as client:
+    valid = client.post("/v1/predictions", json={"features": [2, 3]})
+    print(valid.status_code, valid.json())
+    for payload in [{"features": [2]}, {"features": ["2", 3]},
+                    {"features": [True, 3]}, {"features": [1001, 0]},
+                    {"features": [2, 3], "debug": True}]:
+        rejected = client.post("/v1/predictions", json=payload)
+        print("rejected:", rejected.status_code)
+        assert rejected.status_code == 422
+    print("inference calls:", len(calls))
+    assert valid.status_code == 200 and valid.json()["score"] == 1.0
+    assert len(calls) == 1
+    print("OpenAPI route:", "/v1/predictions" in client.get("/openapi.json").json()["paths"])
+```
+
+**Expected stdout:**
+
+```text
+200 {'score': 1.0, 'model_version': 'teaching-v1'}
+rejected: 422
+rejected: 422
+rejected: 422
+rejected: 422
+rejected: 422
+inference calls: 1
+OpenAPI route: True
+```
+
+The request schema forbids extras and validates raw values before coercion. The response schema constrains the score. The POST route is called only for valid content. TestClient exercises a known success, five client-error cases and generated OpenAPI. The calls list is a small test instrument, not a concurrency-safe production metric. The schema does not establish authentication or real-world model accuracy.
+
+### Local application structure and manual development workflow
+
+Save the app definitions (imports, schemas, app and route, but not the TestClient test block) as `app.py` in a fresh approved practice project. Move the test block to a test file or runner. If the selected environment includes Uvicorn, start a development server bound only to the local loopback interface:
+
+```bash
+python -m uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+Then use the local OpenAPI documentation at `http://127.0.0.1:8000/docs` or an approved HTTP client to send the synthetic request. Stop the server when finished. This manual server workflow is an exercise, not executed in this authoring environment. Do not bind the lesson app publicly or send private inputs to it. It intentionally lacks production auth, body limits, monitoring and deployment controls.
+
+A real model should load trusted artifacts during application startup/lifespan rather than reloading for each request. Validate versions/schema and fail readiness if required state cannot load. Never unpickle untrusted model uploads. Use explicit resource limits, authentication and authorization, request timeouts, rate limits and safe errors. Validation is necessary but not a full security boundary. A synchronous `def` route may be offloaded by the framework according to its runtime; declaring `async def` does not make CPU-heavy inference nonblocking. An async function can block the event loop if it performs long synchronous work. Choose a measured execution strategy, worker count and bounded concurrency. Shared mutable state and model thread-safety need review.
+
+## Test coercion deliberately
+
+For a simple float field Pydantic v2 commonly accepts a numeric string under its default non-strict policy. Some strict policies reject it. The custom before validator above makes the chosen feature policy explicit rather than assuming every float annotation is strict. Use tests of the actual schema for the particular versions you install.
+
+### Compare default conversion with a strict numeric field
+
+**Requires:** pydantic.
+
+Runtime boundary: Optional native/framework environment: pydantic. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from pydantic import BaseModel, StrictFloat, ValidationError
+
+class Coercing(BaseModel):
+    value: float
+
+class Strict(BaseModel):
+    value: StrictFloat
+
+print(Coercing(value="2.5").value)
+try:
+    Strict(value="2.5")
+except ValidationError:
+    print("strict string rejected")
+else:
+    raise AssertionError("strict type accepted text")
+print(Strict(value=2.5).value)
+```
+
+**Expected stdout:**
+
+```text
+2.5
+strict string rejected
+2.5
+```
+
+The same input text is coerced under one policy and rejected under the other. A numeric input succeeds for the strict field. Do not generalize one field test to every type or JSON/Python validation mode; write cases for your actual schema.
+
+## Practice with full solutions
+
+### 1. Extra fields and inference safety
+
+A client sends valid features plus `debug: true`. What should happen under the strict request contract?
+
+**Solution.** `extra="forbid"` rejects the unknown field, typically with FastAPI status 422. It must not enable arbitrary debugging or code execution. The real TestClient lab tests this rejection and confirms inference was invoked only for the valid request. Authorization for legitimate administrative operations belongs in a separate reviewed policy.
+
+### 2. Bound a batch request
+
+Design a Pydantic model accepting one to ten rows of two bounded numeric features. Reject the entire request when any row fails. Preserve output order.
+
+### Worked batch schema solution
+
+**Requires:** pydantic.
+
+Runtime boundary: Optional native/framework environment: pydantic. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+class Row(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    features: list[float] = Field(min_length=2, max_length=2)
+
+    @field_validator("features", mode="before")
+    @classmethod
+    def check(cls, values):
+        if not isinstance(values, list) or len(values) != 2:
+            raise ValueError("two features required")
+        if any(type(x) not in (int, float) or not -1000 <= x <= 1000 for x in values):
+            raise ValueError("bounded numeric features required")
+        return values
+
+class Batch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rows: list[Row] = Field(min_length=1, max_length=10)
+
+valid = Batch(rows=[{"features": [2, 3]}, {"features": [3, 2]}])
+print([2 * row.features[0] - row.features[1] for row in valid.rows])
+try:
+    Batch(rows=[{"features": [2, 3]}, {"features": [1]}])
+except ValidationError:
+    print("whole batch rejected")
+```
+
+**Expected stdout:**
+
+```text
+[1.0, 4.0]
+whole batch rejected
+```
+
+Nested models validate each row; the outer list bounds the batch count. Computation occurs only after the entire Batch is constructed, so it does not silently drop malformed rows. A service must additionally bound the raw HTTP body and available computation.
+
+### 3. Diagnose an async inference bottleneck
+
+An async route runs a CPU-heavy pure Python prediction synchronously. Why might other requests stall?
+
+**Solution.** Async scheduling is cooperative; synchronous CPU work can occupy the event loop until it returns. Profile the workload, choose an appropriate sync/thread/process/device execution boundary, and bound concurrent work and memory. Conventional Python threads do not guarantee speedup for CPU-bound bytecode. Never infer production throughput from the tiny TestClient fixture.
+
+### 4. ML mini-project: standalone prediction service
+
+**Worked plan.** Use the pure function, strict request/response models and route above in a disposable project, with a compatible isolated dependency set. Add separate tests for missing field, extra field, wrong shape, string, bool, bounds, valid order and batch policy. Verify one correct response and that invalid requests never call inference. Document the model/schema versions, units, error contract, local start/stop instructions and actual execution evidence. Specify that authentication, artifact provenance, request-body limits, production concurrency, monitoring and deployment require additional work. Do not add any arbitrary code-execution endpoint.
+
+## Interview and revision
+
+- Type hints alone do not enforce request data; Pydantic applies a chosen runtime schema and conversion policy.
+- FastAPI routes validated requests and serializes response models; core inference should remain pure and separately testable.
+- TestClient provides local in-process HTTP/ASGI contract evidence, not deployment or throughput evidence.
+- Validate before inference; use strict bounds, documented error responses and explicit version/feature semantics.
+- Async syntax does not automatically make CPU work nonblocking; security and resource controls are separate.
+
+References: [FastAPI request bodies](https://fastapi.tiangolo.com/tutorial/body/), [FastAPI testing](https://fastapi.tiangolo.com/tutorial/testing/), [Pydantic strict mode](https://docs.pydantic.dev/latest/concepts/strict_mode/), [FastAPI lifespan](https://fastapi.tiangolo.com/advanced/events/).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-fastapi-and-pydantic-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Write and test a pure prediction function first. Define request validation for field presence, width, values and extras. Define a response model. Wrap the function with a route, then use an in-process test client to check successful serialization and invalid-input rejection. Test model invocation separately from schema behavior.
 
-## Solved numerical example
+### Solved numerical example
+
 Features [2,3] produce score one. A one-value list is invalid, as is a NaN input. Returning a 200 response with a default zero score would conceal those client errors.
 
 ### Guided teaching lab
 
 Features [2,3] yield one. The scratch validator rejects [1], [NaN,2] and ["2",3]. The optional TestClient checks a valid request and a one-feature validation error. That test opens no server socket and does not establish authentication or production concurrency.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Assumptions
+
+The service only executes trusted prediction code. The optional schema intentionally permits its default numeric coercions and rejects extra fields.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import math
@@ -69,160 +315,9 @@ for invalid in [[1.],[float('nan'),2.],['2',3.]]:
     else: raise AssertionError('invalid input accepted')
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import math` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Define `score(features)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 3: Test `len(features) != 2 or any((type(x) not in (int, float) or not math.isfinite(x) for x in features))` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 4: Return `2 * features[0] - features[1]` to the caller and stop this function call; later statements in this call do not run.
-- Line 5: Check the independently stated condition `score([2.0, 3.0]) == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Visit `[[1.0], [float('nan'), 2.0], ['2', 3.0]]` one item at a time, binding `invalid`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 7: Call `score` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 8: Handle the exception type named in this clause if it arose in the protected try suite. The indented handler runs only on that matching failure path.
-- Line 9: Raise `AssertionError('invalid input accepted')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 X=np.array([[2.,3.],[1.,1.]])
 assert X.ndim==2 and X.shape[1]==2 and np.isfinite(X).all()
 np.testing.assert_allclose(X@np.array([2.,-1.]),[1.,1.])
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `X`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Check the independently stated condition `X.ndim == 2 and X.shape[1] == 2 and np.isfinite(X).all()`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 4: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
-Requires FastAPI, Pydantic 2 and the test-client dependency stack in an isolated environment. No server socket is opened by TestClient.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-import math
-
-class Request(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    features: list[float] = Field(min_length=2, max_length=2)
-
-    @field_validator('features')
-    @classmethod
-    def finite(cls, values):
-        if not all((math.isfinite(x) for x in values)):
-            raise ValueError('finite')
-        return values
-
-class Response(BaseModel):
-    score: float
-app = FastAPI()
-
-@app.post('/predict', response_model=Response)
-def predict(body: Request):
-    return Response(score=2 * body.features[0] - body.features[1])
-with TestClient(app) as client:
-    assert client.post('/predict', json={'features': [2, 3]}).json() == {'score': 1.0}
-    assert client.post('/predict', json={'features': [2]}).status_code == 422
-```
-
-### Guided code walkthroughs
-
-**Optional framework example 1: read before executing.**
-
-- Line 1: Execute `from fastapi import FastAPI` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from fastapi.testclient import TestClient` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from pydantic import BaseModel, ConfigDict, Field, field_validator` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Execute `import math` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 6: Define class `Request` and its attribute/method behavior; constructing an object is a later operation.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `model_config`. Call `ConfigDict` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `features`. Call `Field` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 10: Evaluate this decorator expression as the definition executes. Decorators wrap or replace the newly defined callable/class; stacked decorators apply from the inside outward, separately from later calls.
-- Line 11: Evaluate this decorator expression as the definition executes. Decorators wrap or replace the newly defined callable/class; stacked decorators apply from the inside outward, separately from later calls.
-- Line 12: Define `finite(cls, values)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 13: Test `not all((math.isfinite(x) for x in values))` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 14: Raise `ValueError('finite')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-- Line 15: Return `values` to the caller and stop this function call; later statements in this call do not run.
-- Line 17: Define class `Response` and its attribute/method behavior; constructing an object is a later operation.
-- Line 18: Evaluate the right-hand side and assign it to the shown name(s) `score`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 19: Evaluate the right-hand side and assign it to the shown name(s) `app`. Call `FastAPI` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 21: Evaluate this decorator expression as the definition executes. Decorators wrap or replace the newly defined callable/class; stacked decorators apply from the inside outward, separately from later calls.
-- Line 22: Define `predict(body: Request)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 23: Return `Response(score=2 * body.features[0] - body.features[1])` to the caller and stop this function call; later statements in this call do not run.
-- Line 24: Enter the stated context manager, which owns resource or mode cleanup even when the body raises. The indented block uses that controlled scope.
-- Line 25: Check the independently stated condition `client.post('/predict', json={'features': [2, 3]}).json() == {'score': 1.0}`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 26: Check the independently stated condition `client.post('/predict', json={'features': [2]}).status_code == 422`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The executed pure validator rejects explicit malformed feature examples. The optional framework allows Pydantic's documented float conversion behavior; a stricter coercion policy would need corresponding model configuration and tests.
-
-## Visualization
-```text
-HTTP request -> Pydantic validation -> trusted predictor -> response model -> serialized response
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Pin compatible framework versions and test generated schemas and client behavior. Load trusted artifacts once, bound concurrency and include request/model IDs without logging sensitive feature values.
-
-## Assumptions
-The service only executes trusted prediction code. The optional schema intentionally permits its default numeric coercions and rejects extra fields.
-
-## Advantages
-Typed boundaries reduce repeated parsing and provide discoverable documentation. Pure inference remains testable independently of transport.
-
-## Limitations
-Schemas do not enforce business semantics automatically. Framework validation alone does not provide deployment isolation, authorization or CPU scheduling.
-
-## Common mistakes
-Assuming type hints alone validate, using async for heavy CPU work without a plan, loading untrusted pickle files and silently accepting extras or nonfinite values undermine reliability.
-
-### Guided teaching lab
-
-async does not by itself make CPU inference nonblocking. Model loading belongs in trusted lifecycle code. The optional framework example is syntax-checked, not claimed executed in core validation.
-
-## Comparison with alternatives
-Manual parsing is flexible but repetitive. Pydantic centralizes validation; FastAPI supplies HTTP integration. Batch jobs can reuse the pure predictor without either framework.
-
-## Coding exercises
-Forbid an extra field named debug. Answer: extra=forbid rejects it; verify the response is a validation error before inference. Do not use arbitrary request fields to control trusted execution.
-
-### Guided teaching lab
-
-Add unexpected debug to the optional request. Hint 1: inspect ConfigDict(extra="forbid"). Hint 2: inference should not see rejected extra fields. Worked solution: request validation returns an error rather than using debug to change execution. If numeric-string rejection is required too, configure and test strict fields explicitly instead of assuming float annotations do it.
-
-## Mathematical exercises
-Why can a list of two numbers still be invalid? Answer: values may be nonfinite, out of domain, reversed in feature order or inconsistent with units even when length is correct.
-
-## Quiz with answer explanations
-Does declaring an async route automatically move CPU-bound inference off the event loop? A: yes; B: no. Answer B. Concurrency and execution placement require explicit design.
-
-## Real-world mini-project
-Create the optional standalone prediction app in a learner directory. Deliver request/response schemas, in-process contract tests, malformed-input coverage and a README. Label framework execution accurately and do not connect arbitrary code execution to the API.
-
-## Interview questions
-Why separate inference from the route? Answer: reuse and independent testing. Why test coercion? Answer: runtime validators may accept conversions the author did not intend.
-
-## Revision summary
-FastAPI handles transport and Pydantic handles chosen validation rules. Trusted prediction, schema semantics and execution placement remain explicit responsibilities.
-
-## Further reading
-- [FastAPI request bodies](https://fastapi.tiangolo.com/tutorial/body/).
-- [Pydantic strict mode](https://docs.pydantic.dev/latest/concepts/strict_mode/).

@@ -1,5 +1,7 @@
 # Five-author coordinated integration plan
 
+> Historical preparation snapshot at `8f30591`. The subsequently authorized four-author staging phase is documented in [FOUR_AUTHOR_INTEGRATION_REPORT.md](FOUR_AUTHOR_INTEGRATION_REPORT.md). The original observations below remain preserved; they describe the earlier 189-delivery inbox.
+
 This is a preparation-only handoff. No author MDX, sidecar, example registry or
 publication metadata has been imported into the canonical curriculum. No author
 Python, supporting script, HTML asset or compiled MDX was executed. Keep the

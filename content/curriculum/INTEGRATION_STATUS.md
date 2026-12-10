@@ -1,3 +1,13 @@
+# Current four-author staging — 2026-12-10
+
+Tested content commit: `e7c9e326266326ec6f961d1a3c8049d1fc1fbd59` on `codex/four-author-staging`. Accepted 222 lessons from authors 1/2/4/5; 259 published and 26 planned across the unchanged 285-ID catalog. All 63 ChatGPT 3 sources remain untouched. No main merge, push, deployment or backend infrastructure change.
+
+Passed: 1,234 isolated core checks, strict compilation of 259 lessons and 1,206 sidecar equations, 161 curriculum tests plus one separately pinned isolation test, 417 frontend tests, typecheck/lint, production build (296 pages), seven production interaction tests and 28 desktop/mobile/light/dark sessions. Optional heavyweight examples and independent teaching approval remain explicitly outside these claims.
+
+See [the complete report](../../docs/curriculum/FOUR_AUTHOR_INTEGRATION_REPORT.md) for all 222 decisions, actual screenshots, failure/retest evidence, rollback instructions and remaining gaps. The historical milestones below are preserved.
+
+---
+
 # Current five-author intake checkpoint
 
 Preparation only: four original deliveries contain 189 unique lessons (53/52/29/55). No author content is imported and the canonical 226/59 publication split is unchanged. ChatGPT 3 source ZIP has been exported; ChatGPT 4 backend source verified separately. Await 63 + 33 completed improvements. See [complete handoff](../../docs/curriculum/FIVE_AUTHOR_INTEGRATION_PLAN.md) for all IDs, static blockers, evidence discrepancies, exact hashes and the coordinated all-five gate.

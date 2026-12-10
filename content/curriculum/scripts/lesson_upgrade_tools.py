@@ -79,6 +79,8 @@ def save_upgrade(lid,sections,blocks,walkthroughs,stage='pilot',math_status='com
 
 
 def refresh_examples():
+    from staged_content_guard import refuse_legacy_write
+    refuse_legacy_write(ROOT)
     if not INDEX.exists(): return
     for record in read_json(INDEX)['lessons']:
         path=ROOT/record['path']; source=path.read_text(encoding='utf-8')

@@ -58,7 +58,24 @@ def test_walkthroughs_cover_actual_python_fences_and_all_meaningful_lines():
 
 def test_manifest_and_publications_are_byte_identical_to_upgrade_baseline():
     result=subprocess.run(['git','show','a1ed20e:content/curriculum/manifest.json'],cwd=ROOT.parents[1],check=True,capture_output=True)
-    assert (ROOT/'manifest.json').read_bytes()==result.stdout
+    actual = read_json(ROOT/'manifest.json')
+    expected = json.loads(result.stdout)
+    staged = ROOT/'references/four-author-staging.json'
+    if staged.exists():
+        allowed = set(read_json(staged)['newPublications'])
+        assert len(allowed)==33
+        assert {lid.split('-')[0] for lid in allowed}=={'ensembles','unsupervised','evaluation'}
+        changed = set()
+        for track in expected['tracks']:
+            for module in track['modules']:
+                for lesson in module['lessons']:
+                    if lesson['id'] in allowed:
+                        assert lesson['status']=='planned'
+                        lesson['status']='published'; changed.add(lesson['id'])
+        assert changed==allowed
+        assert actual==expected
+    else:
+        assert (ROOT/'manifest.json').read_bytes()==result.stdout
 
 
 def test_tracker_does_not_confuse_authored_data_with_browser_evidence():

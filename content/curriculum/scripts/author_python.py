@@ -191,6 +191,8 @@ interview='What edge cases would you test before sharing a data-analysis functio
 
 
 def author():
+    from staged_content_guard import refuse_legacy_write
+    refuse_legacy_write(ROOT)
     manifest = build()
     lessons = {l['id']: l for t in manifest['tracks'] for m in t['modules'] for l in m['lessons']}
     examples, questions, exercises = [], [], []

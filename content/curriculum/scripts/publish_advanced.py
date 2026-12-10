@@ -15,6 +15,8 @@ EXISTING = {'deep-learning-backpropagation-and-chain-rule', 'nlp-generative-rag-
 
 
 def publish():
+    from staged_content_guard import refuse_legacy_write
+    refuse_legacy_write(ROOT)
     manifest = json.loads((ROOT/'manifest.json').read_text(encoding='utf-8'))
     examples, exercises, quizzes, records = [], [], [], []
     changed_tracks=[]

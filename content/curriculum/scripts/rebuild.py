@@ -12,6 +12,9 @@ from lesson_upgrade_tools import restore_sources,refresh_examples
 
 
 def rebuild():
+    from staged_content_guard import verify
+    if verify(ROOT):
+        return  # Immutable approved snapshot: validate rather than regenerate.
     author()
     restore_sources()
     register()

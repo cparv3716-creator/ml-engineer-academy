@@ -19,6 +19,10 @@ def build(root=ROOT, browser_path=None):
     nodes = catalog(root)
     upgrades = {r['id']: r for r in load(root / 'lesson-upgrades/index.json')['lessons']}
     executions = {r['lessonId']: r for r in load(root / 'references/lesson-upgrade-execution.json')['lessons']}
+    staged_path = root / 'references/four-author-acceptance.json'
+    staged = {r['lessonId']:r for r in load(staged_path)['lessons']} if staged_path.exists() else {}
+    staged_runs_path = root / 'references/four-author-execution.json'
+    staged_runs = {r['lessonId']:r for r in load(staged_runs_path)['lessons']} if staged_runs_path.exists() else {}
     evidence_file = root / 'quality-review-evidence.json'
     evidence = load(evidence_file) if evidence_file.exists() else {'reviews': []}
     reviews = evidence['reviews']
@@ -36,6 +40,11 @@ def build(root=ROOT, browser_path=None):
         upgrade, execution, review = upgrades.get(lid), executions.get(lid), review_by_id.get(lid)
         current_upgrade = bool(upgrade and upgrade['sourceSha256'] == source_hash)
         code_verified = bool(current_upgrade and execution and execution['sourceSha256'] == source_hash and set(execution['exampleIds']) == set(upgrade['exampleIds']))
+        author_row, author_run = staged.get(lid), staged_runs.get(lid)
+        specialist_current = bool(author_row and author_row['candidateSha256'] == source_hash)
+        if specialist_current:
+            actual = author_run.get('examples', []) if author_run else []
+            code_verified = bool(current_upgrade and author_run and author_run.get('passed') is True and author_run.get('sourceSha256') == source_hash and actual and all(x['passed'] for x in actual) and {x['id'] for x in actual} == set(upgrade['exampleIds']))
         structural = False
         authored_kinds = set()
         if sidecar_hash and source_hash:
@@ -60,9 +69,9 @@ def build(root=ROOT, browser_path=None):
         browser_accepted = scripted_passed and all(by_viewport[v].get('visualReviewPassed') is True for v in ('desktop', 'mobile')) and browser.get('productionBuildPassed') is True
         rows.append({'lessonId': lid, 'contentPublished': lesson['status'] == 'published', 'sourceSha256': source_hash,
                      'originalContentAvailable': source_hash is not None, 'codexUpgraded': current_upgrade,
-                     'specialistAuthorUpgraded': bool(review_valid and review.get('specialistAuthorUpgraded') is True and review.get('packageId')),
+                     'specialistAuthorUpgraded': bool(specialist_current or (review_valid and review.get('specialistAuthorUpgraded') is True and review.get('packageId'))),
                      'independentlyReviewed': independent, 'mathematicsVerified': mathematics,
-                     'codeVerified': code_verified, 'codeVerificationScope': ('reviewed specialist Docker registry' if specialist_run else 'trusted core registry; optional frameworks excluded') if code_verified else 'pending',
+                     'codeVerified': code_verified, 'codeVerificationScope': ('reviewed specialist Docker registry; optional examples excluded' if specialist_current or specialist_run else 'trusted core registry; optional frameworks excluded') if code_verified else 'pending',
                      'sidecarVerified': structural, 'sidecarVerificationScope': 'v1 structure and source line ranges; browser rendering separate' if structural else 'pending',
                      'browserTested': browser_tested, 'browserAcceptedDesktopAndMobile': browser_accepted,
                      'browserScriptedChecksPassedDesktopAndMobile': scripted_passed,
@@ -73,7 +82,7 @@ def build(root=ROOT, browser_path=None):
                      'codeWalkthroughAuthored': 'codeWalkthrough' in authored_kinds,
                      'interactiveConfigurationAuthored': bool(authored_kinds)})
     fields = ['contentPublished', 'originalContentAvailable', 'codexUpgraded', 'specialistAuthorUpgraded', 'independentlyReviewed', 'mathematicsVerified', 'codeVerified', 'sidecarVerified', 'browserTested', 'browserScriptedChecksPassedDesktopAndMobile', 'browserAcceptedDesktopAndMobile', 'teachingApproved', 'mathematicalWalkthroughAuthored', 'codeWalkthroughAuthored', 'interactiveConfigurationAuthored']
-    return {'schemaVersion': '1.0.0', 'baseline': '46e952a', 'scope': 'All catalog IDs. Historical Codex author review is not independent teaching approval. Browser evidence is engine/source/sidecar-specific and development-server-only while production is blocked.', 'summary': {'lessons': len(rows), **{field: sum(r[field] for r in rows) for field in fields}}, 'lessons': rows}
+    return {'schemaVersion': '1.0.0', 'baseline': '46e952a', 'scope': 'All catalog IDs. Historical Codex author review is not independent teaching approval. Browser evidence is engine/source/sidecar-specific; authored content and independent teaching approval remain separate.', 'summary': {'lessons': len(rows), **{field: sum(r[field] for r in rows) for field in fields}}, 'lessons': rows}
 
 
 if __name__ == '__main__':

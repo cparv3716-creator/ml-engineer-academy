@@ -8,11 +8,13 @@ from import_author_package import ROOT
 def test_all_ids_have_distinct_provenance_and_verification_states():
     tracker = build()
     assert tracker['summary']['lessons'] == 285
-    assert tracker['summary']['contentPublished'] == 226
-    assert tracker['summary']['codexUpgraded'] == 226
-    assert tracker['summary']['codeVerified'] == 226
-    assert tracker['summary']['sidecarVerified'] == 226
-    for field in ('specialistAuthorUpgraded', 'independentlyReviewed', 'mathematicsVerified', 'teachingApproved', 'browserTested'):
+    staged = (ROOT/'references/four-author-staging.json').exists()
+    assert tracker['summary']['contentPublished'] == (259 if staged else 226)
+    assert tracker['summary']['codexUpgraded'] == (259 if staged else 226)
+    assert tracker['summary']['codeVerified'] == (259 if staged else 226)
+    assert tracker['summary']['sidecarVerified'] == (259 if staged else 226)
+    assert tracker['summary']['specialistAuthorUpgraded'] == (222 if staged else 0)
+    for field in ( 'independentlyReviewed', 'mathematicsVerified', 'teachingApproved', 'browserTested'):
         assert tracker['summary'][field] == 0
     assert all(not r['teachingApproved'] for r in tracker['lessons'])
 

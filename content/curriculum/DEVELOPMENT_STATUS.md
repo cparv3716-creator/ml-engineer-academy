@@ -297,3 +297,15 @@ Completed published portfolio teaching around the real local capstone commands: 
 Completed computer/encoding/resource, process/environment, filesystem, CLI, editor/interpreter, notebook, hosted-runtime, Git, venv and packaging activities. Added concrete state diagrams and a precise debugger assignment-time correction. Current main was checked at e6a94cf and still contains 226 published / 59 planned entries. The 59 unfinished publications remain untouched and pending in the all-285 tracker.
 
 Cumulative: 226 reviewed/improved/code/configuration/executed lessons, 154 mathematical walkthroughs, five supported experiments, zero browser verifications. Passed: 94 tests, 226 MDX sources, 557 sidecar equations and trusted core examples. Recorded the nonsecret Python/package validation environment. Next: guarded refresh of earlier generated statement walkthroughs, preserving every code/data fence and the hand-authored reference, followed by final source-hashed execution and curriculum validation.
+
+
+## Four-author staging milestone 1 — 2026-12-10
+
+- Preserved preparation commit `8f30591`, upgrades at `46e952a`, original archives and all provenance; branch `codex/four-author-staging`.
+- Found the final ChatGPT 4 consolidated 62-lesson ZIP in Downloads and copied it byte-for-byte to the inbox. The older 29-lesson ZIP and 33-lesson source ZIP remain intact and are excluded as deliveries.
+- Prepared 222 external candidates: 53 + 52 + 62 + 55. Canonical lessons/manifest are still unchanged at this checkpoint; no ChatGPT 3 delivery is selected.
+- All 222 candidates pass static MDX/KaTeX and the actual trusted frontend sidecar contract. Prose repairs preserve incoming code bytes and fence order; retained worked reasoning, assessment objectives and regression labs supplement author sources.
+- Isolated Docker execution is in progress. Exact timing output is hardware-dependent; two observed benchmark discrepancies require explicit qualification, not replacement with fabricated expected values. Three lessons require the canonical CSV fixture in the disposable guest.
+- Tests: pre-import curriculum suite 158 passed / 1 skipped; four focused curation/guard tests pass; frontend typecheck and lint pass. Full frontend unit run initially found one stale Backpropagation fallback test; the test now validates the actual authored sidecar against exact source lines.
+- Integration: reuse the existing frontend engine snapshot `8d74ba5`; no independently rebuilt renderer or backend changes. Legacy generators are blocked from overwriting a staged specialist snapshot. Independent teaching approval and optional native/GPU execution remain separate, pending states.
+- Pending: finish isolated execution, transactional apply with external rollback journal, final canonical tests/build and real production desktop/mobile checks before staging acceptance.

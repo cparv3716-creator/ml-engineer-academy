@@ -209,6 +209,7 @@ def validate(execute=False, example_timeout=60):
     draft_examples, draft_questions, draft_count = check_drafts(nodes)
     pending_examples.extend(draft_examples)
     if execute:
+        assert not (ROOT/'references/four-author-staging.json').exists(), 'Specialist staging forbids host execution. Rerun execute_four_author_candidates.py in the isolated Docker environment; validate.py checks source-bound receipts separately.'
         with ExampleRunner(example_timeout) as runner:
             for item in pending_examples:
                 result = runner.run(item)

@@ -20,7 +20,7 @@ function staticLessonOnly() {
         throw new Error(`Unexpected executable MDX node ${node.type}: ${node.value ?? node.name ?? ''}`);
       }
       if (node.type === 'math' || node.type === 'inlineMath') {
-        katex.renderToString(node.value, {throwOnError:true,strict:'error',trust:false});
+        katex.renderToString(node.value, {throwOnError:true,strict:'error',trust:false,displayMode:node.type==='math'});
       }
       for (const child of node.children ?? []) visit(child);
     }
@@ -67,7 +67,7 @@ for(const file of interactionFiles.filter(name=>name.endsWith('.json'))) {
   for(const block of sidecar.blocks) {
     if(block.kind!=='derivation') continue;
     for(const step of block.steps) {
-      katex.renderToString(step.latex,{throwOnError:true,strict:'error'});
+      katex.renderToString(step.latex,{throwOnError:true,strict:'error',displayMode:true,trust:false});
       mathSteps++;
     }
   }

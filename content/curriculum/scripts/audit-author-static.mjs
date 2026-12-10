@@ -18,7 +18,7 @@ for(const item of items){
    if(n.type.startsWith('mdx'))row.errors.push('Executable MDX node: '+n.type);
    if(n.type==='math'||n.type==='inlineMath'){
     row.mathExpressions++;
-    try{katex.renderToString(n.value,{throwOnError:true,strict:'error',trust:false});}catch(e){row.errors.push('KaTeX: '+e.message);}
+    try{katex.renderToString(n.value,{throwOnError:true,strict:'error',trust:false,displayMode:n.type==='math'});}catch(e){row.errors.push('KaTeX: '+e.message);}
    }
    for(const c of n.children||[])visit(c);
   }visit(tree);
@@ -34,7 +34,7 @@ for(const item of items){
  }
  for(const b of item.sidecar?.blocks||[])if(b.kind==='derivation')for(const s of b.steps||[]){
   row.sidecarMathSteps++;
-  try{katex.renderToString(s.latex,{throwOnError:true,strict:'error',trust:false});}catch(e){row.errors.push('Sidecar KaTeX: '+e.message);}
+  try{katex.renderToString(s.latex,{throwOnError:true,strict:'error',trust:false,displayMode:true});}catch(e){row.errors.push('Sidecar KaTeX: '+e.message);}
  }
  results.push(row);
 }

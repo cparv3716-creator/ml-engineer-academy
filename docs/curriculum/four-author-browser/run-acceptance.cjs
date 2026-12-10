@@ -21,7 +21,7 @@ const selected = [
   ['supervised-simple-linear-regression', 'linear-regression'],
   ['deep-learning-backpropagation-and-chain-rule', 'single-neuron'],
   ['mlops-model-monitoring-data-drift-and-concept-drift', null],
-];
+].filter(([id]) => !process.env.LESSON_FILTER || id === process.env.LESSON_FILTER);
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const report = {schemaVersion:'1.0.0', origin, appRoot, engineSnapshot:'8d74ba5', baseline:'8f30591', mode:'production-server',productionBuildPassed:true,acceptanceScope:'accepted means production scripted checks only; independent teaching approval is separate',sessions:[]};
 fs.mkdirSync(output, {recursive:true});
@@ -129,4 +129,5 @@ async function check(row, key, action) {
       await context.close();
     }
   } finally {await browser.close();save();}
+  if(report.sessions.some(row=>!row.accepted))process.exitCode=1;
 })().catch(error=>{console.error(error);save();process.exitCode=1;});

@@ -116,6 +116,8 @@ def check_manifest(manifest, root=ROOT):
 def validate(execute=False, example_timeout=60):
     from validate_interactions import validate as validate_interaction_data
     interaction_report=validate_interaction_data()
+    from validate_four_author_receipts import validate as validate_isolated_receipts
+    validate_isolated_receipts()
     manifest = json.loads((ROOT/'manifest.json').read_text(encoding='utf-8'))
     nodes = check_manifest(manifest)
     assert {lid:l['prerequisites'] for lid,l in nodes.items()} == requirements(manifest['tracks']), 'prerequisite policy drift'

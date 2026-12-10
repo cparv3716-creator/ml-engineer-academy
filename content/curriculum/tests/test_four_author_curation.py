@@ -58,3 +58,18 @@ def test_candidate_apply_is_blocked_before_writes_when_execution_is_unavailable(
     save(tmp_path/'execution-results.json',{'lessons':[]})
     with pytest.raises(ValueError,match='exact four-author coverage'):
         metadata_plan(tmp_path)
+
+
+def test_staged_execution_receipt_rejects_fabricated_pass_boolean(monkeypatch):
+    import copy
+    import pytest
+    import validate_four_author_receipts as validation
+    from import_author_package import ROOT,load
+    path=ROOT/'references/four-author-execution.json'
+    if not path.exists():pytest.skip('specialist staging not applied')
+    receipt=copy.deepcopy(load(path))
+    receipt['lessons'][0]['examples'][0]['stdout']='fabricated output'
+    original=validation.load
+    monkeypatch.setattr(validation,'load',lambda candidate:receipt if candidate==path else original(candidate))
+    with pytest.raises(ValueError,match='exact output receipt drift'):
+        validation.validate()

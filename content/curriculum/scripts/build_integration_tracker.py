@@ -65,7 +65,7 @@ def build(root=ROOT, browser_path=None):
         current_sessions = [s for s in sessions if s['lessonId'] == lid and s.get('sourceSha256') == source_hash and s.get('sidecarSha256') == sidecar_hash]
         by_viewport = {s['viewport']: s for s in current_sessions}
         browser_tested = bool(current_sessions)
-        scripted_passed = all(v in by_viewport and by_viewport[v].get('accepted') is True for v in ('desktop', 'mobile'))
+        scripted_passed = bool(current_sessions) and all(s.get('accepted') is True for s in current_sessions) and all(v in by_viewport and by_viewport[v].get('accepted') is True for v in ('desktop', 'mobile'))
         browser_accepted = scripted_passed and all(by_viewport[v].get('visualReviewPassed') is True for v in ('desktop', 'mobile')) and browser.get('productionBuildPassed') is True
         rows.append({'lessonId': lid, 'contentPublished': lesson['status'] == 'published', 'sourceSha256': source_hash,
                      'originalContentAvailable': source_hash is not None, 'codexUpgraded': current_upgrade,

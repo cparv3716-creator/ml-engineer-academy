@@ -37,6 +37,31 @@ def reconcile(directory):
         row['candidateSha256']=digest(source.encode())
         row['examples']=[e for e in row['examples'] if e['id']!=example['id']]
         row['optionalExamples'].append({'fenceIndex':index,'codeSha256':digest(example['code'].encode()),'reason':reason,'independentlyExecuted':False,'observedNumericalEquivalence':True,'portableExactOutputValidated':False})
+    # IEEE signed zero is numerically equal, but not a portable textual result.
+    # Normalize only the displayed rounded bias, leaving training untouched.
+    row=next(r for r in plan['lessons'] if r['lessonId']=='deep-learning-backpropagation-and-chain-rule')
+    example=next(e for e in row['examples'] if e['fenceIndex']==6)
+    old_line='print("weights:", w.round(6), "bias:", round(float(b), 6))'
+    if old_line in example['code']:
+        new_lines='rounded_bias = round(float(b), 6)\ndisplay_bias = 0.0 if rounded_bias == 0.0 else rounded_bias\nprint("weights:", w.round(6), "bias:", display_bias)'
+        new_code=example['code'].replace(old_line,new_lines)
+        path=directory/'content/curriculum'/row['path'];source=path.read_text(encoding='utf-8')
+        require(source.count(example['code'])==1,'ambiguous training fixture')
+        source=source.replace(example['code'],new_code)
+        source+='\nDisplay reproducibility: the mini-project prints a rounded bias. IEEE floating-point can retain a negative sign on a value rounded to zero. `rounded_bias` preserves six-decimal rounding; `display_bias` prints zero without that sign. Neither assignment changes the trained parameter `b` or its gradients.\n'
+        path.write_text(source,encoding='utf-8',newline='\n')
+        row['codeReconciliations']=[{'fenceIndex':6,'beforeCodeSha256':digest(example['code'].encode()),'afterCodeSha256':digest(new_code.encode()),'reason':'Normalize IEEE signed zero for display only; leave model parameters and training unchanged'}]
+        example['code']=new_code;row['candidateSha256']=digest(source.encode())
+        side_path=directory/f"content/curriculum/interactions/{row['lessonId']}.json";side=load(side_path)
+        block=next(b for b in side['blocks'] if b.get('fenceIndex')==6)
+        block['steps']=[
+            {'lineStart':1,'lineEnd':9,'explanation':'Create the small training and held-out arrays, then initialize the two feature weights, scalar bias and learning rate. Training and test rows stay separate.'},
+            {'lineStart':11,'lineEnd':20,'explanation':'Define the stable sigmoid probability, mean binary cross entropy and analytical batch gradients. The residual is prediction probability minus label; average over training rows.'},
+            {'lineStart':21,'lineEnd':30,'explanation':'Perturb one weight or the bias in each direction. Central finite differences independently check the analytical gradient before training begins; allclose compares within a stated tolerance.'},
+            {'lineStart':31,'lineEnd':39,'explanation':'Repeat forward evaluation and gradient updates, reporting selected steps. Both weight and bias updates use gradients from the same parameter state. Held-out labels are used only for reporting accuracy and loss.'},
+            {'lineStart':40,'lineEnd':42,'explanation':'Round a display copy of the bias to six decimals, normalize signed zero for reproducible printing, and show the learned weights. The actual trained bias b is unchanged.'},
+        ]
+        save(side_path,side)
     save(directory/'candidates.json',plan)
     save(directory/'static-input.json',[{'key':r['lessonId'],'source':(directory/'content/curriculum'/r['path']).read_text(encoding='utf-8'),'sidecar':load(directory/f"content/curriculum/interactions/{r['lessonId']}.json")} for r in plan['lessons']])
 

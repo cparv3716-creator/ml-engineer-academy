@@ -75,6 +75,7 @@ def validate():
 
 
 def record_execution():
+    assert not (ROOT/"references/four-author-staging.json").exists(), "Use isolated Docker replay for staged specialist examples; host execution is forbidden."
     from validate import ExampleRunner
     index=read_json(INDEX); records=[]
     with ExampleRunner(300) as runner:

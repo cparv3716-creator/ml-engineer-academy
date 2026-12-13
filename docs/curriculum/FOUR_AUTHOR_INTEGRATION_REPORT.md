@@ -1,3 +1,5 @@
+> Historical checkpoint preserved. Current acceptance: [Final 285-lesson integration report](FINAL_285_INTEGRATION_REPORT.md).
+
 # Four-author integration report
 
 Tested staging content commit: **`e7c9e326266326ec6f961d1a3c8049d1fc1fbd59`** (`e7c9e32`). Branch: **`codex/four-author-staging`**. Date: 2026-12-10.

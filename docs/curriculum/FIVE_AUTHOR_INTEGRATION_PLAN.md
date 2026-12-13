@@ -1,3 +1,5 @@
+> Historical checkpoint preserved. Current acceptance: [Final 285-lesson integration report](FINAL_285_INTEGRATION_REPORT.md).
+
 # Five-author coordinated integration plan
 
 > Historical preparation snapshot at `8f30591`. The subsequently authorized four-author staging phase is documented in [FOUR_AUTHOR_INTEGRATION_REPORT.md](FOUR_AUTHOR_INTEGRATION_REPORT.md). The original observations below remain preserved; they describe the earlier 189-delivery inbox.

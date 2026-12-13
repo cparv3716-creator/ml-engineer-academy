@@ -43,4 +43,12 @@ CSS variables define light/dark surfaces, contrast and state colors. Responsive 
 
 ## Performance
 
-Monaco, Plotly, DuckDB and TypeScript load on demand. No runtime binaries are server-rendered. Route content is statically generated where possible. The current delivery includes 24 authored lesson files and the full roadmap metadata. Measure bundle sizes and lab memory on target mobile devices before a large curriculum rollout. Tests cover pure boundaries, learning components and browser workflows; they are not load/security certification.
+Monaco, Plotly, DuckDB and TypeScript load on demand. No runtime binaries are server-rendered. Route content is statically generated where possible. The current delivery includes 226 published lesson files and the full roadmap metadata. Measure bundle sizes and lab memory on target mobile devices before a large curriculum rollout. Tests cover pure boundaries, learning components and browser workflows; they are not load/security certification.
+
+## Interactive teaching engine
+
+All published lesson fences and question-bank entries use shared renderers, with optional strict `interactions/<lesson-id>.json` sidecars. `lesson-interactions.server.ts` validates sidecars and caches the server-side question bank. The client receives only the active lesson resources. Stable Markdown component identities and memoized parsing preserve edited source/output while local progress changes; the runtime provider is keyed by lesson ID.
+
+One active Monaco editor and at most one in-flight Python/SQL run are allowed per lesson. Python defaults to isolated globals while retaining package downloads; shared variables require an explicit session switch. Python/SQL runtimes expire after 90 seconds idle, terminate on navigation, and have 120-second execution deadlines. SQL is independent per run and does not claim interactive cancellation. Standard runtime objects and results remain local.
+
+The experiment registry uses numeric/string controls and approved functions only. Its 42 presets reuse 23 existing lab calculations; JSON cannot introduce JavaScript. Numerical feedback and deterministic coding checks are distinct from human self-review. Optional section views extend local version-1 progress without discarding notes, bookmarks or prior scores. See the interactive lesson contract and delivery report for exact scope and validation.

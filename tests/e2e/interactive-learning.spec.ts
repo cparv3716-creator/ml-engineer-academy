@@ -8,6 +8,7 @@ async function edit(page: Page, cell: Locator, code: string) {
   if (await open.count()) await open.click();
   await expect(cell.locator(".monaco-editor")).toBeVisible({ timeout: 30000 });
   const input = cell.getByRole("textbox", { name: /Editable source/ });
+  await input.focus();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.evaluate((text) => navigator.clipboard.writeText(text), code);
   // Permission changes can move focus. Refocus after writing the clipboard,
@@ -43,27 +44,46 @@ test("gold standard: actual editable Python, reset, math, neuron, walkthrough an
   await expect(cell.getByRole("log")).toContainText("Changed output: 9");
   await cell.getByRole("button", { name: "Reset code" }).click();
   await expect(cell.locator(".monaco-editor")).toContainText("import math");
-  const sidecar = JSON.parse(readFileSync(
-    path.join(process.env.CURRICULUM_TEST_ROOT || process.cwd(),
-      "content/curriculum/interactions/deep-learning-backpropagation-and-chain-rule.json"),
-    "utf8",
-  ));
-  const walk = sidecar.blocks.find((block: {kind: string; fenceIndex?: number}) =>
-    block.kind === "codeWalkthrough" && block.fenceIndex === 0);
+  const sidecar = JSON.parse(
+    readFileSync(
+      path.join(
+        process.env.CURRICULUM_TEST_ROOT || process.cwd(),
+        "content/curriculum/interactions/deep-learning-backpropagation-and-chain-rule.json",
+      ),
+      "utf8",
+    ),
+  );
+  const walk = sidecar.blocks.find(
+    (block: { kind: string; fenceIndex?: number }) =>
+      block.kind === "codeWalkthrough" && block.fenceIndex === 0,
+  );
   const walkthrough = cell.getByRole("region", { name: walk.title });
   await expect(
     walkthrough.locator('[data-highlighted="true"]').first(),
   ).toContainText("import math");
   await walkthrough.getByRole("button", { name: "Next explanation" }).click();
-  const originalSource = readFileSync(path.join(process.env.CURRICULUM_TEST_ROOT || process.cwd(),
-    "content/curriculum/lessons/deep-learning/deep-learning-backpropagation-and-chain-rule.mdx"), "utf8");
+  const originalSource = readFileSync(
+    path.join(
+      process.env.CURRICULUM_TEST_ROOT || process.cwd(),
+      "content/curriculum/lessons/deep-learning/deep-learning-backpropagation-and-chain-rule.mdx",
+    ),
+    "utf8",
+  );
   const firstCode = /```python\n([\s\S]*?)\n```/.exec(originalSource)![1];
   const nextStep = walk.steps[1];
-  const expectedLine = firstCode.split("\n").slice(nextStep.lineStart - 1, nextStep.lineEnd)
-    .find(line => line.trim())!;
-  await expect(walkthrough.locator('[data-highlighted="true"]').filter({hasText:expectedLine}).first())
-    .toBeVisible();
-  const derivation = sidecar.blocks.find((block: {kind: string}) => block.kind === "derivation");
+  const expectedLine = firstCode
+    .split("\n")
+    .slice(nextStep.lineStart - 1, nextStep.lineEnd)
+    .find((line) => line.trim())!;
+  await expect(
+    walkthrough
+      .locator('[data-highlighted="true"]')
+      .filter({ hasText: expectedLine })
+      .first(),
+  ).toBeVisible();
+  const derivation = sidecar.blocks.find(
+    (block: { kind: string }) => block.kind === "derivation",
+  );
   const math = page.getByRole("region", { name: derivation.title });
   await expect(math).toContainText(`Step 1 of ${derivation.steps.length}`);
   await math.getByRole("button", { name: "Next step", exact: true }).click();
@@ -81,11 +101,19 @@ test("gold standard: actual editable Python, reset, math, neuron, walkthrough an
   await expect(page.getByTestId("neuron-weight")).toHaveText("0.1000");
   await expect(page.getByTestId("neuron-loss")).toHaveText("0.5759");
   const quiz = page.locator('[data-question-id="backprop-quiz"]');
-  const banks = path.join(process.env.CURRICULUM_TEST_ROOT || process.cwd(), "content/curriculum/quizzes");
-  const registeredQuestions = readdirSync(banks).filter(file => file.endsWith(".json")).flatMap(file => {
-    const data = JSON.parse(readFileSync(path.join(banks,file),"utf8")); return Array.isArray(data) ? data : [];
-  });
-  const actualQuestion = registeredQuestions.find(question => question.id === "backprop-quiz");
+  const banks = path.join(
+    process.env.CURRICULUM_TEST_ROOT || process.cwd(),
+    "content/curriculum/quizzes",
+  );
+  const registeredQuestions = readdirSync(banks)
+    .filter((file) => file.endsWith(".json"))
+    .flatMap((file) => {
+      const data = JSON.parse(readFileSync(path.join(banks, file), "utf8"));
+      return Array.isArray(data) ? data : [];
+    });
+  const actualQuestion = registeredQuestions.find(
+    (question) => question.id === "backprop-quiz",
+  );
   expect(actualQuestion).toBeDefined();
   await quiz.getByRole("radio").nth(actualQuestion.correctOption).check();
   await quiz.getByRole("button", { name: "Check answer" }).click();
@@ -95,7 +123,8 @@ test("gold standard: actual editable Python, reset, math, neuron, walkthrough an
   await edit(
     page,
     editor,
-    registeredQuestions.find(question => question.id === "backprop-coding").answer,
+    registeredQuestions.find((question) => question.id === "backprop-coding")
+      .answer,
   );
   await editor
     .getByRole("button", { name: "Run deterministic checks" })
@@ -210,7 +239,12 @@ test("universal experiment selector executes actual DuckDB SQL and rejects nativ
       timeout: 150000,
     });
   }
-  const cell = page.locator('.inline-playground').filter({has:page.getByRole("button",{name:"Run Python",exact:true})}).first();
+  const cell = page
+    .locator(".inline-playground")
+    .filter({
+      has: page.getByRole("button", { name: "Run Python", exact: true }),
+    })
+    .first();
   await edit(page, cell, "import torch\nprint(torch.cuda.is_available())");
   await expect(
     cell.getByRole("button", { name: "Run Python", exact: true }),
@@ -260,11 +294,17 @@ test("registered teaching models expose working controls and render without brow
   await page
     .getByLabel("Activation: 0 sigmoid, 1 ReLU, 2 tanh, 3 softplus")
     .fill("1");
-  await expect(page.locator('.registered-experiment[data-preset="activation-functions"] .calculation-results')).toContainText("ReLU");
+  await expect(
+    page.locator(
+      '.registered-experiment[data-preset="activation-functions"] .calculation-results',
+    ),
+  ).toContainText("ReLU");
   await selector.selectOption("learning-rate");
-  await expect(page.locator('.registered-experiment[data-preset="learning-rate"] .calculation-results')).toContainText(
-    "Learning rate: 0.100",
-  );
+  await expect(
+    page.locator(
+      '.registered-experiment[data-preset="learning-rate"] .calculation-results',
+    ),
+  ).toContainText("Learning rate: 0.100");
   const ids = await selector
     .locator("option")
     .evaluateAll((options) =>
@@ -272,12 +312,17 @@ test("registered teaching models expose working controls and render without brow
     );
   for (const id of ids) {
     await selector.selectOption(id);
-    await expect(page.locator(`.registered-experiment[data-preset="${id}"]`).last()).toHaveAttribute(
-      "data-preset",
-      id,
-    );
+    await expect(
+      page.locator(`.registered-experiment[data-preset="${id}"]`).last(),
+    ).toHaveAttribute("data-preset", id);
     if (!["single-neuron", "sql-operations"].includes(id))
-      await expect(page.locator(`.registered-experiment[data-preset="${id}"] .js-plotly-plot`).last()).toBeVisible({
+      await expect(
+        page
+          .locator(
+            `.registered-experiment[data-preset="${id}"] .js-plotly-plot`,
+          )
+          .last(),
+      ).toBeVisible({
         timeout: 30000,
       });
   }

@@ -367,3 +367,17 @@ Acceptance complete: 285 published lessons, zero planned/draft/missing files, no
 Completed tests: 166 curriculum tests, 444 frontend tests (one optional HTTP-simulation skip), TypeScript, ESLint, production build (322 pages), strict MDX (285 lessons), strict sidecar KaTeX (1,649 steps), seven production interaction regression tests. Fresh Docker replay passed 348 final-author core examples; 1,234 earlier core receipts remain source-bound and unchanged. Three final-author optional examples remain uncertified. No frontend/backend infrastructure changes, push, main merge or deployment.
 
 Integration requirements: coordinator review and release approval remain external. Recovery journals support amendment-first, initial-transaction-second rollback. All 285 lesson IDs are tracked separately from optional examples, project/assessment publication and independent peer review. The final report is committed separately from the tested content.
+
+
+## Main reconciliation milestone 1 — 2026-12-13
+
+Preserved original staging HEAD and created the requested backup before merging fetched `origin/main` (`cff35eb`). Resolved only the two test conflicts semantically: actual current sidecars/questions/solutions and exact ranges coexist with frontend companion/fallback and browser behavior coverage. The 285 lesson/sidecar pairs, manifest, prerequisites and provenance remain unchanged. The inbox is read-only, hash-checked and untracked; frontend/backend/DSA implementation trees match main.
+
+Passed so far: canonical validation, all 166 curriculum tests with the pinned Docker fixture, strict compilation of 285 lessons / 1,649 sidecar math steps, and production build (322 pages). In development: final parameterized unit-test replay, TypeScript/lint replay, production browser acceptance, merge commit and explicitly authorized staging push/PR. No validator has been weakened. Initial test fixture failures are retained in logs. No main push, PR merge or deployment.
+
+
+## Main reconciliation milestone 2 — acceptance complete, 2026-12-13
+
+All checks now pass: 166 curriculum tests with pinned isolation fixture, 733 frontend tests (one optional HTTP-simulation skip), TypeScript/ESLint, strict MDX (285 lessons) and KaTeX (1,649 sidecar steps), production build (322 pages), seven production interaction tests and 44/44 representative sessions across 11 lessons / two viewports / two themes. No captured browser console errors. The completed desktop-light checkpoint was preserved before bounded viewport sharding; the final source/hash/assertion/screenshot union passed. Two fresh captures were visually inspected separately; independent academic review remains pending.
+
+Completed semantic conflict reconciliation, canonical/provenance preservation and reproducible command documentation. Known limitations remain optional heavyweight runtimes, unconfigured HTTP simulation, generic build-path KaTeX warnings and independent academic/teaching approval. Next: final Git review, explicit two-parent merge commit, authorized staging push and draft PR. Do not push main, merge the PR or deploy. The inbox remains untracked and hash-identical. No backend or DSA worktree changes.

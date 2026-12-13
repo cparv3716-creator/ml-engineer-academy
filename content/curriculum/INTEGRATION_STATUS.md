@@ -1,3 +1,13 @@
+# GitHub main reconciliation — 2026-12-13
+
+`codex/four-author-staging` reconciles original staging `2301fbc` with fetched main `cff35eb`, preserving `9f5c0ed` and all 285 accepted lesson/sidecar pairs. The requested backup preserves the original staging HEAD. All 285 lessons remain published with no missing files, duplicates, broken prerequisites or invalid sidecars.
+
+Revalidation passed: 166 curriculum tests, 733 frontend tests (one optional HTTP-simulation skip), TypeScript, ESLint, strict compilation of 285 lessons / 1,649 sidecar math steps, production build (322 pages), seven production interaction tests and 44 representative desktop/mobile/light/dark sessions with zero captured console errors. Optional heavy examples and independent academic review remain outside certification.
+
+The user explicitly authorized pushing this staging branch and creating a PR. See [reconciliation acceptance](../../docs/curriculum/MAIN_SYNC_PUBLICATION_REPORT.md) and the PR/completion report for the merge SHA and remote publication confirmation. No main push, PR merge or deployment. The untracked inbox is hash-verified, excluded from Git and unchanged. Historical checkpoints below remain intact.
+
+---
+
 # Final five-author staging — 2026-12-13
 
 Tested content commit: `9f5c0edf1f2520efc6cdef2d7e319df36c4df6b0` on `codex/four-author-staging`. All 285 lessons are published; zero planned lessons, missing files, duplicate IDs, broken prerequisites or invalid sidecars. The prior 222 lesson/sidecar pairs remain byte-identical. ChatGPT 3 contributes 63 reconciled lessons, including the final 26 publications.

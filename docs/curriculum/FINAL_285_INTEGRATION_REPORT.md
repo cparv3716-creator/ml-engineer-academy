@@ -364,3 +364,37 @@ Every row below is published. Source/sidecar hashes, prerequisite arrays and mod
 | `portfolio-ml-system-design` | portfolio | agent-04 | 7 | Preserved publication |
 | `portfolio-interview-questions` | portfolio | agent-04 | 10 | Preserved publication |
 | `portfolio-resume-projects-and-github-portfolio` | portfolio | agent-04 | 6 | Preserved publication |
+
+
+## Reproduce validation after reconciling GitHub main
+
+The 2026-12-13 user instruction authorizes merging `origin/main` into the staging branch, pushing that branch and creating a PR. Earlier no-push statements above describe the original checkpoint. The separate [main reconciliation report](MAIN_SYNC_PUBLICATION_REPORT.md) records the new verification and preservation evidence.
+
+From `C:/Users/hp/projects/ml-ea-int-curriculum` in PowerShell:
+
+```powershell
+$env:AUTHOR_TEST_IMAGE='mlea-curriculum-review@sha256:fbf3372fe7b75e5c1f5888116223c7154aa0ed773d20651f235420a75ab887fd'
+python content/curriculum/scripts/validate.py
+python -m pytest content/curriculum/tests -q
+npm test
+npm run typecheck
+npm run lint
+npm --prefix content/curriculum run check:mdx
+npm run build
+```
+
+The strict MDX command also validates every sidecar derivation with strict KaTeX. Validation verifies all source-bound execution receipts; do not use host `--execute` for imported author code. The isolation test requires the explicit local image RepoDigest above. Optional HTTP simulation and heavyweight runtimes are separately qualified.
+
+After a successful production build, start the production server in another terminal, then run:
+
+```powershell
+npm run start -- --hostname 127.0.0.1 --port 3229
+# In a second terminal:
+npx playwright test --config docs/curriculum/final-285-browser/playwright.config.ts
+node docs/curriculum/main-sync-browser/run-acceptance.cjs C:/Users/hp/projects/ml-ea-int-curriculum http://127.0.0.1:3229 docs/curriculum/main-sync-browser/evidence
+```
+
+The new browser evidence directory is separate from the historical final-author evidence. The harness's accepted state covers its explicitly recorded scripted checks, not independent academic approval or execution of all optional code.
+
+
+For bounded parallel replay, `VIEWPORT_FILTER` accepts `desktop-light`, `desktop-dark`, `mobile-light` or `mobile-dark`. Use a distinct output subdirectory per viewport, at most two active processes, and validate the union as 44 unique source/sidecar-bound sessions. The reconciliation retained a completed serial checkpoint before splitting viewport work; no in-flight session was counted as passing.

@@ -1,0 +1,277 @@
+---
+id: preprocessing-target-encoding
+title: "Target encoding"
+status: published
+---
+
+Required lesson IDs: `preprocessing-label-ordinal-and-one-hot-encoding`, `evaluation-cross-validation`.
+
+# Target encoding
+
+Suppose a marketplace has thousands of product categories and we want to predict whether a purchase will be returned. One-hot encoding may create thousands of columns. Target encoding replaces a category with a statistic derived from **past training outcomes**, such as an estimated return probability. Its compact representation can be useful for high-cardinality categories. It is also a direct route to target leakage if a row's own label is allowed to influence its input.
+
+## Learning objectives
+
+- Derive smoothed category means and interpret prior strength and rare-category shrinkage.
+- Distinguish full-fit inference mappings from out-of-fold training encodings.
+- Implement an explicit fold-excluded prior and category count.
+- Use a pipeline and nested boundaries; handle unknowns and temporal/grouped data safely.
+
+**Prerequisites:** Label, ordinal and one-hot encoding; cross-validation. A fold is a subset held out from fitting. For regression use a numerical target; for binary classification use indicators 0/1 so their mean is a fraction. Multiclass encoding can use a separate conditional statistic per class, rather than averaging arbitrary class numbers.
+
+## The estimator and its shrinkage
+
+For training category $c$, let $n_c$ count training rows with this category, $s_c=\sum_{i:C_i=c}y_i$ sum their targets, and $\mu=\frac1n\sum_i y_i$ be the training prior. For smoothing strength $\alpha>0$ define
+
+$$T(c)=\frac{s_c+\alpha\mu}{n_c+\alpha}.$$
+
+The numerator is observed category target sum plus $\alpha$ prior-weighted pseudo-observations; the denominator counts their combined weight. For $n_c>0$, write $s_c=n_c\bar y_c$ to derive
+
+$$T(c)=\frac{n_c\bar y_c+\alpha\mu}{n_c+\alpha}$$
+
+$$=w_c\bar y_c+(1-w_c)\mu,\qquad w_c=\frac{n_c}{n_c+\alpha}.$$
+
+Since $0<w_c<1$, the encoded value lies between observed category mean and prior. The category's weight rises with sample size, so rare categories shrink more. A category absent from training has $n_c=s_c=0$ and maps to $\mu$. With zero smoothing an unknown has a zero denominator, so an explicit fallback is still needed. This teaching equation uses fixed $\alpha$; libraries may also estimate adaptive smoothing. In binary data it is equivalent to a weighted prior mean construction, but is not by itself a calibrated probability model or uncertainty interval.
+
+### Worked example
+
+| Row | Category | Target |
+|---:|---|---:|
+| 0 | a | 0 |
+| 1 | a | 1 |
+| 2 | b | 1 |
+| 3 | b | 1 |
+
+Full training prior $(0+1+1+1)/4=0.75$. Let $\alpha=2$. For a, $n_a=2,s_a=1$: $T(a)=(1+2\cdot0.75)/4=0.625$. For b, $n_b=2,s_b=2$: $T(b)=(2+1.5)/4=0.875$. Unknown z maps to 0.75. These **full-fit** encodings are appropriate for transforming new rows, not for constructing the same four training features without leakage.
+
+### Pure Python: fit a mapping and transform future categories
+
+```python
+from collections import defaultdict
+cats = ['a', 'a', 'b', 'b']
+y = [0, 1, 1, 1]
+alpha = 2
+prior = sum(y) / len(y)
+sums, counts = defaultdict(float), defaultdict(int)
+for c, target in zip(cats, y):
+    sums[c] += target
+    counts[c] += 1
+mapping = {c: (sums[c] + alpha * prior) / (counts[c] + alpha) for c in counts}
+print('Prior:', prior)
+print('Mapping:', mapping)
+print('New rows:', [mapping.get(c, prior) for c in ['a', 'b', 'z']])
+```
+
+Expected output:
+
+```text
+Prior: 0.75
+Mapping: {'a': 0.625, 'b': 0.875}
+New rows: [0.625, 0.875, 0.75]
+```
+
+The code accumulates one sum and count per category and uses a prior estimated only from the fit set. It expects aligned nonempty labels and a declared missing-category policy. At inference labels are not required. Missing may be treated as a category if the recording process supports it; never silently equate it with an observed category.
+
+## Why full-fit encodings leak
+
+Imagine every category appears once. With $\alpha=0$, its category mean equals the row's target. A model can appear perfect in training although no useful rule generalizes to new categories. Even smoothing leaks some information when a row contributes to its category sum or global prior. To build training features, perform **cross-fitting**:
+
+```text
+Outer training rows
+  inner fold 1: fit encoder on folds 2,3 -> encode fold 1
+  inner fold 2: fit encoder on folds 1,3 -> encode fold 2
+  inner fold 3: fit encoder on folds 1,2 -> encode fold 3
+  concatenate encoded folds in original row order -> fit model
+  refit mapping on entire outer training set -> future rows
+Outer validation/test labels never enter either fit operation.
+```
+
+For the four-row example choose fold 1 indices [0,2], fold 2 [1,3]. Encoding fold 1 uses only targets 1,1, prior 1. Both categories have one positive, so both encode to $(1+2)/3=1$. Encoding fold 2 uses targets 0,1, prior 0.5: a gets $(0+1)/3=1/3$; b gets $(1+1)/3=2/3$. The OOF vector in original row order is $[1,1/3,1,2/3]$. Each fold's prior excludes all rows in the encoded fold. Small training folds may produce noisy estimates; the purpose here is to show the boundary, not propose two folds for all applications.
+
+### NumPy: cross-fit and check own-target invariance
+
+```python
+import numpy as np
+C = np.array(['a', 'a', 'b', 'b'])
+y = np.array([0., 1., 1., 1.])
+folds = [np.array([0, 2]), np.array([1, 3])]
+def encode_from_fit(category, labels, fit):
+    prior = labels[fit].mean()
+    rows = fit[C[fit] == category]
+    return (labels[rows].sum() + 2 * prior) / (len(rows) + 2)
+encoded = np.empty(4)
+for hold in folds:
+    fit = np.setdiff1d(np.arange(4), hold)
+    encoded[hold] = [encode_from_fit(C[i], y, fit) for i in hold]
+print('OOF:', np.round(encoded, 3).tolist())
+changed = y.copy(); changed[0] = 1.
+print('Row 0 invariant:', bool(encode_from_fit('a', y, folds[1]) == encode_from_fit('a', changed, folds[1])))
+```
+
+Expected output:
+
+```text
+OOF: [1.0, 0.333, 1.0, 0.667]
+Row 0 invariant: True
+```
+
+The output indices are assigned back to their original positions, avoiding label/feature misalignment. Invariance checks the held row's label is not used under a **fixed split**; changing labels could change stratified split assignment if recomputed. Use group-aware or time-aware splitting where deployment requires it. Excluding only a row but retaining other rows of the same customer can still leak shared information. For temporal target encodings, use outcomes known strictly before each prediction time and respect label availability lag. Ordinary shuffled folds can violate this requirement. Scikit-learn's built-in `TargetEncoder` internal CV is not a substitute for custom group/time-aware cross-fitting; use a compatible custom scheme when needed.
+
+## Scikit-learn implementation (1.3+)
+
+`TargetEncoder.fit_transform(X_train,y_train)` uses internal cross-fitting. `fit(X_train,y_train).transform(X_train)` instead returns full-fit mappings and is **not equivalent**. The fitted encoder stores full training category information for subsequent `transform(X_new)`. `target_type='binary'` makes the expected target semantics explicit. We construct a binary class from Iris species and an input category from sepal length. The category is a teaching transformation of a measured feature; it is not the species label.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import TargetEncoder
+X, species = load_iris(return_X_y=True)
+y = (species == 0).astype(int)
+cat = np.where(X[:, 0] > 5.5, 'long', 'short').reshape(-1, 1)
+train, test, yt, yv = train_test_split(cat, y, test_size=0.2, random_state=7, stratify=y)
+enc = TargetEncoder(target_type='binary', smooth=2., cv=3, random_state=7)
+oof = enc.fit_transform(train, yt)
+future = enc.transform(test)
+print('Train/test shapes:', oof.shape, future.shape)
+print('Finite:', bool(np.isfinite(oof).all() and np.isfinite(future).all()))
+print('Unknown:', round(float(enc.transform([['unknown']])[0, 0]), 6))
+print('Training prior:', round(float(yt.mean()), 6))
+```
+
+Expected output:
+
+```text
+Train/test shapes: (120, 1) (30, 1)
+Finite: True
+Unknown: 0.333333
+Training prior: 0.333333
+```
+
+`yv` is retained for evaluation, not passed to the encoder. A `Pipeline([('encode', TargetEncoder(...)), ('model', LogisticRegression(...))])` ensures the encoder's training transform occurs when fitting the model; perform outer cross-validation on the **pipeline**, not on globally encoded features. Do not apply `TargetEncoder` indiscriminately to continuous numerical columns: use a `ColumnTransformer` with explicitly selected categories, and verify feature names and target semantics. Binary class order is defined by the target encoder's API; verify its classes when interpreting probabilities. Multiclass can expand each feature to several output columns.
+
+### Visualize smoothing strength and evidence counts
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import matplotlib.pyplot as plt
+counts = [1, 2, 5, 10, 20, 100]
+fig, ax = plt.subplots(figsize=(6, 3.5))
+for alpha in [2, 10, 50]:
+    ax.plot(counts, [n / (n + alpha) for n in counts], marker='o', label=f'alpha={alpha}')
+ax.set(xscale='log', xlabel='Training category count (log scale)', ylabel='Category weight',
+       ylim=(0, 1.05), title='Rare categories are shrunk more strongly')
+ax.grid(alpha=0.25)
+ax.legend()
+fig.tight_layout()
+print('Weight n=2, alpha=2:', 2 / (2 + 2))
+plt.show()
+```
+
+Expected output:
+
+```text
+Weight n=2, alpha=2: 0.5
+```
+
+At small counts the prior dominates, particularly for large smoothing strength. The plotted values are the algebraic weights, not measured performance. Drift in category-target relationships and infrequent categories still matter. Monitor unknown rate and encoded distribution, preserve training model/encoder versions, and consider whether a category can be legitimately known before the prediction. Do not publish individual sensitive outcome statistics for rare groups.
+
+## Exercises with complete solutions
+
+**Hints before checking the worked solutions:** Write the category count and target sum separately, then add the prior-weight contribution to the numerator and its weight to the denominator. For own-target invariance, hold the folds fixed and ensure the excluded label enters neither statistic.
+
+**Calculation.** Prior 0.2, category count 1 and sum 1, $\alpha=4$. Solution: $(1+0.8)/5=0.36$, category weight 0.2. For count 20 and sum 20, $(20+0.8)/24\approx0.867$; more data gives the category mean greater weight. Unknown maps to 0.2.
+
+**Coding.** Demonstrate that changing an excluded target does not affect an encoded row. The previous OOF code checks category and prior exclusion. For an additional check, choose training values [1,1], category a with one success, prior 1; changing the held row cannot alter the expression $(1+2)/3=1$.
+
+**Debugging.** A teammate computes a target mean across all rows and then runs K-fold CV. Every fold has contributed labels to its validation features. Move the encoder inside the outer pipeline and use its cross-fitted training transform. Reserve the final test until all choices are fixed.
+
+**Application.** Forecast next-month merchant fraud. Use only mature, available fraud outcomes from earlier months to construct category statistics. A random OOF encoder could use fraud labels learned later; a forward-time scheme is necessary, with a prior/fallback for initial windows.
+
+**Interview.** If smoothing is very strong, does that eliminate leakage? No. Finite smoothing can still include own labels through both category sum and prior. Correct separation is structural, not a hyperparameter choice.
+
+## Revision and references
+
+Target encoding compresses categories using target statistics and shrinks unreliable category estimates toward a training prior. Cross-fit training rows, full-fit only for future transforms, and keep outer evaluation labels outside both. Use group/time boundaries when random folds would be invalid.
+
+- [Scikit-learn TargetEncoder](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.TargetEncoder.html).
+- [TargetEncoder internal cross-fitting example](https://scikit-learn.org/stable/auto_examples/preprocessing/plot_target_encoder_cross_val.html).
+- [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `preprocessing-target-encoding-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Interpret the numerator as observed target sum plus lambda pseudo-observations at the prior mean. Divide by real plus pseudo-count. Rearranging gives category mean weighted by $n_c/(n_c+\lambda)$ plus prior weighted by $\lambda/(n_c+\lambda)$. For unseen categories n is zero, so the formula returns the prior when lambda is positive. Excluding the row’s entire inner fold prevents both its direct contribution and its indirect contribution to the prior.
+
+### Guided mathematical steps
+
+**Step 1.** mu is the fitted training target prior.
+
+$$\mu=(0+1+1+1)/4=0.75$$
+
+**Step 2.** S_c is category target sum, n_c its count and m=2 smoothing strength; this is a full-training mapping for future rows.
+
+$$E_c=(S_c+m\mu)/(n_c+m)$$
+
+**Step 3.** Insert category a statistics.
+
+$$E_a=(1+2(0.75))/(2+2)=0.625$$
+
+**Step 4.** Insert category b statistics; training-row features require cross-fitting rather than these self-including values.
+
+$$E_b=(2+2(0.75))/(2+2)=0.875$$
+
+### Solved numerical example
+
+Categories $(a,a,b,b)$ with targets $(0,1,1,1)$ have prior 0.75. At smoothing strength 2, category a encodes as $(1+1.5)/4=0.625$ and b as $(2+1.5)/4=0.875$. These full-fit values are appropriate for future rows, not leakage-safe features for the same training rows.
+
+### Guided teaching lab
+
+Labels [0,1,1,1] give prior 0.75. With strength two, category a gets (1+1.5)/4=0.625 and b gets (2+1.5)/4=0.875. Outside indices [1,3] have prior one, and the a donor label is one, so row zero’s outside-only encoding is one; changing row zero’s own target leaves it unchanged.
+
+### Assumptions
+
+Targets must be available only during fitting. The smoothing prior and category statistics must share the same allowed fitting rows. Cross-fitting needs folds appropriate for time or entity dependence.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+C = np.array(['a', 'a', 'b', 'b'])
+y = np.array([0., 1., 1., 1.])
+def encoding(category, labels, fit_indices):
+    prior = labels[fit_indices].mean()
+    group = fit_indices[C[fit_indices] == category]
+    return (labels[group].sum()+2*prior)/(len(group)+2)
+all_rows = np.arange(4)
+assert encoding('a', y, all_rows) == .625
+assert encoding('b', y, all_rows) == .875
+outside = np.array([1, 3])
+changed = y.copy()
+changed[0] = 1.
+assert encoding('a', y, outside) == encoding('a', changed, outside)
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import TargetEncoder
+X, y = load_iris(return_X_y=True)
+category = np.where(X[:, 0] > 5.5, 'long', 'short')[:, None]
+binary = (y == 0).astype(int)
+encoder = TargetEncoder(smooth=2., cv=3, random_state=7)
+train_encoded = encoder.fit_transform(category, binary)
+assert train_encoded.shape == (150, 1)
+assert np.isfinite(train_encoded).all()
+np.testing.assert_allclose(encoder.transform([['unknown']])[0, 0], binary.mean())
+```

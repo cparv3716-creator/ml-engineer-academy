@@ -1,75 +1,227 @@
 ---
 id: nlp-generative-semantic-search-and-vector-databases
-title: "Semantic search and vector databases: representation, index and filters"
+title: "Semantic search and vector databases"
 status: published
 ---
 
-# Semantic search and vector databases: representation, index and filters
-
-## Introduction
-Semantic search retrieves items using learned representation similarity rather than only shared terms. A vector database stores vectors alongside identifiers and metadata and supports a retrieval interface. Representation quality, index approximation and authorization filters are separate engineering concerns.
-
-## Learning objectives
-- `nlp-generative-semantic-search-and-vector-databases-apply`: compute cosine top-k retrieval, establish an exact-search baseline and version vectors with their encoder and metadata.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `nlp-generative-word2vec-glove-and-embeddings`, `unsupervised-distance-metrics`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Semantic search and vector databases
 
-## Why the concept exists
-Lexical search can miss related phrases with no shared tokens. Dense representations may connect those phrases, while an index makes searching a large vector collection practical.
+## 1. Retrieval is three separate problems
 
-## Real-world motivation
-A technical support search system can retrieve notes phrased differently from a user's question. Exact error-code queries may still favor lexical matching, motivating measured hybrid retrieval rather than assuming dense search always wins.
+A lexical search matches terms, while semantic search uses vectors intended to represent useful similarities. For example, a support question about signing in might retrieve a note about authentication even without exact word overlap, provided the encoder learned that relationship. A vector index searches those representations; a vector database adds storage, stable IDs, metadata, updates/deletes and query interfaces. The encoder determines geometry, the index determines search fidelity, and authorization determines which records may be returned. Do not confuse one with another.
 
-## Intuitive explanation
-Put documents on a map where useful neighbors should be close. The encoder draws the map, the index finds nearby points and metadata rules decide which points the user is allowed to see.
+```text
+approved documents -> chunk -> versioned encoder -> vectors + IDs + metadata
+query -> authenticate -> matching encoder -> eligible nearest-neighbor search
+      -> ranked candidate IDs + source provenance -> optional reranker
+```
 
-## Detailed theory
-Cosine similarity divides a dot product by vector norms; normalized vectors permit dot-product ranking. Encoder training determines whether that geometry represents the intended notion of relevance. Approximate nearest-neighbor indexes trade retrieval fidelity for speed or memory. Measure approximation recall against an exact search using the same vectors; separately measure task relevance against human judgments. Metadata filters should enforce tenant and document permissions before untrusted material reaches the answer context. Insert/update/delete behavior, stable IDs and encoder-version migrations are database contracts. Mixing vectors from incompatible encoders makes comparisons meaningless even when dimensions match.
+## 2. Cosine similarity and exact search
 
-## Mathematical formulation
-$s(q,d)=q^Td/(\|q\|_2\|d\|_2)$ for nonzero vectors. Exact top-k returns the k highest eligible similarities. Approximation recall is $|A_k\cap E_k|/k$, where E is the exact top-k and A the approximate result set.
+Let query $q\in\mathbb R^d$ and document vector $v_i\in\mathbb R^d$ have compatible encoder/version and nonzero finite norms. Cosine score is
 
-## Explanation of every symbol
-q is a query vector, d a document vector, k requested result count and vertical bars set size. A_k and E_k use identical corpus, filter and vector definitions. This approximation metric is not the same as relevance recall against all relevant documents.
+$$
+s_i=\frac{q^Tv_i}{\sqrt{\sum_jq_j^2}\sqrt{\sum_jv_{ij}^2}}.
+$$
 
-## Step-by-step derivation
-Normalize each nonzero document row once and normalize the query. Compute row dot products, restrict to eligible metadata and sort descending with a deterministic tie rule. Treat exact results as the index-fidelity reference. Evaluate semantic relevance separately because an exact index can faithfully retrieve poor encoder neighbors.
+Normalize $\hat q=q/\|q\|_2$ and $\hat v_i=v_i/\|v_i\|_2$; then $s_i=\hat q^T\hat v_i$. Since $\|\hat q-\hat v_i\|^2=2-2s_i$, Euclidean nearest-neighbor ranking on unit vectors agrees with descending cosine. Raw dot product does not necessarily agree when norms differ. Cosine can be negative and is not a calibrated relevance probability. Reject or explicitly route zero/invalid vectors instead of silently dividing by zero.
 
-## Solved numerical example
-For query [1,0] and documents [1,0], [1,1] and [0,1], cosine scores are 1, about 0.7071 and zero. If the first document belongs to another tenant, the best permitted result is the second, not an unauthorized perfect match.
+Original fixture: $q=(1,0)$, vectors A $(1,0)$, B $(1,1)$, C $(0,1)$. Scores A=1, B=$1/\sqrt2\approx0.707107$, C=0. If A is another tenant's record, eligible top two are B,C; A must not enter the retrieved context even though it matches perfectly. Scaling B by ten multiplies raw dot product from 1 to 10 but leaves cosine unchanged. Use exact search over the **eligible** collection as an index-fidelity reference, not unrestricted top-k followed by an insufficient filter.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Python: exact cosine, metadata eligibility and deterministic ties
+
+Standard library only. This in-memory fixture verifies tenant and encoder revision before scoring. Actual authorization must be enforced by a trusted server/database policy, not user-provided metadata. We sort by decreasing score then stable ID, return no hits for k=0, and reject dimension mismatch or zero norm. Metadata is illustrative, not an authentication system.
 
 ```python
 import math
 def cosine(q,d):
-    nq=math.sqrt(sum(x*x for x in q)); nd=math.sqrt(sum(x*x for x in d))
-    if not nq or not nd: raise ValueError('zero vector')
+    if len(q)!=len(d) or not q:raise ValueError('dimension')
+    nq=math.sqrt(sum(x*x for x in q));nd=math.sqrt(sum(x*x for x in d))
+    if not math.isfinite(nq*nd) or not nq or not nd:raise ValueError('invalid norm')
     return sum(a*b for a,b in zip(q,d))/(nq*nd)
-assert cosine([1,0],[1,0])==1.
-assert abs(cosine([1,0],[1,1])-1/math.sqrt(2))<1e-12
+records=[('A','other','v1',[1.,0.]),('B','team','v1',[1.,1.]),('C','team','v1',[0.,1.]),('D','team','v2',[1.,0.])]
+def search(q,tenant,version,k):
+    if k<0:raise ValueError('k')
+    hits=[(id,cosine(q,d)) for id,t,v,d in records if t==tenant and v==version]
+    return sorted(hits,key=lambda p:(-p[1],p[0]))[:k]
+print('eligible',[(i,round(s,6)) for i,s in search([1,0],'team','v1',2)])
+print('scale invariant',round(cosine([1,0],[10,10]),6))
+try:cosine([1,0],[0,0])
+except ValueError as e:print('intentional rejection:',e)
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output (verified locally):**
+
+    eligible [('B', 0.707107), ('C', 0.0)]
+    scale invariant 0.707107
+    intentional rejection: invalid norm
+
+Record D has compatible dimension but an incompatible version, so it is excluded. A real migration typically builds a new versioned index and atomically switches queries/encoder together. Tenant authorization is a trusted identity-to-permission decision; never rely solely on a string supplied by a requester.
+
+## 3. Approximate nearest-neighbor indexes
+
+Exact search over $N$ vectors of width $d$ computes approximately $Nd$ multiply-add operations per query and stores $Nd$ scalars. At one million float32 vectors of width 384, raw vector storage is $10^6\cdot384\cdot4=1.536$ billion bytes (about 1.43 GiB), excluding index, IDs, metadata and replicas. Exact top-k selection can avoid sorting every candidate; approximate nearest-neighbor (ANN) indexes trade fidelity, speed and memory.
+
+Graph-based HNSW connects neighbor candidates at multiple levels and navigates the graph; search breadth controls a quality/latency tradeoff. Inverted-file (IVF) indexing partitions vectors into coarse clusters and probes selected lists. Product quantization compresses vectors by encoding subvectors with learned codebooks; approximate distances may change rankings. These are high-level designs, not universal latency guarantees. Build and search parameters, metric, data distribution, hardware and filter support all affect results. Some backends use cosine distance $1-s$, where smaller is better.
+
+Let exact eligible top-k ID set be $E_k$, ANN set $A_k$, and nonempty gold relevant IDs $G$. Define approximation recall relative to exact as
+
+$$
+R_{ANN}=\frac{|A_k\cap E_k|}{|E_k|},\qquad R_{rel}=\frac{|A_k\cap G|}{|G|}.
+$$
+
+If at least k eligible candidates exist, first denominator equals k. For fewer, document your denominator; exclude empty exact reference from this metric. Deduplicate stable IDs before set scoring. Original top three exact `[a,b,c]` and ANN `[a,c,d]`: overlap two, approximation recall $2/3$. It says nothing about whether these IDs actually answer the query. If gold is `{d}`, relevance recall for ANN is one while exact recall is zero. An exact index can faithfully retrieve wrong semantic neighbors.
+
+### NumPy: a measured coarse-candidate approximation
+
+NumPy and Matplotlib. We simulate a simple coarse partition by sign of the first vector coordinate, NOT HNSW/production ANN. Normalize all vectors, query exact and restricted candidates on identical data, measure overlap, and visualize the original fixture's geometry. Synthetic random vectors are not semantic embeddings.
 
 ```python
 import numpy as np
-D=np.array([[1.,0.],[1.,1.],[0.,1.]])
-U=D/np.linalg.norm(D,axis=1,keepdims=True); q=np.array([1.,0.])
-scores=U@q; eligible=np.array([False,True,True])
-ids=np.flatnonzero(eligible); ranked=ids[np.argsort(-scores[ids],kind='stable')]
-assert ranked.tolist()==[1,2]
-assert len(set([1,2])&set([1,0]))/2==.5
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(9);D=rng.normal(size=(1000,8));D/=np.linalg.norm(D,axis=1,keepdims=True)
+Q=rng.normal(size=(20,8));Q/=np.linalg.norm(Q,axis=1,keepdims=True);overlap=[]
+for q in Q:
+    s=D@q;exact=np.argsort(-s,kind='stable')[:10]
+    eligible=np.flatnonzero((D[:,0]>=0)==(q[0]>=0))
+    approx=eligible[np.argsort(-s[eligible],kind='stable')[:10]]
+    overlap.append(len(set(exact)&set(approx))/len(exact))
+print('toy coarse approximation mean recall@10',round(float(np.mean(overlap)),4),'queries',len(Q))
+V=np.array([[1.,0.],[1.,1.],[0.,1.]]);V/=np.linalg.norm(V,axis=1,keepdims=True)
+fig,ax=plt.subplots(figsize=(4.5,4.5),layout='constrained')
+for i,(v,id) in enumerate(zip(V,['A forbidden','B eligible','C eligible'])):
+    ax.quiver(0,0,*v,angles='xy',scale_units='xy',scale=1,color='gray' if i==0 else 'tab:blue');ax.annotate(id,v,xytext=(2,5),textcoords='offset points')
+ax.set(xlim=(-.1,1.45),ylim=(-.1,1.2),aspect='equal',xlabel='coordinate 1 (query direction)',ylabel='coordinate 2',title='Cosine geometry and eligibility');ax.grid(alpha=.3);plt.show()
 ```
 
-## Professional library implementation
-Scikit-learn provides an exact CPU neighbor baseline. A hosted vector database is not required for this lab; later infrastructure can be evaluated against the same vectors and eligibility contract.
+**Expected output (verified locally):**
+
+    toy coarse approximation mean recall@10 0.825 queries 20
+
+The measured overlap is for this simple partition and seeded synthetic vectors only. Do not use it to predict latency or recall of a database. To benchmark a real ANN backend, use the same encoder, corpus snapshot, filters and queries for exact versus approximate, report fidelity, p50/p95 latency, memory, build/update time and task relevance separately.
+
+### Scikit-learn exact CPU reference
+
+Requires scikit-learn and NumPy. Fit on eligible vectors first, then map local indices back to stable IDs. NearestNeighbors with brute algorithm is an exact reference, not a vector database. This deliberately tests only the original small fixture.
+
+```python
+import numpy as np
+from sklearn.neighbors import NearestNeighbors
+ids=np.array(['A','B','C']);D=np.array([[1.,0.],[1.,1.],[0.,1.]])
+mask=np.array([False,True,True]);allowed_ids=ids[mask]
+index=NearestNeighbors(n_neighbors=2,metric='cosine',algorithm='brute').fit(D[mask])
+dist,local=index.kneighbors([[1.,0.]])
+print('eligible IDs',allowed_ids[local[0]].tolist(),'cosine',np.round(1-dist[0],6).tolist())
+assert allowed_ids[local[0]].tolist()==['B','C']
+```
+
+**Expected output (verified locally):**
+
+    eligible IDs ['B', 'C'] cosine [0.707107, 0.0]
+
+Library distance is converted back to similarity. For high-volume serving, avoid building a new index per query; use supported trusted metadata filters/partitions and verify unauthorized IDs/text never leave the retrieval boundary. Overfetch-and-filter may be useful for approximation but must enforce permissions and may reduce recall if eligible results are not searched adequately.
+
+## 4. Lifecycle and evaluation
+
+Store stable chunk ID, source ID/revision, offsets, encoder revision, normalization and metric, tenant/ACL metadata and update timestamp. Version queries and index together; deletion must remove stale vectors and cached results. Updates should be idempotent or atomic by version. Record ingestion failures, zero-vector policy and embedding dimensions. Measure exact-code and paraphrase slices; combine lexical and dense candidates or rerank when useful, using held-out relevance judgments. An authorized encoder download or hosted database requires separate setup and credentials; our labs do not call one. Protect source data and avoid returning unauthorized metadata through logs or debug traces.
+
+## 5. Exercises and solutions
+
+**1. Geometry:** q=(1,0), B=(3,4), C=(0,2). Cosines 3/5=0.6 and zero; B ranks first. Scaling B by two leaves score unchanged.
+
+**2. Index fidelity:** exact `[a,b,c]`, ANN `[a,c,d]`, gold `{c,d,e}`. Approximation recall 2/3; relevance recall 2/3 because c,d relevant. The metrics have different references and can diverge.
+
+**3. Filtering:** unrestricted top three are forbidden; fourth/fifth eligible. Fetching only three then filtering returns nothing despite available results. Search the eligible collection or supported filtered ANN; measure against eligible exact search and fail closed on unknown authorization.
+
+**4. Migration:** new encoder has same width but changed coordinates. Re-embed authorized corpus into versioned new index; run parity/relevance benchmarks; switch query encoder and index atomically; preserve rollback and deletion policy. Matching dimensions alone do not establish compatibility.
+
+**5. Storage:** 200000 vectors width 768 at 16 bits require $200000\cdot768\cdot2=307200000$ raw bytes, not total DB memory. Add index and metadata overhead from measurements.
+
+**Interview:** Why exact baseline? Isolate index errors from representation errors. Why normalize? Align cosine and dot ranking for unit vectors. Why permission filter before context? Prevent leakage of forbidden evidence. **Revision:** identify representation, metric, eligibility and exact reference; measure ANN fidelity and human relevance separately.
+
+## References
+
+- [Scikit-learn nearest neighbors](https://scikit-learn.org/stable/modules/neighbors.html)
+- [Faiss metric guidance](https://github.com/facebookresearch/faiss/wiki/MetricType-and-distances)
+- [HNSW paper](https://arxiv.org/abs/1603.09320)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-semantic-search-and-vector-databases-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Normalize each nonzero document row once and normalize the query. Compute row dot products, restrict to eligible metadata and sort descending with a deterministic tie rule. Treat exact results as the index-fidelity reference. Evaluate semantic relevance separately because an exact index can faithfully retrieve poor encoder neighbors.
+
+### Guided mathematical steps
+
+**Step 1.** q and d are equal-width nonzero query/document vectors.
+
+$$\cos(q,d)=q^Td/(\lVert q\rVert\lVert d\rVert)$$
+
+**Step 2.** Compute the dot product and both lengths before division.
+
+$$\cos((1,0),(1,1))=1/\sqrt2\approx0.707107$$
+
+**Step 3.** Positive scaling cancels; access eligibility remains a separate constraint.
+
+$$\cos(q,10d)=10q^Td/(\lVert q\rVert10\lVert d\rVert)=\cos(q,d)$$
+
+### Solved numerical example
+
+For query [1,0] and documents [1,0], [1,1] and [0,1], cosine scores are 1, about 0.7071 and zero. If the first document belongs to another tenant, the best permitted result is the second, not an unauthorized perfect match.
+
+### Guided teaching lab
+
+Query [1,0] against [1,0],[1,1],[0,1] gives cosine [1,1/sqrt2,0]. The exact CPU neighbor fixture returns indices zero then one. If index zero belongs to another tenant, index one is the best permitted match, even though its similarity is lower.
+
+### Assumptions
+
+Vectors share one compatible representation space and nonzero norms. The metric and filter policy match index configuration. Tie handling is explicit.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import math
+def cosine(query, document):
+    if len(query) != len(document):
+        raise ValueError('equal vector dimensions required')
+    query_norm = math.sqrt(sum(value * value for value in query))
+    document_norm = math.sqrt(sum(value * value for value in document))
+    if query_norm == 0 or document_norm == 0:
+        raise ValueError('nonzero vectors required')
+    dot_product = sum(q * d for q, d in zip(query, document, strict=True))
+    return dot_product / (query_norm * document_norm)
+assert cosine([1, 0], [1, 0]) == 1.0
+assert abs(cosine([1, 0], [1, 1]) - 1 / math.sqrt(2)) < 1e-12
+try:
+    cosine([1, 0], [1])
+except ValueError:
+    pass
+else:
+    raise AssertionError('dimension mismatch was accepted')
+```
+
+```python
+import numpy as np
+D = np.array([[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+U = D / np.linalg.norm(D, axis=1, keepdims=True)
+q = np.array([1.0, 0.0])
+scores = U @ q
+eligible = np.array([False, True, True])
+ids = np.flatnonzero(eligible)
+ranked = ids[np.argsort(-scores[ids], kind='stable')]
+assert ranked.tolist() == [1, 2]
+assert len(set([1, 2]) & set([1, 0])) / 2 == 0.5
+```
 
 ```python
 from sklearn.neighbors import NearestNeighbors
@@ -80,53 +232,3 @@ distance,ids=index.kneighbors([[1.,0.]])
 assert ids.tolist()==[[0,1]]
 assert abs(distance[0,0])<1e-12
 ```
-
-## Output interpretation
-The supplied vectors are synthetic coordinates, not a claim of trained semantic understanding. The checks distinguish exact neighbor order, permitted filtering and approximation overlap.
-
-## Visualization
-```text
-versioned encoder -> vectors + stable IDs + metadata -> eligible index search -> ranked candidates
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Store encoder revision, dimension, normalization and chunk-source IDs. Test permission filters, deletion and index rebuilds. Benchmark latency and memory alongside relevance and exact-search fidelity.
-
-## Assumptions
-Vectors share one compatible representation space and nonzero norms. The metric and filter policy match index configuration. Tie handling is explicit.
-
-## Advantages
-Dense search can retrieve paraphrases and reusable fixed vectors enable efficient indexing. Metadata preserves source and authorization context.
-
-## Limitations
-Similarity can miss exact identifiers or retrieve semantically related but irrelevant text. Approximation and stale metadata introduce additional errors.
-
-## Common mistakes
-Calling synthetic vectors semantic evidence, mixing encoder versions, interpreting cosine as a probability and filtering sensitive results only after generation are misleading or unsafe.
-
-## Comparison with alternatives
-Lexical search emphasizes shared terms; dense search emphasizes learned geometry; hybrid search combines candidate evidence and needs its own relevance evaluation.
-
-## Coding exercises
-Scale the second document vector by ten. Answer: its cosine score remains unchanged after normalization, while raw dot-product ranking would change.
-
-## Mathematical exercises
-Exact top three IDs are [a,b,c] and approximate IDs [a,c,d]. What is approximation recall? Answer: two shared IDs divided by three, about 0.667, independent of whether those documents are relevant to a user.
-
-## Quiz with answer explanations
-Does perfect approximate-index recall guarantee relevant answers? A: yes; B: no. Answer B. It only reproduces the exact ranking of the chosen representation and metric.
-
-## Real-world mini-project
-Build a local exact-search reference over authored notes with stable IDs and tenant metadata. Deliver normalized-vector checks, filter tests, update/delete semantics and an evaluation protocol for an optional ANN index. Label any external encoder download separately.
-
-## Interview questions
-Why version the encoder? Answer: coordinates can change even at the same dimension. Why exact search first? Answer: it separates index approximation errors from representation-quality errors.
-
-## Revision summary
-Semantic representation, index fidelity, relevance and access filtering are different layers. A transparent exact baseline makes those boundaries testable.
-
-## Further reading
-- [Scikit-learn nearest neighbors](https://scikit-learn.org/stable/modules/neighbors.html).
-- [Faiss metric guidance](https://github.com/facebookresearch/faiss/wiki/MetricType-and-distances).

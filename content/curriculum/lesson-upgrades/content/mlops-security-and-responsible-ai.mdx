@@ -1,0 +1,350 @@
+---
+id: mlops-security-and-responsible-ai
+title: "Security and Responsible AI"
+status: published
+---
+
+Required lesson IDs: `ml-foundations-ml-lifecycle-and-problem-framing`.
+
+# Security and Responsible AI
+
+## Security and responsibility start with the decision
+A model may predict accurately on average and still be unsafe: it might disclose private training records, rank people unfairly, consume inputs that have been tampered with, or perform actions beyond a user's permission. Security protects information, system integrity and authorized capabilities. Responsible AI asks whether a decision system is appropriate for its intended purpose, how errors affect different people, whether meaningful oversight is possible, and what happens when the system fails.
+
+Consider a hypothetical service that flags support requests requiring urgent human attention. False negatives mean a request that truly needed urgency was not flagged; false positives use scarce review resources. The classifier should assist triage, not silently deny access to support. The service must protect private message contents and enforce which requests an operator may read. Accuracy alone measures neither protection nor the cost of a missed urgent request.
+
+By the end, you should be able to identify trust boundaries, design a deny-by-default authorization fixture, calculate subgroup error measures with denominators, examine missing evidence, and propose a monitored and accountable release. Review the ML lifecycle and problem-framing concepts. All examples use invented data, public fixture strings and local CPU code; none makes a real-world decision about a person.
+
+## Threat modeling: ask what can go wrong before choosing controls
+An asset is something worth protecting: raw data, model artifacts, credentials, decisions, logs, compute and access to an external tool. An actor might be an authenticated user, an operator, a compromised dependency or an outside party. An entry point is where data or requests enter the system. A trust boundary is where authority or assurance changes, such as a user request entering a service or a model output being handed to application code. Treat externally supplied content and model-generated suggestions as untrusted even when a user is authenticated.
+
+```text
+authenticated user --> API (validate identity, scope, size)
+                              |
+                authorized data/feature retrieval
+                              |
+                       model inference
+                              |
+        model output = untrusted proposed decision/action
+                              |
+          trusted policy + output validation + review
+                              |
+                   allowed effect / safe denial
+                              |
+         minimal audit event -> monitoring + investigation
+```
+
+The model does not acquire authority merely by generating an action. Trusted application code must enforce the decision boundary. Authentication establishes identity under a verified mechanism; authorization determines what that identity is allowed to do to a particular resource. A role that permits reading approved documents does not imply access to every tenant's documents. A request-supplied user or tenant ID cannot substitute for identity from a trusted session.
+
+| Risk | Concrete example | Defensive control and evidence |
+|---|---|---|
+| Data contamination or poisoning | Unreviewed updates change labels or features | Limit write access; version and validate data; compare label/source changes; review anomalies and hold release |
+| Adversarial or malformed input | Input outside schema or unsuitable for the model | Validate type, ranges, size; test representative perturbations; abstain or route to review when unsupported |
+| Unauthorized retrieval | A user asks for a document in a different account | Resource-scoped authorization before retrieval and at action; cross-tenant negative tests |
+| Untrusted model artifacts | Someone supplies an executable serialized object | Authenticate provenance; verify digest against trusted metadata; load only trusted packages under reviewed runtime isolation |
+| Model extraction or membership risk | Excessive query access or overly revealing outputs | Limit and monitor access; assess privacy risk and required output granularity; apply appropriate privacy methods with evidence |
+| Sensitive data in logs | Full messages or credentials are retained during debugging | Redact/minimize; scoped access; test log fields; enforce retention and deletion |
+| Dependency compromise | Runtime package changes after model approval | Pin reviewed dependency identities, verify provenance, scan and patch with regression tests |
+
+These risks have different mechanisms. A rate limit may reduce abuse but does not enforce resource permissions. Input validation protects a contract, not all forms of adversarial behavior. Encryption in transit protects transport, not authorization after data arrive. A hash verifies bytes against an authentic reference, not whether the data or code are appropriate. Layer controls, verify the actual boundary, and preserve an incident plan.
+
+### Privacy, prompt injection and secret handling
+Only collect and retain what the defined purpose needs; document who can access it and for how long. Removing names from a dataset is not proof of anonymity: rare combinations and linkage can re-identify individuals. Privacy-preserving techniques such as differential privacy require a precise guarantee, threat model and parameters; do not claim them merely because data are aggregated. Sensitive evaluation attributes may be needed to diagnose disparities, but collect and use them only with a justified and governed basis and protect access separately from model input.
+
+A document assistant can encounter retrieved text asking it to disclose data or change its permissions. The text is a data source, not trusted policy. An instruction in a document must not expand authorization. Constrain tool capabilities by trusted identity, exact action and resource scope; require appropriate confirmation for consequential effects; validate outputs and keep records of allowed/denied actions without raw sensitive text. Separate development, evaluation and production credentials, use approved secret storage and short-lived credentials where available. A local helper or an allowlist fixture is not a complete security system.
+
+## Lab 1 — resource-scoped authorization
+Use an already-authenticated identity record as a trusted input to the policy function. The fixture deliberately does not implement authentication. Only a reviewer may read a resource marked approved within their own tenant, and only the specific `read` action is allowed. Reject missing attributes and unknown actions. Every test prints a boolean, including a denied cross-tenant request. Use public invented identifiers.
+
+```python
+def authorize(identity, action, resource):
+    if not isinstance(identity, dict) or not isinstance(resource, dict):
+        return False
+    tenant = identity.get('tenant')
+    resource_tenant = resource.get('tenant')
+    return (isinstance(tenant, str) and bool(tenant)
+            and identity.get('role') == 'reviewer'
+            and action == 'read'
+            and resource_tenant == tenant
+            and resource.get('approved') is True)
+reviewer = {'tenant': 'alpha', 'role': 'reviewer'}
+alpha = {'tenant': 'alpha', 'approved': True}
+beta = {'tenant': 'beta', 'approved': True}
+print('Own approved:', authorize(reviewer, 'read', alpha))
+print('Cross-tenant:', authorize(reviewer, 'read', beta))
+print('Other action:', authorize(reviewer, 'delete', alpha))
+print('Unapproved:', authorize(reviewer, 'read', dict(alpha, approved=False)))
+print('Missing identity:', authorize({}, 'read', alpha))
+```
+
+**Expected output:**
+
+```text
+Own approved: True
+Cross-tenant: False
+Other action: False
+Unapproved: False
+Missing identity: False
+```
+
+The policy accepts only trusted structured identity and resource metadata; it uses an explicit conjunction rather than interpreting free text. A nonempty tenant prevents missing identities from accidentally matching. `is True` requires the actual approval boolean, not a truthy string. Every denied path is a specific negative test. In production, resolve identity and resource ownership server-side, use authenticated metadata, enforce the policy at every actual read or effect, validate input types, avoid time-of-check/time-of-use races and test across replicas. Never trust an identity dictionary constructed directly from a caller's supplied tenant field.
+
+## Responsible evaluation: a measurable, context-specific question
+Before calculating fairness, identify the intended population, what the label means, whether labels are trustworthy and mature, and who bears each error. A triage label derived from historically delayed review can reflect the old process rather than true urgency. An apparently low miss rate may hide missing outcomes. Use a consistent decision threshold, outcome definition and evaluation period when comparing groups, and report denominators and coverage.
+
+For a binary classifier, actual positive means the request truly requires urgency according to the reviewed label. Predicted positive means it was flagged. The confusion matrix has four counts:
+
+| | Predicted negative | Predicted positive |
+|---|---:|---:|
+| Actual negative | TN (correctly not flagged) | FP (unnecessary flag) |
+| Actual positive | FN (missed urgency) | TP (correct flag) |
+
+For group $g$, let $TP_g$, $FN_g$, $FP_g$, and $TN_g$ be counts of those outcomes. The number of actual positives is $P_g=TP_g+FN_g$, and actual negatives $N_g=TN_g+FP_g$. The false-negative rate (FNR) is the fraction of actual positives missed:
+
+$$
+FNR_g=\frac{FN_g}{P_g}=\frac{FN_g}{TP_g+FN_g}.
+$$
+
+Recall or true-positive rate is $TPR_g=TP_g/P_g$. Since every actual positive either is correctly flagged or missed, when $P_g>0$,
+
+$$
+TPR_g+FNR_g=\frac{TP_g+FN_g}{P_g}=1.
+$$
+
+If $P_g=0$, neither rate is defined; do not silently output zero. The false-positive rate is $FPR_g=FP_g/N_g$ when $N_g>0$. Precision answers a different question: among flagged requests, what fraction is genuinely positive? It is $TP_g/(TP_g+FP_g)$ when any requests are flagged. Different costs make different measures important.
+
+### Worked subgroup example
+Assume all labels are mature in this synthetic fixture. Two groups A and B have the following counts:
+
+| Group | TP | FN | TN | FP | Total |
+|---|---:|---:|---:|---:|---:|
+| A | 8 | 2 | 8 | 2 | 20 |
+| B | 6 | 4 | 9 | 1 | 20 |
+
+Group A has $P_A=8+2=10$, so $FNR_A=2/10=0.20$. Group B has $P_B=6+4=10$, so $FNR_B=4/10=0.40$. Define the signed disparity $\Delta=FNR_B-FNR_A$:
+
+$$
+\Delta=0.40-0.20=0.20.
+$$
+
+That is a 20 percentage-point higher miss rate in group B, not a 20% relative increase. The relative increase here is $(0.40-0.20)/0.20=1$, or 100%, but small denominators make the estimate uncertain. Pooled recall is $(8+6)/(10+10)=14/20=70\%$. Pooled accuracy is $(8+8+6+9)/40=31/40=77.5\%$. Neither pooled measure reveals the individual group miss rates. Group A FPR is $2/(8+2)=20\%$ and group B FPR is $1/(9+1)=10\%$. There is no universal rule that one rate determines the appropriate policy.
+
+Equalized odds refers to equal TPR and FPR across groups under the chosen label and decision setup; equal opportunity focuses on equal TPR. Demographic parity considers positive decision rates across groups, and calibration concerns agreement of predicted probabilities with observed event frequencies. These criteria answer different questions, and differences in underlying rates and imperfect prediction can make them conflict. The right diagnostic depends on the task, affected populations and ethical/legal review. No metric alone proves fairness or establishes a cause. Investigate sample size, label quality, selection, subgroup composition and uncertainty, rather than automatically imposing thresholds or treating group membership as a model feature.
+
+## Lab 2 — calculate rates without inventing observations
+Pure Python uses `None` for an undefined denominator. NumPy makes the same policy explicit by dividing only where positive denominators exist. Group C has no actual positive examples; its FNR is undefined even if none was missed. Its coverage is a limitation, not a success.
+
+```python
+def rates(tp, fn, tn, fp):
+    counts = (tp, fn, tn, fp)
+    if any(type(n) is not int or n < 0 for n in counts):
+        raise ValueError('nonnegative integer counts required')
+    divide = lambda a,b: a/b if b else None
+    return (divide(fn, tp+fn), divide(fp, tn+fp),
+            divide(tp+tn, sum(counts)))
+for name, counts in [('A',(8,2,8,2)),('B',(6,4,9,1)),('C',(0,0,5,0))]:
+    print(name, rates(*counts))
+print('Pooled A+B accuracy:', rates(14,6,17,3)[2])
+try:
+    rates(8,-2,8,2)
+except ValueError as exc:
+    print('Rejected:', exc)
+```
+
+**Expected output:**
+
+```text
+A (0.2, 0.2, 0.8)
+B (0.4, 0.1, 0.75)
+C (None, 0.0, 1.0)
+Pooled A+B accuracy: 0.775
+Rejected: nonnegative integer counts required
+```
+
+The four input counts are validated. `divide` returns `None` only for zero denominator, keeping no evidence distinct from an observed zero error rate. The result is `(FNR, FPR, accuracy)`. C can have perfect observed accuracy on five negatives and still provide no evidence about recall. The deliberate negative-count input is caught. In a real report preserve raw counts, label maturity, eligible population and collection details with every rate.
+
+```python
+import numpy as np
+pos = np.array([10,10,0])
+missed = np.array([2,4,0])
+fnr = np.divide(missed, pos, out=np.full(3,np.nan), where=pos>0)
+for group, n, value in zip(['A','B','C'], pos, fnr):
+    display = 'undefined' if np.isnan(value) else f'{value:.0%}'
+    print(f'{group}: {display} (n_pos={n})')
+print(f'B-A: {100*(fnr[1]-fnr[0]):.0f} percentage points')
+```
+
+**Expected output:**
+
+```text
+A: 20% (n_pos=10)
+B: 40% (n_pos=10)
+C: undefined (n_pos=0)
+B-A: 20 percentage points
+```
+
+Both arrays have one position per group. `where=pos>0` performs division only at supported positions and `out` initializes the remainder to NaN. Reporting deliberately formats NaN as undefined, rather than zero. Use appropriate statistical uncertainty methods on sufficient representative observations, accounting for dependent samples and multiple comparisons. The difference here is descriptive; do not interpret it as a statistically significant or causal disparity.
+
+```python
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(figsize=(6.5,3.7))
+ax.bar(['A (10 positives)','B (10 positives)'], [20,40], color=['steelblue','darkorange'])
+ax.set(ylim=(0,100), ylabel='False-negative rate (%)', title='Synthetic subgroup miss rates')
+for i, (height, count) in enumerate([(20,2),(40,4)]):
+    ax.text(i,height+3,f'{count}/10 missed',ha='center')
+fig.tight_layout(); plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+The shared zero-to-100 scale shows the two rates without exaggerating the vertical difference. Each label includes the numerator and denominator; the bar chart excludes C because its FNR is undefined. Ten positives per group are not enough to conclude the observed gap generalizes. In real reports add suitable uncertainty and coverage, and protect privacy when reporting small cells.
+
+## Lab 3 — professional metric implementation and primitive comparison
+Use scikit-learn's confusion matrix with an explicit label order to avoid ambiguous shape when one class is absent. This example constructs exact invented labels and predictions from the counts in the worked example; it is not a training or real model evaluation. Compute each group's rate independently.
+
+```python
+from sklearn.metrics import confusion_matrix
+# Group B: 9 TN, 1 FP, 4 FN, 6 TP
+actual = [0]*10 + [1]*10
+predicted = [0]*9 + [1] + [0]*4 + [1]*6
+cm = confusion_matrix(actual, predicted, labels=[0,1])
+tn, fp, fn, tp = cm.ravel()
+print('Rows actual, columns predicted:', cm.tolist())
+print(f'FNR={fn/(fn+tp):.2f}; FPR={fp/(fp+tn):.2f}')
+```
+
+**Expected output:**
+
+```text
+Rows actual, columns predicted: [[9, 1], [4, 6]]
+FNR=0.40; FPR=0.10
+```
+
+`labels=[0,1]` fixes matrix ordering, with negatives first on each axis. `ravel` reads the four cells in row order. Both denominators are nonzero here; production code should branch for undefined rates as in the earlier labs. The professional function reproduces the hand arithmetic, not evidence of actual model quality.
+
+A separate security primitive is constant-time comparison for compatible secret-token strings. Python's `hmac.compare_digest` is designed to reduce content-dependent timing behavior in comparison. The two values below are deliberately public fixtures of the same length, never real keys. Do not build an authentication system from a hard-coded string; verified token issuance, expiry, signature checks, replay protection as appropriate, secure storage and transport, and resource authorization remain essential. The example only demonstrates comparison, not timing measurement or full authentication.
+
+```python
+import hmac
+expected = 'public-fixture-A'
+print('Matches:', hmac.compare_digest(expected, 'public-fixture-A'))
+print('Different:', hmac.compare_digest(expected, 'public-fixture-B'))
+```
+
+**Expected output:**
+
+```text
+Matches: True
+Different: False
+```
+
+The library helper compares values of the same supported type. The first comparison succeeds, the second does not. Never print real secrets or use this local fixture as credential storage. A valid token establishes only what the verified authentication protocol attests; a separate trusted policy still decides resource access.
+
+## Deployment decisions and accountability
+For the triage use case, establish a process before rollout: a domain reviewer verifies the target, training-data provenance and error costs; engineers test the model and resource-scoped policies; privacy and security owners review data handling; accountable product owners determine whether the decision is appropriate. Provide a route for users to seek correction or human support. Human oversight must include usable context, adequate time, training, permission to override or suspend the system, and a way to record and review errors. Merely placing a human at the end of an opaque process is not meaningful oversight.
+
+Document intended uses, excluded uses, data/label limitations, subgroup diagnostics with counts and uncertainty, threshold rationale, known failure modes, access and retention policy, owner and recovery/recourse path in a model or system card. Measure service failures, label maturity, subgroup rates and safe fallback over time under privacy controls. A drift alert prompts review; it does not automatically authorize retraining or policy change. Test updated controls and evaluate new models on a suitable independent dataset before promotion. Maintain a compatible prior package or safe abstention path. Record incidents without overcollecting sensitive data.
+
+## Practice with worked solutions
+
+**1. Conceptual.** Does a valid authenticated session mean a user may read every document? Hint: distinguish identity and authority.
+
+Solution: no. Authentication says who the session represents; authorization checks the requested action and specific resource against trusted policy. The document's tenant, approval state and identity must be independently verified. Test own-tenant allow and cross-tenant deny cases, including missing fields.
+
+**2. Numerical.** Group D has TP=18, FN=2, TN=30 and FP=10. Compute recall, FNR, FPR and accuracy. Hint: denominators differ.
+
+Solution: positives $18+2=20$, negatives $30+10=40$, total 60. Recall $18/20=90\%$, FNR $2/20=10\%$, FPR $10/40=25\%$. Accuracy $(18+30)/60=48/60=80\%$. The error rates cannot be compared with another group unless labels, decision threshold and evaluation protocol are meaningful and documented.
+
+**3. Debugging.** A report fills undefined FNR with 0 and concludes group C is safest. Repair the report. Hint: group C has no observed positives.
+
+Solution: mark FNR and recall undefined, show actual positive count 0, total 5, and observed false-positive rate 0/5. Explain that the sample provides no evidence about missed positives. Collect appropriately governed representative outcomes or withhold conclusions. A NaN-handling policy must not turn missing evidence into a success.
+
+**4. Coding.** Extend Lab 1 to allow `read` only when an exact document ID is in a trusted reviewer-specific set. Hint: validate the resource identifier and require set membership in addition to the existing conjunction.
+
+Solution: after existing `authorize(identity, action, resource)`, obtain `resource.get('id')`; require a nonempty string and membership in `allowed_ids` loaded from a trusted permission store. Test `alpha/doc-1` allowed when approved and in the set, `alpha/doc-2` denied if absent, and cross-tenant denied even if a conflicting ID appears. Do not allow a user-provided set to grant authority. Document ID membership is an extra restriction, never a replacement for the tenant and action checks.
+
+**5. Applied/interview.** Equal recall is observed in two groups. Can a release be called fair and secure? Hint: look beyond one metric.
+
+Solution: no. Equal recall does not establish equal FPR, calibration, representative outcomes, appropriate target, recourse, privacy or resource authorization. Check counts and uncertainty, examine label/selection bias, review affected people and error costs, test security controls and document residual limitations. Explain which evidence supports which claim and which evidence is absent.
+
+## Mini-project: a local safety and responsibility test pack
+Use the synthetic support triage fixture. Write a one-page system card stating intended use, prohibited autonomous actions, escalation, data retention, failure policy and owner. Draw the data/action boundary and list at least four threats paired with negative or positive tests. Implement the resource-scoped allowlist, run all five fixture cases, add the document-scope cases, and preserve only public test IDs. Produce a subgroup table containing TP/FN/FP/TN, denominators, undefined-rate policy and a plot. In the review, separate observed arithmetic from any claim about real populations. The implementation and example counts in the labs give a complete runnable starting point. Propose how independent review, monitoring and recourse would work before deployment. Do not send real messages or connect to real customer records for this exercise.
+
+## Revision
+Security controls must be enforced by trusted code at actual data and action boundaries. Authentication and resource authorization are distinct. Model output and retrieved text are not authority. Privacy needs purpose limitation, access and retention controls. Subgroup metrics are diagnostics with denominators, uncertainty and label limitations, not proof of fairness. Document and test human oversight, fallback and recourse. A local fixture verifies a narrow behavior, not compliance or production readiness.
+
+## Further reading
+- [NIST AI Risk Management Framework](https://www.nist.gov/itl/ai-risk-management-framework) — govern, map, measure and manage risk.
+- [OWASP Machine Learning Security Top 10](https://owasp.org/www-project-machine-learning-security-top-10/) — threat categories and mitigations.
+- [Python hmac](https://docs.python.org/3/library/hmac.html) — comparison primitive and its scope.
+- [Scikit-learn confusion matrix](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.confusion_matrix.html) — explicit label order.
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-security-and-responsible-ai-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Define purpose and affected decisions, then identify assets and failure paths. Specify enforceable access/action controls and an evaluation rubric. Calculate subgroup metrics with counts and uncertainty, inspect label and selection bias and discuss competing objectives with accountable stakeholders. Test controls and publish a clear model/system card without claiming perfect safety.
+
+### Guided mathematical steps
+
+**Step 1.** False-negative rate divides missed positives by observed actual positives; the denominator must be positive.
+
+$$\mathrm{FNR}=FN/(TP+FN)$$
+
+**Step 2.** Compute rates under the same positive-label definition.
+
+$$\mathrm{FNR}_A=2/(8+2)=0.2,\quad\mathrm{FNR}_B=4/(6+4)=0.4$$
+
+**Step 3.** The difference is twenty percentage points, not a twenty-percent relative increase; both groups have only ten positive observations.
+
+$$\mathrm{gap}=0.4-0.2=0.2$$
+
+### Solved numerical example
+
+Group A with TP=8,FN=2 has FNR 20%; group B with TP=6,FN=4 has FNR 40%. The twenty-percentage-point difference is a diagnostic, while ten positives per group is limited evidence and causes remain unknown.
+
+### Guided teaching lab
+
+Group A has eight true positives and two false negatives: FNR 2/10=0.2. B has six/four: 0.4. The gap is twenty percentage points, with only ten observed positive cases per group. It is a diagnostic requiring uncertainty/context, not proof of causes or fairness.
+
+### Assumptions
+
+Labels and group counts are valid for the diagnostic and collection is permitted. The allowlist is trusted code outside model-generated text.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def fnr(tp,fn):
+    if tp<0 or fn<0 or tp+fn==0: raise ValueError('positive observed denominator required')
+    return fn/(tp+fn)
+assert fnr(8,2)==.2 and fnr(6,4)==.4
+allowed={'read_approved_document'}
+def authorized(action): return action in allowed
+assert authorized('read_approved_document') and not authorized('delete_all_data')
+```
+
+```python
+import numpy as np
+tp = np.array([8, 6])
+fn = np.array([2, 4])
+rates = fn / (tp + fn)
+np.testing.assert_allclose(rates, [0.2, 0.4])
+assert abs(rates[1] - rates[0] - 0.2) < 1e-12
+```
+
+```python
+import hmac
+expected="public-teaching-token"
+assert hmac.compare_digest(expected,"public-teaching-token")
+assert not hmac.compare_digest(expected,"wrong-public-token")
+```

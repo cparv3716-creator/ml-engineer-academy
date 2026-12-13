@@ -1,0 +1,388 @@
+---
+id: dimensionality-feature-selection-vs-extraction
+title: "Feature selection vs extraction"
+status: published
+---
+
+Required lesson IDs: `data-tools-array-creation-dimensions-and-shape`, `mathematics-scalars-vectors-matrices-and-tensors`.
+
+# Feature selection vs extraction
+
+## Why this matters
+
+Suppose a fraud model uses hundreds of measurements. If you remove all but ten existing measurements, the new input columns are still recognizable. If you instead replace them by ten weighted combinations, the inputs are new coordinates. Both shrink a representation, but they are different interventions for interpretation, measurement cost and prediction. This lesson demonstrates why a high retained-variance fraction does not guarantee useful classification.
+
+## Learning objectives
+
+- Distinguish selection from extraction by their linear maps, dimensions and acquisition cost.
+- Construct a counterexample where PCA discards the label signal.
+- Compare a supervised selector and PCA inside identical validation folds.
+
+## Before you begin
+
+Know vector and matrix shapes, feature labels and covariance. An eigenvector is a direction unchanged up to scale by a matrix; PCA will be derived more fully in the next lesson.
+
+## Selection, extraction and objectives
+
+Consider a row vector $x^T$ with $d$ original measurements. Feature selection chooses an index set $S$ of $k$ coordinates, where $k\le d$. A filter such as ANOVA F-score ranks individual features using association with training labels; a wrapper tests a subset using a prediction model; an embedded method such as Lasso can shrink coefficients to zero as part of training. The method and number of selected features are hyperparameters.
+
+Linear extraction multiplies by a matrix $W\in\mathbb R^{d\times k}$. Its new coordinates may combine every original measurement. Nonlinear extraction may learn a nonlinear map, e.g. an autoencoder. PCA is linear, unsupervised and uses a variance criterion, not a label prediction criterion. Selection can reduce sensor acquisition or storage cost; extraction may still need all raw inputs before it compresses them. Neither method is necessarily invertible or good for a downstream model.
+
+Supervised selection uses label information and belongs inside training folds. PCA is unsupervised extraction under a variance/reconstruction objective. A low-variance feature can perfectly distinguish a target. Interpretation, measurement cost and sparse deployment constraints can favor selection even when extraction compresses more.
+
+## Selection is a special projection
+
+Represent an observation as column $x\in\mathbb R^d$. Let $e_j$ denote a standard basis vector (one in coordinate j, zeros elsewhere). For selected coordinates $S=(s_1,\dots,s_k)$, define $W_S=[e_{s_1},\dots,e_{s_k}]$.
+
+**Step 1.** Each dot product selects exactly one coordinate.
+
+$$
+z=W_S^Tx=(x_{s_1},\ldots,x_{s_k})^T
+$$
+
+**Step 2.** A general linear extraction combines input measurements instead of simply selecting.
+
+$$
+z=W^Tx,\qquad z_j=\sum_{i=1}^d W_{ij}x_i
+$$
+
+**Step 3.** Rank-nullity shows that a map from d to k dimensions loses some directions if k&lt;d.
+
+$$
+\operatorname{rank}(W^T)\le k,\quad \dim\ker(W^T)\ge d-k
+$$
+
+Selection preserves the chosen names and units. A full-column-rank projection can retain particular directions exactly, but not every arbitrary input when k&lt;d. Nonlinear extraction can preserve information on a restricted manifold; the above proof is for linear maps on the full space.
+
+## A high-variance nuisance can hide the target
+
+Use the four equally weighted rows $(-10,-0.1),(-10,0.1),(10,-0.1),(10,0.1)$. Denote the first coordinate by $a$, the second by $b$, and let the binary label be $y=\mathbf1[b>0]$. Here covariance uses the population convention (divide by four), so it differs by a common factor from sample covariance.
+
+**Step 1.** Each positive value has a matching negative value.
+
+$$
+E[a]=E[b]=0
+$$
+
+**Step 2.** The large nuisance coordinate has high variance.
+
+$$
+E[a^2]=\frac{100+100+100+100}{4}=100
+$$
+
+**Step 3.** The tiny coordinate determines the label but contributes little variance.
+
+$$
+E[b^2]=\frac{0.01+0.01+0.01+0.01}{4}=0.01
+$$
+
+**Step 4.** Opposite products cancel, so covariance is diagonal.
+
+$$
+E[ab]=\frac{1-1-1+1}{4}=0
+$$
+
+**Step 5.** The first principal component is the nuisance direction and captures almost 99.99% of variance.
+
+$$
+C=\begin{bmatrix}100&0\\0&0.01\end{bmatrix},\quad r_1=\frac{100}{100.01}\approx0.999900
+$$
+
+For the same extracted score -10 there are opposite labels; similarly for +10. On this uniform four-case distribution, any deterministic function of the first score alone has maximum accuracy 1/2. Selection of b alone gives perfect label separation by sign. Scaling both coordinates to unit variance changes the PCA covariance to identity, so the first direction becomes non-unique, not necessarily the informative axis. Neither raw nor standardized PCA is a supervised objective.
+
+## Feature pathways
+
+```text
+x = (age, income, tenure, count)
+      |                      |
+select columns          extract combinations
+      |                      |
+(income, count)         (w1 dot x, w2 dot x)
+names retained          new coordinates
+```
+
+For a two-column output, both paths have shape (n,2); equal shape does not imply equal information or input acquisition costs.
+
+## Native Python: prove a label collision
+
+Use the original four rows to compute the two population variances and the ambiguity after projecting to the first coordinate.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+rows = [(-10, -.1), (-10, .1), (10, -.1), (10, .1)]
+labels = [int(b > 0) for a,b in rows]
+means = [sum(row[j] for row in rows)/4 for j in range(2)]
+variance = [sum((r[j]-means[j])**2 for r in rows)/4 for j in range(2)]
+print([round(v,2) for v in variance])
+
+groups = {}
+for (a,b), y in zip(rows, labels):
+    groups.setdefault(a, []).append(y)
+print(groups)
+print("Selected b rule:", [int(b>0) for a,b in rows])
+```
+
+**Expected printed output (locally verified):**
+
+```text
+[100.0, 0.01]
+{-10: [0, 1], 10: [0, 1]}
+Selected b rule: [0, 1, 0, 1]
+```
+
+**Code walkthrough.**
+
+- Lines 1–5: Compute the means and each variance directly with native loops.
+- Lines 7–11: Group labels by the nuisance score. If both labels share a score, a deterministic classifier cannot separate that pair using only that score. The sign of b instead recovers all labels.
+
+**Interpretation.** Equal first coordinates have contradictory target labels. The result is structural, not a particular classifier failure.
+
+**Common errors.** Do not interpret the variance fraction as an accuracy fraction. Population and sample variance are different conventions but give the same principal direction here.
+
+**Try it.** Multiply the second coordinate by 200 while keeping labels fixed; predict which coordinate has larger variance.
+
+## NumPy: eigenanalysis and an explicit visual comparison
+
+Compute sample covariance from the same data, orient the leading direction consistently, and draw the original points and their first-component reconstruction.
+
+**Runtime:** Python with `matplotlib`, `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+X = np.array([[-10,-.1],[-10,.1],[10,-.1],[10,.1]])
+y = (X[:,1]>0).astype(int)
+Z = X-X.mean(axis=0)
+C = Z.T@Z/(len(X)-1)
+eig, V = np.linalg.eigh(C)
+w = V[:,-1]
+if w[0]<0:
+    w = -w
+scores = Z@w
+recon = np.outer(scores,w)+X.mean(axis=0)
+print(f"Variance retained: {eig[-1]/eig.sum():.6f}")
+print("Scores:", scores.tolist())
+
+fig, ax = plt.subplots(figsize=(6,4))
+for cls, marker in [(0,"o"),(1,"s")]:
+    mask=y==cls
+    ax.scatter(X[mask,0],X[mask,1],marker=marker,label=f"class {cls}")
+ax.scatter(recon[:,0],recon[:,1],marker="x",color="black",label="PCA reconstruction")
+ax.axhline(0,color="gray",linestyle="--")
+ax.set(xlabel="a: nuisance",ylabel="b: label signal",title="PCA collapses opposite labels")
+ax.legend()
+fig.tight_layout()
+plt.show()
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Variance retained: 0.999900
+Scores: [-10.0, -10.0, 10.0, 10.0]
+```
+
+**Code walkthrough.**
+
+- Lines 1–14: Center rows, use a symmetric eigensolver, take the largest eigenpair, and canonicalize sign for readable output.
+- Lines 16–25: Class markers show the label difference and the reconstruction marks the two overlapping pairs. Axes retain their original unequal units.
+
+**Interpretation.** Reconstruction uses the line b=0. The feature axes have deliberately different ranges; the plot is for label collision, not a Euclidean angle measurement.
+
+**Common errors.** Eigenvectors can flip sign; do not test the sign as a mathematical invariant. Use projector or sign-aligned direction.
+
+**Try it.** Change b scale and rerun; inspect the covariance eigenvalues before interpreting the picture.
+
+## Professional library: identical folds for selection versus PCA
+
+Compare two-dimensional representations with a logistic classifier on Iris. This is a development comparison using stratified folds, not final test performance. The selector uses labels within each fold.
+
+**Runtime:** Python with `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.decomposition import PCA
+from sklearn.linear_model import LogisticRegression
+X,y=load_iris(return_X_y=True)
+folds=list(StratifiedKFold(5,shuffle=True,random_state=7).split(X,y))
+
+for name, transform in [("selection", SelectKBest(f_classif,k=2)), ("PCA",PCA(n_components=2))]:
+    pipe=make_pipeline(StandardScaler(),transform,LogisticRegression(max_iter=1000))
+    scores=cross_val_score(pipe,X,y,cv=folds)
+    pipe.fit(X[folds[0][0]],y[folds[0][0]])
+    if name=="selection":
+        print("Selected indices:", pipe[1].get_support(indices=True).tolist())
+    else:
+        print("Component matrix shape:",pipe[1].components_.shape)
+    print(f"{name}: development accuracy={scores.mean():.3f}")
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Selected indices: [2, 3]
+selection: development accuracy=0.960
+Component matrix shape: (2, 4)
+PCA: development accuracy=0.927
+```
+
+**Code walkthrough.**
+
+- Lines 1–10: Freeze the same stratified folds for both methods. Iris has named measured features.
+- Lines 12–20: Cross-validation clones and refits all steps inside each training fold. Inspect the first fold representation; its fitted feature choices are not learned from held-out labels.
+
+**Interpretation.** The scores are measured on identical folds and the shape is two output dimensions. Selected indices identify original features; PCA rows identify combinations in standardized coordinates. No superiority claim follows from one small dataset.
+
+**Common errors.** Do not fit SelectKBest on all rows before cross-validation; it uses labels and would leak. Scaling also belongs in the pipeline.
+
+**Try it.** Compare k=1,2,3 and a no-reduction baseline inside inner folds; reserve final data outside selection.
+
+### Interactive experiment: Compare retained variation with a projection
+
+Use the PCA teaching model to vary the projected representation and inspect which direction retains spread. Ask what would happen if the labels depended on a direction perpendicular to the retained axis. The model illustrates geometry, not a supervised feature-selection result. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+A production pipeline needs consistent feature names, units, ordering and a serialized training-only transformation. Selection may reduce cost and improve auditability but miss interacting variables (two features can be jointly predictive even if neither is individually strong). Extraction can decorrelate or denoise but may erase rare signals and complicate interpretation. For a mini-project, repeat the Iris comparison with a nested split, report original selected names versus standardized component weights, the number of sensors needed at inference and held-out log loss. Include the no-reduction baseline and runtime; a 2-D plot is not a model evaluation.
+
+## Assumptions to keep visible
+
+Projection statistics and label-based selection must be fitted on training rows. Feature units and acquisition costs need explicit treatment.
+
+## Practice: problems and hints
+
+### Exercise 1: In a five-dimensional sensor vector, select coordinates 2 and 5 (one-based). Write the projection matrix.
+
+**Hint:** Columns are standard basis vectors.
+
+### Exercise 2: An analyst selects features using all labels and then cross-validates a classifier. Why is the estimate optimistic?
+
+**Hint:** Which fold influenced the selected indices?
+
+### Exercise 3: Which method is more plausible if the goal is to retire sensors?
+
+**Hint:** Ask which measurements remain necessary at inference.
+
+### Exercise 4: Swap the two coordinate scales in the toy.
+
+**Hint:** Variance rankings change but label definition need not.
+
+### Exercise 5: Can a two-dimensional linear extraction preserve every vector in four-dimensional space invertibly?
+
+**Hint:** Use rank-nullity.
+
+## Complete worked solutions
+
+### Solution 1
+
+$W=[e_2,e_5]=\begin{bmatrix}0&0\\1&0\\0&0\\0&0\\0&1\end{bmatrix}$. Multiplication by $W^T$ yields $(x_2,x_5)^T$. Its rank is 2 and the null space has dimension 3.
+
+### Solution 2
+
+The validation labels influenced the representation. Cross-validation then evaluates a model whose inputs were already optimized using those labels. Place supervised selection inside the pipeline, use inner folds for k, and reserve a separate outer evaluation.
+
+### Solution 3
+
+Selection can allow removal of unselected sensors because only their chosen coordinates enter the predictor. Extraction often mixes all sensors; reducing downstream representation size alone does not eliminate measurement cost. Confirm the actual preprocessing dependencies and validate performance.
+
+### Solution 4
+
+A sufficiently enlarged label coordinate becomes PCA’s first direction, showing that representation scale changes the unsupervised objective.
+
+### Solution 5
+
+No; rank is at most two, so at least two input directions belong to its null space.
+
+## Knowledge checks
+
+**Can an extraction with two linear components be invertible on all of R^4?**
+
+- A. Yes, if trained on enough data
+- B. No, its rank is at most two
+- C. Yes, if PCA explains 95% variance
+
+**Answer:** B. Rank-nullity gives a null space of dimension at least two; distinct vectors can share the same output.
+
+**Which transform uses labels in fitting?**
+
+- A. PCA
+- B. ANOVA F-score feature selection
+- C. Both always use labels
+
+**Answer:** B. The F-score uses class separation relative to within-class variation. PCA uses covariance only.
+
+**What does 99.99% explained variance imply about classifier accuracy?**
+
+- A. At least 99.99%
+- B. Nothing guaranteed about labels
+- C. At most 99.99%
+
+**Answer:** B. A low-variance coordinate can carry all label information, as the four-row counterexample shows.
+
+## Interview preparation
+
+**Interview:** Is PCA a selector? No, components mix features. Why does an ANOVA selector not establish causal relevance? Association can arise from confounding, leakage or correlated measurements. When might a wrapper be expensive? It repeatedly trains predictors for candidate subsets. Explain the difference between dropping inputs and reducing their transformed representation.
+
+## Revision notes
+
+Selection keeps coordinates; extraction creates coordinates. Match the objective to the task. Variance and predictive information are different. Fit all learned choices on the permitted training rows.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/decomposition.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `dimensionality-feature-selection-vs-extraction-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Selection is multiplication by a subset of identity columns, preserving names and units.
+
+2. A general W mixes coordinates; fewer output dimensions lose some directions.
+
+3. PCA ranks directions by variance, which does not include labels.
+
+4. Construct a tiny high-variance nuisance and low-variance label coordinate to disprove any universal equivalence between reconstruction and prediction.
+
+### Solved numerical example
+
+Rows (-10,-0.1),(-10,0.1),(10,-0.1),(10,0.1) have coordinate variances 100 and 0.01. The second coordinate’s sign perfectly defines a binary label, but a one-component PCA keeps the first coordinate and loses that label distinction.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+X = np.array([[-10.,-.1],[-10.,.1],[10.,-.1],[10.,.1]])
+y = (X[:,1] > 0).astype(int)
+np.testing.assert_allclose(X.var(axis=0), [100., .01])
+C = np.cov(X, rowvar=False)
+values, vectors = np.linalg.eigh(C)
+z = X@vectors[:,-1]
+assert np.isclose(z[0], z[1]) and y[0] != y[1]
+np.testing.assert_array_equal(X[:,1] > 0, y)
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.decomposition import PCA
+X, y = load_iris(return_X_y=True)
+selected = SelectKBest(f_classif, k=2).fit(X, y)
+extracted = PCA(n_components=2).fit(X)
+assert selected.transform(X).shape == extracted.transform(X).shape == (150,2)
+assert selected.get_support().sum() == 2
+```

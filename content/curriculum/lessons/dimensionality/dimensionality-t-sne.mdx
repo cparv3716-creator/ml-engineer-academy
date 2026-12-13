@@ -1,0 +1,438 @@
+---
+id: dimensionality-t-sne
+title: "t-SNE"
+status: published
+---
+
+Required lesson IDs: `dimensionality-curse-of-dimensionality`, `unsupervised-distance-metrics`.
+
+# t-SNE
+
+## Why this matters
+
+When you visualize embeddings from a neural network, a two-dimensional linear projection may obscure local neighborhoods. t-distributed stochastic neighbor embedding (t-SNE) tries to reproduce which pairs are likely neighbors by matching probability distributions. It is not a map of exact global distances: far-away islands, axis orientation and cluster area can be arbitrary. We will derive the probabilities and the gradient, implement the dense core and compare two actual embeddings.
+
+## Learning objectives
+
+- Compute conditional Gaussian neighbor probabilities, perplexity and symmetric joint probabilities.
+- Derive Student-t embedding weights, KL loss and its attraction/repulsion gradient.
+- Run a small verified optimizer and an Iris visualization with a neighborhood quality diagnostic.
+
+## Before you begin
+
+Know Euclidean distance, exponentials and logarithms, entropy, KL divergence and gradient descent. Here x is an original feature vector and y is a learned embedding, not a class label.
+
+## Matching neighborhoods instead of raw distances
+
+Suppose $x_1,\ldots,x_n$ are original feature vectors after a justified scaling step. For each anchor i, t-SNE uses a Gaussian centered on that point to give neighbors probabilities. Nearby points receive larger weights, while far points receive exponentially small weights. A local bandwidth $\sigma_i>0$ adapts to density: a crowded region can use a narrower kernel than a sparse one to attain the same effective neighborhood size.
+
+Perplexity is $\exp(H_i)$, where $H_i=-\sum_{j\ne i}p_{j|i}\log p_{j|i}$ in nats. Uniform mass on k neighbors has entropy log k and perplexity k. The practical bandwidth search adjusts sigma until entropy is near log of the requested perplexity; tied distances can limit the attainable range. The chosen perplexity must be smaller than n and is a hyperparameter, not a count of exact neighbors.
+
+Perplexity controls the entropy of conditional high-dimensional neighbor distributions through local bandwidths. Symmetrized probabilities define a fixed target P; low-dimensional Student-t weights define Q. Nonconvex optimization, initialization and early exaggeration affect results. Apparent islands do not prove discrete real categories.
+
+## High-dimensional probabilities
+
+Define $d_{ij}=\lVert x_i-x_j\rVert_2$. Exclude the self-pair i=j. All distributions below use ordered pairs, so a pair i,j and its reverse are both counted.
+
+**Step 1.** The Gaussian kernel decreases as squared distance grows.
+
+$$
+a_{ij}=\exp\left(-\frac{d_{ij}^2}{2\sigma_i^2}\right),\quad a_{ii}=0
+$$
+
+**Step 2.** Normalize each row to sum to one. Conditional probabilities need not be symmetric.
+
+$$
+p_{j|i}=\frac{a_{ij}}{\sum_{k\ne i}a_{ik}}
+$$
+
+**Step 3.** Symmetrize and account for n conditional rows.
+
+$$
+p_{ij}=\frac{p_{j|i}+p_{i|j}}{2n},\quad p_{ii}=0
+$$
+
+**Step 4.** Each set of conditional probabilities sums to n; the joint matrix has total mass one.
+
+$$
+\sum_{i\ne j}p_{ij}=\frac{n+n}{2n}=1
+$$
+
+For distances 1 and 2 with sigma=1, the unnormalized weights are $e^{-1/2}\approx0.60653$ and $e^{-2}\approx0.13534$. The sum is 0.74187. Dividing gives 0.81757 and 0.18243. Compare with the low-dimensional kernel below: those distances give raw weights 0.5 and 0.2, which fall off less rapidly. Subtract a common largest log weight before exponentiating in implementation.
+
+## Low-dimensional probabilities and objective
+
+For embedded coordinates $y_i\in\mathbb R^m$, typically m=2, define squared distances $r_{ij}=\lVert y_i-y_j\rVert^2$ and weights $w_{ij}=(1+r_{ij})^{-1}$ off the diagonal. Let $Z_Q$ be the sum of off-diagonal weights. P is fixed by the high-dimensional data.
+
+**Step 1.** Normalize Student-t weights globally across ordered pairs.
+
+$$
+Z_Q=\sum_{a\ne b}w_{ab},\qquad q_{ij}=w_{ij}/Z_Q,\quad q_{ii}=0
+$$
+
+**Step 2.** Minimize KL divergence from desired P to current Q; terms with p=0 contribute zero.
+
+$$
+C(Y)=\sum_{i\ne j}p_{ij}\log\frac{p_{ij}}{q_{ij}}
+$$
+
+**Step 3.** Replace q with w/Z_Q and use total P mass one.
+
+$$
+C(Y)=\sum_{i\ne j}p_{ij}\log p_{ij}-\sum_{i\ne j}p_{ij}\log w_{ij}+\log Z_Q
+$$
+
+**Step 4.** Replace log w with minus log(1+r). Only the final two terms depend on Y.
+
+$$
+C(Y)=\text{constant}+\sum_{i\ne j}p_{ij}\log(1+r_{ij})+\log Z_Q
+$$
+
+High-p neighbors are expensive to separate when their q is tiny. The globally normalized Q also imposes competition among pairs. A heavy-tailed kernel provides room for moderately separated neighbors in a small embedding. The objective is asymmetric, not a direct least-squares distance-preservation objective.
+
+## Derive the gradient, including the normalization term
+
+We differentiate with respect to one embedding vector $y_i$. Let $\Delta_{ij}=y_i-y_j$. Because P, W and Q are symmetric and ordered pairs are counted twice, each unordered pair involving i contributes two equal derivative terms.
+
+**Step 1.** Differentiate the squared Euclidean distance componentwise.
+
+$$
+\frac{\partial r_{ij}}{\partial y_i}=2\Delta_{ij}
+$$
+
+**Step 2.** Chain rule: derivative of log(1+r) is 1/(1+r).
+
+$$
+\frac{\partial\log(1+r_{ij})}{\partial y_i}=2w_{ij}\Delta_{ij}
+$$
+
+**Step 3.** Both directions of each symmetric pair contribute, yielding four rather than two.
+
+$$
+\frac{\partial}{\partial y_i}\sum_{a\ne b}p_{ab}\log(1+r_{ab})=4\sum_{j\ne i}p_{ij}w_{ij}\Delta_{ij}
+$$
+
+**Step 4.** Differentiate the reciprocal kernel; its derivative is negative.
+
+$$
+\frac{\partial w_{ij}}{\partial y_i}=-2w_{ij}^2\Delta_{ij}
+$$
+
+**Step 5.** Use the chain rule for the log normalizer and ordered-pair symmetry.
+
+$$
+\frac{\partial\log Z_Q}{\partial y_i}=-\frac{4}{Z_Q}\sum_{j\ne i}w_{ij}^2\Delta_{ij}=-4\sum_{j\ne i}q_{ij}w_{ij}\Delta_{ij}
+$$
+
+**Step 6.** Add the attractive and repulsive contributions.
+
+$$
+\boxed{\nabla_{y_i}C=4\sum_{j\ne i}(p_{ij}-q_{ij})w_{ij}(y_i-y_j)}
+$$
+
+A gradient descent step is $y_i\leftarrow y_i-\eta\nabla_{y_i}C$ with learning rate $\eta>0$. When p is larger than q, that pair's contribution tends to pull the points closer; when q exceeds p, it tends to push them apart. The joint optimization is nonconvex. Translation and rotation leave all distances unchanged, and many different layouts can have similar losses. Early exaggeration, momentum and approximate kernels in professional implementations alter the optimization path.
+
+## Native Python: conditional probability and perplexity
+
+Compute the two-neighbor probabilities of the worked example with native math. A stable normalization subtracts the largest log weight.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+from math import exp, log
+
+def neighbor_prob(distances,sigma):
+    if sigma<=0 or not distances:
+        raise ValueError("positive bandwidth and neighbors required")
+    logits=[-(d*d)/(2*sigma*sigma) for d in distances]
+    m=max(logits)
+    weights=[exp(z-m) for z in logits]
+    total=sum(weights)
+    return [a/total for a in weights]
+
+p=neighbor_prob([1.,2.],1.)
+H=-sum(v*log(v) for v in p if v>0)
+print("Probabilities:",[round(v,5) for v in p])
+print(f"Entropy={H:.5f}, perplexity={exp(H):.5f}")
+print("Uniform four-neighbor perplexity:",round(exp(-4*.25*log(.25)),5))
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Probabilities: [0.81757, 0.18243]
+Entropy=0.47505, perplexity=1.60810
+Uniform four-neighbor perplexity: 4.0
+```
+
+**Code walkthrough.**
+
+- Lines 1–10: Compute squared-distance log weights, shift them by a common maximum and normalize. Distances are nonnegative and exclude self.
+- Lines 12–16: Entropy ignores zero terms by continuity. Exponentiate entropy to obtain effective neighborhood size.
+
+**Interpretation.** The closer neighbor receives about 81.76% of the conditional mass. Perplexity lies between one and two for this nonuniform two-neighbor row; the uniform four-neighbor case is exactly four.
+
+**Common errors.** Do not include self-distance in the row normalization or confuse raw weights with probabilities. Use natural logs consistently with exp for perplexity.
+
+**Try it.** Change sigma to .5 and 2; a narrower kernel concentrates mass on the closest neighbor.
+
+## NumPy: dense fixed-P core and finite-difference gradient audit
+
+Use the original normalized 3-by-3 P. This is a tiny mathematical optimizer, not a full t-SNE implementation: it does not perform bandwidth search, exaggeration, momentum or approximate neighbor search.
+
+**Runtime:** Python with `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+P=np.array([[0.,.2,.1],[.2,0.,.2],[.1,.2,0.]])
+Y=np.array([[-1.,0.],[0.,.5],[1.,0.]])
+def value_gradient(Y):
+    delta=Y[:,None,:]-Y[None,:,:]
+    weight=1/(1+(delta*delta).sum(axis=2))
+    np.fill_diagonal(weight,0.)
+    Q=weight/weight.sum()
+    mask=P>0
+    value=np.sum(P[mask]*np.log(P[mask]/Q[mask]))
+    gradient=4*np.sum(((P-Q)*weight)[:,:,None]*delta,axis=1)
+    return value,gradient
+
+before,g=value_gradient(Y)
+h=1e-5
+plus=Y.copy();minus=Y.copy()
+plus[0,0]+=h;minus[0,0]-=h
+numeric=(value_gradient(plus)[0]-value_gradient(minus)[0])/(2*h)
+print(f"Analytic and numeric gradient: {g[0,0]:.8f}, {numeric:.8f}")
+np.testing.assert_allclose(g[0,0],numeric,atol=1e-8)
+np.testing.assert_allclose(g.sum(axis=0),0.,atol=1e-12)
+
+for _ in range(50):
+    _,g=value_gradient(Y)
+    Y-=.1*g
+after,_=value_gradient(Y)
+print(f"KL before={before:.6f}, after={after:.6f}")
+print("Decreased:",bool(after<before))
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Analytic and numeric gradient: -0.00580499, -0.00580499
+KL before=0.000869, after=0.000344
+Decreased: True
+```
+
+**Code walkthrough.**
+
+- Lines 1–12: Pair displacement array has shape (3,3,2). Exclude the diagonal before global Q normalization, evaluate KL on positive P terms, and apply the derived gradient.
+- Lines 14–21: Check one coordinate using central finite differences while P is fixed. Translation invariance also implies total gradient zero.
+- Lines 23–28: Use small simultaneous gradient steps and measure actual loss decrease rather than assuming every step size works.
+
+**Interpretation.** The finite-difference and analytic gradients match and the objective decreases for these inputs. This verifies the core expression at a numerical point, not global convergence.
+
+**Common errors.** Do not normalize Q row by row. Do not use unnormalized P or update each row using already-updated neighboring rows within one gradient calculation.
+
+**Try it.** Try a larger learning rate and inspect the objective; change P to make the two end points likely neighbors.
+
+## Professional library: compare perplexities and local trustworthiness
+
+Use all Iris rows only for a descriptive unsupervised visualization; labels color the result after fitting. The same standardized inputs are used for both exact t-SNE layouts. This is not held-out model selection.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.manifold import TSNE,trustworthiness
+from sklearn.preprocessing import StandardScaler
+X,labels=load_iris(return_X_y=True)
+X=StandardScaler().fit_transform(X)
+fig,axs=plt.subplots(1,2,figsize=(9,4),layout="constrained")
+
+for ax,perp in zip(axs,[5,30]):
+    model=TSNE(n_components=2,perplexity=perp,max_iter=750,init="pca",learning_rate="auto",random_state=7,method="exact")
+    Y=model.fit_transform(X)
+    t=trustworthiness(X,Y,n_neighbors=5)
+    print(f"perplexity={perp}: shape={Y.shape}, trustworthiness={t:.3f}, KL={model.kl_divergence_:.4f}")
+    assert np.isfinite(Y).all() and np.isfinite(model.kl_divergence_)
+    for c in np.unique(labels):
+        ax.scatter(*Y[labels==c].T,s=15,label=f"species {c}")
+    ax.set(title=f"perplexity {perp}",xlabel="embedding 1",ylabel="embedding 2")
+    ax.set_aspect("equal",adjustable="box")
+axs[0].legend(fontsize=8)
+fig.suptitle("Local-neighborhood visualization (not a classifier)")
+plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+perplexity=5: shape=(150, 2), trustworthiness=0.987, KL=0.3492
+perplexity=30: shape=(150, 2), trustworthiness=0.993, KL=0.1497
+```
+
+**Code walkthrough.**
+
+- Lines 1–8: Prepare measured Iris features; use labels only for coloring. A full-data fit is appropriate for this descriptive exercise, not a final predictive holdout.
+- Lines 10–22: Fit two layouts with the same seed but different local entropy targets. Trustworthiness penalizes neighbors introduced in the embedding that were not sufficiently close in input rank; it is a local diagnostic, not class accuracy.
+
+**Interpretation.** The two layouts may differ substantially. Compare local trustworthiness at the same neighborhood size; KL values for different perplexities use different target P and are not directly a universal quality ranking. Axis orientations and scales are arbitrary.
+
+**Common errors.** Scikit-learn TSNE uses `max_iter` in recent versions; older versions may call it n_iter. Standard sklearn TSNE has no general out-of-sample transform. Do not fit a downstream classifier on a joint train/test t-SNE embedding and claim honest inductive evaluation.
+
+**Try it.** Repeat seeds and compute trustworthiness and actual neighbor overlap. Examine whether apparent islands persist without class colors.
+
+## Engineering application and model limitations
+
+t-SNE is useful for exploring embedding neighborhoods, identifying unusual observations and forming hypotheses. The dense calculation requires O(n²) pair storage and roughly O(n²m) gradient work, so production approximations matter. Its layout is not usually an inductive feature map for new rows and cannot establish actual clusters, class density or causality. For a project repeat Iris or a training-only embedding with several perplexities/seeds and report trustworthiness at fixed k, neighbor overlap, reproducibility and runtime. Do not choose hyperparameters with final test labels. If an out-of-sample transform is required, consider a suitable inductive method and validate it.
+
+## Assumptions to keep visible
+
+Perplexity must be smaller than row count and meaningful for neighborhood scale. The scratch optimizer is a tiny fixed-P core, not the library’s full initialization/acceleration scheme.
+
+## Practice: problems and hints
+
+### Exercise 1: A row has three equal conditional probabilities. Compute entropy and perplexity.
+
+**Hint:** Use p=1/3 for each neighbor.
+
+### Exercise 2: A two-dimensional embedding is translated by (10,-3). Does the t-SNE objective change?
+
+**Hint:** Inspect pairwise differences.
+
+### Exercise 3: Debug a gradient implementation using coefficient 2 instead of 4.
+
+**Hint:** How many ordered pair terms depend on a coordinate?
+
+### Exercise 4: Check the gradient by central differences on one embedding coordinate.
+
+**Hint:** Keep P fixed during the perturbation.
+
+### Exercise 5: What is perplexity for a uniform distribution over four neighbors?
+
+**Hint:** It is exp of entropy in nats.
+
+## Complete worked solutions
+
+### Solution 1
+
+$H=-3(1/3)\log(1/3)=\log3$. Thus $\exp(H)=3$. With one neighbor carrying nearly all mass, entropy approaches zero and perplexity approaches one.
+
+### Solution 2
+
+No. The translation cancels from every difference y_i-y_j, so r, W, Q and KL remain identical. The same holds for orthogonal rotations/reflections. Arbitrary rescaling generally changes the objective.
+
+### Solution 3
+
+The symmetric ordered-pair sum includes (i,j) and (j,i). Each squared-distance derivative contributes a factor two; both together give four. With an explicitly unordered convention the normalization and objective must be redefined consistently, not just change a coefficient.
+
+### Solution 4
+
+Compare a symmetric loss difference divided by twice the step with the matching gradient element, using absolute tolerance near zero.
+
+### Solution 5
+
+Entropy is log 4 and perplexity is 4.
+
+## Knowledge checks
+
+**What is perplexity?**
+
+- A. Exactly the number of selected nearest neighbors
+- B. Exponentiated conditional entropy
+- C. The learning rate
+
+**Answer:** B. It measures effective support of a probability distribution and controls local bandwidths.
+
+**Does a large gap between t-SNE islands prove the original data have that same gap?**
+
+- A. Yes, exactly
+- B. No, global geometry is not calibrated
+- C. Only if labels are colored
+
+**Answer:** B. t-SNE emphasizes probability neighborhoods; distant placements can vary by seed and hyperparameters.
+
+**Why is P held fixed during the gradient check?**
+
+- A. P depends on the original feature data, not Y
+- B. P must always equal Q
+- C. P is computed from labels
+
+**Answer:** A. Only low-dimensional Q depends on the embedding coordinates in this objective.
+
+## Interview preparation
+
+**Interview:** Why Student-t rather than Gaussian in the embedding? Heavy tails allow separated points to exert meaningful repulsion and address crowding. Why asymmetric KL? It weights terms by original p, so missing strong original neighbors is expensive. Can you predict a new point with sklearn TSNE.transform? Standard TSNE is a fitting/embedding procedure without a general transform API.
+
+## Revision notes
+
+Build conditional Gaussian distributions, symmetrize, normalize Student weights globally and optimize KL. Local geometry is the goal; check multiple seeds, avoid interpreting global axes or gaps.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/manifold.html)
+- [Original t-SNE paper](https://jmlr.org/papers/v9/vandermaaten08a.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `dimensionality-t-sne-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Normalize Gaussian neighbor rows excluding self and adjust bandwidth toward the requested perplexity.
+
+2. Symmetrize and divide by twice n so ordered pair probabilities sum to one.
+
+3. Put $r_{ij}=\lVert y_i-y_j\rVert^2$, $w_{ij}=(1+r_{ij})^{-1}$ and $Z=\sum_{a\ne b}w_{ab}$. Then $q_{ij}=w_{ij}/Z$.
+
+4. Expand KL as a constant plus $\sum_{ij}p_{ij}\log(1+r_{ij})+\log Z$, using $\sum_{ij}p_{ij}=1$.
+
+5. The first variable term differentiates to $4\sum_jp_{ij}w_{ij}(y_i-y_j)$ because both ordered pairs contribute.
+
+6. The normalizer derivative is $\partial\log Z/\partial y_i=-4\sum_jw_{ij}^2(y_i-y_j)/Z=-4\sum_jq_{ij}w_{ij}(y_i-y_j)$.
+
+7. Add both contributions: $\partial C/\partial y_i=4\sum_j(p_{ij}-q_{ij})w_{ij}(y_i-y_j)$. Apply updates and audit actual loss.
+
+### Solved numerical example
+
+At distances 1 and 2 with sigma 1, unnormalized Gaussian weights are exp(-0.5) and exp(-2); normalized probabilities are approximately 0.8176 and 0.1824. In the low-dimensional kernel, squared distances 1 and 4 instead have weights 1/2 and 1/5.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+P = np.array([[0.,.2,.1],[.2,0.,.2],[.1,.2,0.]])
+Y = np.array([[-1.,0.],[0.,.5],[1.,0.]])
+def objective_gradient(Y):
+    delta = Y[:,None,:]-Y[None,:,:]
+    weight = 1/(1+np.sum(delta*delta,axis=2))
+    np.fill_diagonal(weight,0.)
+    Q = weight/weight.sum()
+    mask = P > 0
+    loss = np.sum(P[mask]*np.log(P[mask]/Q[mask]))
+    gradient = 4*np.sum(((P-Q)*weight)[:,:,None]*delta,axis=1)
+    return loss, gradient
+before, _ = objective_gradient(Y)
+for _ in range(50):
+    _, gradient = objective_gradient(Y)
+    Y -= .1*gradient
+assert objective_gradient(Y)[0] < before
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.manifold import TSNE
+from sklearn.preprocessing import StandardScaler
+X = StandardScaler().fit_transform(load_iris().data)
+model = TSNE(n_components=2, perplexity=15., max_iter=500, init='pca', learning_rate='auto', random_state=7, method='exact')
+Y = model.fit_transform(X)
+assert Y.shape == (150,2) and np.isfinite(Y).all()
+assert np.isfinite(model.kl_divergence_)
+```

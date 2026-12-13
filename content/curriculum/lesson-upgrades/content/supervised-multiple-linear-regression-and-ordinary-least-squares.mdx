@@ -1,0 +1,413 @@
+---
+id: supervised-multiple-linear-regression-and-ordinary-least-squares
+title: "Multiple Linear Regression and Ordinary Least Squares"
+status: published
+---
+
+Required lesson IDs: `supervised-simple-linear-regression`, `mathematics-determinants-and-rank`.
+
+# Multiple Linear Regression and Ordinary Least Squares
+
+## Why this matters
+
+A model predicting a house price from floor area alone can miss the effect of location, age or number of rooms. Multiple linear regression combines several available features into one numerical prediction. The model is linear in fitted coefficients even if its input features include nonlinear transformations. Ordinary least squares (OLS) chooses coefficients that make the sum of squared residuals as small as possible. We will see how the solution is a projection, why coefficients may be nonunique, and how to solve the equations safely.
+
+## Learning objectives
+
+- Build a design matrix with a correctly handled intercept.
+- Derive the normal equations and the residual orthogonality condition, including rank-deficient cases.
+- Use NumPy and scikit-learn to fit and audit paired predictions on measured data.
+
+## Before you begin
+
+Know the simple linear regression lesson, matrix multiplication, transpose, rank and gradients. Rows are observations; a response is a scalar per row.
+
+## One prediction, several feature weights
+
+For n training rows and p measured predictors, let $X\in\mathbb R^{n\times(p+1)}$ be the design matrix including a leading column of ones. Let $\beta=(b,w_1,\ldots,w_p)^T$ be p+1 coefficients and $y\in\mathbb R^n$ the numerical responses. For row i,
+
+$$
+\hat y_i=b+\sum_{j=1}^p x_{ij}w_j,\qquad \hat y=X\beta.
+$$
+
+The intercept b is the prediction at zero values of all features, which may not be a meaningful operating point if zero is outside the training range. A coefficient is a conditional change in the fitted prediction per one-unit increase of a feature with all others fixed. It is not a causal effect absent a suitable design and assumptions. Correlated features can make such a hypothetical change rare.
+
+With residual vector $r=y-X\beta$, OLS minimizes $L=\tfrac12r^Tr$. The factor one half simplifies differentiation; dividing by n also leaves the minimizer unchanged. Squaring errors penalizes large deviations. The coefficients have units response per feature unit; residuals have response units.
+
+An intercept is a column of ones or an equivalent centering calculation. Correlated features can make coefficients unstable while predictions remain similar. Full column rank gives a unique coefficient solution; rank deficiency leaves many coefficient vectors with identical fitted predictions. Normal equations explain the geometry but QR or SVD is preferable numerically.
+
+## Derive the normal equations
+
+The objective is a scalar. Matrix $X^TX$ has shape (p+1) by (p+1), and $X^Ty$ has p+1 entries.
+
+**Step 1.** Write squared residual length.
+
+$$
+L(\beta)=\tfrac12(y-X\beta)^T(y-X\beta)
+$$
+
+**Step 2.** Distribute the two vector factors.
+
+$$
+L(\beta)=\tfrac12(y^Ty-y^TX\beta-\beta^TX^Ty+\beta^TX^TX\beta)
+$$
+
+**Step 3.** The two cross terms are equal scalars.
+
+$$
+L(\beta)=\tfrac12y^Ty-\beta^TX^Ty+\tfrac12\beta^TX^TX\beta
+$$
+
+**Step 4.** The first term is constant; differentiate the linear term and symmetric quadratic.
+
+$$
+\nabla_\beta L=-X^Ty+X^TX\beta
+$$
+
+**Step 5.** Set the gradient to zero and rearrange. The residual is perpendicular to every design column.
+
+$$
+\boxed{X^TX\hat\beta=X^Ty},\qquad X^T(y-X\hat\beta)=0
+$$
+
+**Step 6.** The Hessian is positive semidefinite, so a stationary point minimizes this convex quadratic.
+
+$$
+v^T\nabla^2L\,v=v^TX^TXv=\lVert Xv\rVert^2\ge0
+$$
+
+Full column rank means $Xv=0$ only for v=0. Then the Hessian is positive definite and the coefficient minimizer is unique. Otherwise any null vector v can be added to a minimizer without changing fitted predictions, which remain a unique orthogonal projection onto the column space. QR or SVD least squares is preferable to explicitly inverting $X^TX$; forming the Gram matrix squares the nonzero singular-value condition number.
+
+## Worked example: solve two equations
+
+Use the original three-row design $X=\begin{bmatrix}1&0\\1&1\\1&2\end{bmatrix}$ and $y=(1,3,5)^T$. Although there is one measured predictor here, the design and solving method generalize directly to several.
+
+**Step 1.** Sum the ones column, x values, x² and the paired products with y.
+
+$$
+X^TX=\begin{bmatrix}3&3\\3&5\end{bmatrix},\qquad X^Ty=\begin{bmatrix}9\\13\end{bmatrix}
+$$
+
+**Step 2.** Write the normal equations as simultaneous scalar equations.
+
+$$
+3b+3w=9,\qquad3b+5w=13
+$$
+
+**Step 3.** Subtract the first equation from the second.
+
+$$
+2w=13-9=4\Longrightarrow w=2
+$$
+
+**Step 4.** Substitute the slope into the first equation.
+
+$$
+3b=9-3(2)=3\Longrightarrow b=1
+$$
+
+**Step 5.** Check the prediction for every row; the synthetic data lie exactly on a line.
+
+$$
+X\hat\beta=(1,3,5)^T,\qquad r=(0,0,0)^T
+$$
+
+For a new feature value x=4, prediction is $1+2(4)=9$. If the design has an extra duplicate x column, $(b,w_1,w_2)=(1,1,1)$ and $(1,2,0)$ produce the same predictions; only their sum is identified.
+
+## Shapes and the projection interpretation
+
+```text
+X (n x p+1)         beta (p+1)        y_hat (n)
+[ 1  x11 ... ]       [ b  ]           [ yhat1 ]
+[ 1  x21 ... ]   @   [ w1 ]     =     [ yhat2 ]
+[ ...        ]       [ ...]           [ ...   ]
+                                         |
+                                  residual y-y_hat
+                                  perpendicular to X columns
+```
+
+Each row gives one prediction. OLS does not require the residual to be zero, only orthogonal to the fitted design subspace.
+
+## Native Python: expose predictions and normal-equation sums
+
+Compute the original design manually using loops, solve the 2-by-2 system by elimination, and report residuals. A general matrix solver is used in the NumPy example.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+x=[0,1,2]; y=[1,3,5]
+n=len(x)
+sx=sum(x); sy=sum(y)
+sxx=sum(a*a for a in x)
+sxy=sum(a*b for a,b in zip(x,y))
+print("Gram:",[[n,sx],[sx,sxx]],"right side:",[sy,sxy])
+
+den=n*sxx-sx*sx
+if den==0: raise ValueError("constant predictor")
+w=(n*sxy-sx*sy)/den
+b=(sy-w*sx)/n
+pred=[b+w*a for a in x]
+r=[a-b for a,b in zip(y,pred)]
+print("Intercept and slope:",b,w)
+print("Predictions:",pred)
+print("Residual sum and x dot residual:",sum(r),sum(a*b for a,b in zip(x,r)))
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Gram: [[3, 3], [3, 5]] right side: [9, 13]
+Intercept and slope: 1.0 2.0
+Predictions: [1.0, 3.0, 5.0]
+Residual sum and x dot residual: 0.0 0.0
+```
+
+**Code walkthrough.**
+
+- Lines 1–6: Construct each Gram entry and cross-product using native sums.
+- Lines 8–16: Eliminate the intercept from the two equations and check both residual orthogonality conditions.
+
+**Interpretation.** The exact-fit example gives zero residual. In noisy data the two printed orthogonality sums can remain near zero even when individual residuals do not.
+
+**Common errors.** The formula is specialized to one varying predictor plus intercept. For a general design use least squares, not ad-hoc scalar formulas. Pair rows correctly.
+
+**Try it.** Change y to [1,3,6]; calculate the intercept and slope by hand and compare.
+
+## NumPy: stable least squares and a duplicated feature
+
+Solve the original design and an exactly rank-deficient design using `lstsq`. Show that the minimum-norm representative changes the coefficients but not predictions.
+
+**Runtime:** Python with `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+x=np.arange(3.)
+X=np.column_stack([np.ones(3),x])
+y=np.array([1.,3.,5.])
+beta,_,rank,_=np.linalg.lstsq(X,y,rcond=None)
+print("Full rank:",rank,"beta:",beta.round(6).tolist())
+np.testing.assert_allclose(X.T@(y-X@beta),0.,atol=1e-12)
+
+D=np.column_stack([X,x])
+gamma,_,rank2,_=np.linalg.lstsq(D,y,rcond=None)
+print("Duplicate rank:",rank2,"beta:",gamma.round(6).tolist())
+print("Predictions match:",bool(np.allclose(X@beta,D@gamma)))
+print("Null direction maps to zero:",(D@np.array([0.,1.,-1.])).tolist())
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Full rank: 2 beta: [1.0, 2.0]
+Duplicate rank: 2 beta: [1.0, 1.0, 1.0]
+Predictions match: True
+Null direction maps to zero: [0.0, 0.0, 0.0]
+```
+
+**Code walkthrough.**
+
+- Lines 1–7: Use a stable least-squares routine and its reported numerical rank; verify the stationarity condition.
+- Lines 9–13: Duplicate the slope column; a vector [0,1,-1] is in the null space. SVD least squares returns a minimum-norm solution.
+
+**Interpretation.** Rank remains two although there are three coefficients. Nonuniqueness is about parameters, not fitted training values.
+
+**Common errors.** Do not form `inv(X.T@X)@X.T@y`; the duplicate case is singular. Do not add a ones column when using a library estimator that already fits its own intercept.
+
+**Try it.** Perturb the duplicate column slightly; inspect singular values and sensitivity of coefficients to tiny target changes.
+
+## Professional library: measured multi-feature regression and residual plot
+
+Predict Iris petal width in centimeters from the other three measured features. Freeze a random development holdout, train LinearRegression and compare predictions with NumPy least squares. This is a measured example, not a deployment benchmark.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_squared_error
+D=load_iris().data
+X,y=D[:,:3],D[:,3]
+tr,va=train_test_split(np.arange(len(y)),test_size=.3,random_state=7)
+A=np.column_stack([np.ones(len(tr)),X[tr]])
+B=np.column_stack([np.ones(len(va)),X[va]])
+model=LinearRegression().fit(X[tr],y[tr])
+beta=np.linalg.lstsq(A,y[tr],rcond=None)[0]
+p=model.predict(X[va])
+np.testing.assert_allclose(p,B@beta,atol=1e-10)
+print("Coefficients:",beta.round(4).tolist())
+print(f"Development RMSE: {np.sqrt(mean_squared_error(y[va],p)):.4f} cm")
+
+fig,axs=plt.subplots(1,2,figsize=(8,3.7),layout="constrained")
+lo=min(y[va].min(),p.min());hi=max(y[va].max(),p.max())
+axs[0].scatter(y[va],p,s=20)
+axs[0].plot([lo,hi],[lo,hi],color="gray",linestyle="--")
+axs[0].set(xlabel="Measured width (cm)",ylabel="Predicted width (cm)",title="Paired predictions")
+axs[1].scatter(p,y[va]-p,s=20)
+axs[1].axhline(0,color="gray",linestyle="--")
+axs[1].set(xlabel="Predicted width (cm)",ylabel="Residual (cm)",title="Residual audit")
+plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Coefficients: [-0.2023, -0.2409, 0.2552, 0.5412]
+Development RMSE: 0.1664 cm
+```
+
+**Code walkthrough.**
+
+- Lines 1–17: Train both implementations on the same rows. The NumPy design includes ones; the library fits an intercept internally. Evaluate only on held-out development responses.
+- Lines 19–27: The diagonal is perfect agreement; residual-versus-prediction can reveal bias or changing spread. Both axes use original response units.
+
+**Interpretation.** Numerical agreement checks implementation, while held-out RMSE evaluates prediction on this split. Residual patterns can suggest misspecification but do not establish a causal interpretation.
+
+**Common errors.** Do not train on the predicted target column. A residual sign convention must stay consistent. Check time/entity split requirements for real repeated observations.
+
+**Try it.** Add a duplicate training and development feature; compare predictions and rank. Fit a ridge model if conditioning is problematic.
+
+### Interactive experiment: Residual geometry
+
+Inspect the registered linear-regression lab, vary the fitted line and observe residuals and squared loss. Connect one-feature geometry to the multi-feature projection; a line in the lab is a special case of the design-matrix problem. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+OLS is fast, interpretable and a strong baseline for numerical targets. It is sensitive to outliers and misspecified relationships; correlated features make coefficient interpretation unstable. Conditional-mean assumptions and sampling structure matter for statistical inference; heteroskedasticity and dependence require appropriate standard errors. For a mini-project predict Iris petal width with a frozen split, compare a mean baseline, one-feature model and full design, then duplicate one feature. Record rank, residuals, RMSE, prediction agreement and the limits of conditional coefficient interpretation.
+
+## Assumptions to keep visible
+
+The optimizer requires finite paired data. Unbiased inference additionally needs an appropriate conditional-mean model and sampling assumptions; Gaussian errors are not required to compute OLS.
+
+## Practice: problems and hints
+
+### Exercise 1: For design columns ones, x1=(0,1,0), x2=(0,0,1), targets (1,4,6), solve for three coefficients.
+
+**Hint:** Each nonzero feature isolates one coefficient after using the first row.
+
+### Exercise 2: An intercept is present. Show why training residuals sum to zero.
+
+**Hint:** Take the first component of the normal equation.
+
+### Exercise 3: A library model includes an intercept, but the analyst also inserts a constant column and inverts the augmented Gram matrix. Diagnose.
+
+**Hint:** Identify redundant constant directions.
+
+### Exercise 4: Append a duplicate of the slope column.
+
+**Hint:** Find a vector in the new null space.
+
+### Exercise 5: Why is the Hessian positive semidefinite?
+
+**Hint:** Evaluate its quadratic form.
+
+## Complete worked solutions
+
+### Solution 1
+
+The first row gives b=1. The second gives 1+w1=4, hence w1=3. The third gives 1+w2=6, hence w2=5. All three predictions match; the square design is full rank.
+
+### Solution 2
+
+$X^Tr=0$. The first column of X is $\mathbf1$, so its dot product is $\mathbf1^Tr=\sum_i r_i=0$. This is a training stationarity condition for unpenalized OLS with an intercept; it need not hold on validation data.
+
+### Solution 3
+
+Two identical constant columns make the design rank deficient. The inverse may fail or return unstable numbers. Use a single intercept convention and a stable solver; inspect rank and singular values. The fitted intercept-plus-constant sum may be identifiable even if individual coefficients are not.
+
+### Solution 4
+
+The last two coefficients can trade equal and opposite increments without changing X beta; SVD gives a minimum-norm representative.
+
+### Solution 5
+
+$v^TX^TXv=\lVert Xv\rVert^2\ge0$; strict positivity for every nonzero v is equivalent to full column rank.
+
+## Knowledge checks
+
+**What does X transpose times the training residual equal at an OLS solution?**
+
+- A. The residual itself
+- B. Zero
+- C. The feature variance
+
+**Answer:** B. The normal equations make the residual orthogonal to all design columns.
+
+**Are unique coefficients guaranteed if there are duplicated columns?**
+
+- A. Yes
+- B. No
+- C. Only if y is standardized
+
+**Answer:** B. A nonzero null direction leaves predictions invariant, so several coefficient vectors attain the same loss.
+
+**Are Gaussian errors required to calculate an OLS minimizer?**
+
+- A. Yes
+- B. No; Gaussian assumptions relate to particular inference models
+- C. Only if there are multiple predictors
+
+**Answer:** B. Least squares is an optimization criterion. Unbiasedness, uncertainty intervals and inference need additional assumptions.
+
+## Interview preparation
+
+**Interview:** Why is the Gram matrix positive semidefinite? Its quadratic form is squared length of Xv. Why use `lstsq`? It solves least squares without explicitly inverting the Gram matrix and handles rank deficiency. When can training predictions remain stable although coefficients change? Near collinearity or exact duplication allows compensating coefficients.
+
+## Revision notes
+
+Use one intercept convention, track dimensions, derive normal equations and solve stably. Separate fit, prediction quality and causal/inferential interpretation.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/linear_model.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-multiple-linear-regression-and-ordinary-least-squares-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Expand $L=(y^Ty-2\beta^TX^Ty+\beta^TX^TX\beta)/2$.
+
+2. Differentiate the linear and symmetric quadratic terms to get $-X^Ty+X^TX\beta$.
+
+3. Set the gradient to zero; this makes $X^T(y-X\hat\beta)=0$.
+
+4. If X has full column rank, $X^TX$ is positive definite and the stationary point is the unique minimum. Otherwise use a stated generalized solution.
+
+### Solved numerical example
+
+For rows $(1,0),(1,1),(1,2)$ and targets $(1,3,5)$, the Gram matrix is [[3,3],[3,5]] and right side (9,13). Subtract the equations after solving the first intercept relation to obtain slope 2, then intercept 1. Residuals are zero.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+X = np.column_stack([np.ones(3), np.arange(3.)])
+y = np.array([1., 3., 5.])
+G, b = X.T@X, X.T@y
+np.testing.assert_allclose(G, [[3., 3.], [3., 5.]])
+np.testing.assert_allclose(b, [9., 13.])
+beta = np.linalg.solve(G, b)
+np.testing.assert_allclose(beta, [1., 2.])
+np.testing.assert_allclose(X.T@(y-X@beta), 0., atol=1e-12)
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.linear_model import LinearRegression
+X = load_iris().data
+model = LinearRegression().fit(X[:100, :3], X[:100, 3])
+design = np.column_stack([np.ones(100), X[:100, :3]])
+coef = np.linalg.lstsq(design, X[:100, 3], rcond=None)[0]
+np.testing.assert_allclose(model.predict(X[100:, :3]), np.column_stack([np.ones(50), X[100:, :3]])@coef)
+```

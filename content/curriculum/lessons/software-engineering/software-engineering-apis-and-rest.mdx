@@ -1,49 +1,262 @@
 ---
 id: software-engineering-apis-and-rest
-title: "APIs and REST: contracts for model consumers"
+title: "APIs and REST"
 status: published
 ---
 
-# APIs and REST: contracts for model consumers
-
-## Introduction
-An API is a contract through which software requests behavior or data. HTTP APIs expose methods, paths, headers, bodies and status codes. A prediction interface must specify feature semantics and failure behavior as carefully as successful output.
-
-## Learning objectives
-- `software-engineering-apis-and-rest-apply`: define a versioned prediction contract, distinguish HTTP method semantics and validate a request without running a server.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `python-modules-and-packages`, `python-exception-handling`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# APIs and REST
 
-## Why the concept exists
-A model function used by one notebook has implicit assumptions. Multiple clients need an explicit interface that remains understandable as implementations and artifacts change.
+## An API is a contract between programs
 
-## Real-world motivation
-A batch client and an interactive client may both call prediction but have different payload sizes, retry rules and latency needs. A contract prevents each from guessing feature order or interpreting silent missing values differently.
+A training notebook can produce a predictor, but another application needs a dependable way to call it. An application programming interface (API) specifies what a caller may request, how to supply inputs, what result to expect, and how failures are represented. A Python function can be an API. A web API additionally communicates across a network using a protocol such as HTTP. The REST architectural style uses resource-oriented interfaces, uniform HTTP semantics and stateless requests; merely returning JSON from a URL does not make a service RESTful.
 
-## Intuitive explanation
-A restaurant menu describes what can be ordered, required choices and possible outcomes. The kitchen can change internally while preserving the agreed order and response format.
+You will design a small inference contract, read HTTP messages, select methods and status codes, serialize strictly valid JSON, validate semantic feature order and implement a bounded batch policy. The next lesson introduces FastAPI; here the core domain logic remains independent of transport.
 
-## Detailed theory
-REST organizes interactions around resources and standardized HTTP semantics, not merely JSON over a URL. GET should be safe in its intended semantics and must not perform arbitrary mutations. POST commonly submits processing requests and is not inherently idempotent; retries may require an idempotency key for side effects. A prediction operation may be logically repeatable for a fixed artifact, but model updates or stochastic generation can change results. Validate content type, schema, bounds and authorization. Distinguish client-invalid input from server failure and service overload. Version compatible contracts deliberately and include model/schema revision where consumers need provenance.
+## The anatomy of an HTTP exchange
 
-## Mathematical formulation
-The useful formalism is a contract: permitted request set D maps to documented response set R or specified errors. A prediction function f_version(x) should preserve row alignment and feature semantics. No artificial numerical derivation is needed for HTTP method semantics.
+```text
+client -> request (method, path, headers, optional body) -> service
+client <- response (status, headers, optional body)     <- service
+```
 
-## Explanation of every symbol
-D denotes valid requests, R valid responses, x a request payload and version the selected schema/model contract. An HTTP status is transport/application signaling, not a model confidence value.
+A client might request information about a model resource with GET, or submit feature data for processing with POST. A URL identifies the target; a query string can express filters or other request parameters. Headers carry metadata such as Content-Type and authorization. A body can carry JSON. HTTPS protects the transport when configured correctly, but it does not replace application authentication, authorization or input validation. Never send secrets in example URLs or logs.
 
-## Step-by-step derivation
+| Method | Intended semantics |
+|---|---|
+| GET | Retrieve a representation; safe and idempotent in its intended semantics |
+| POST | Submit data for processing or create according to the resource contract; not inherently idempotent |
+| PUT | Create/replace a target resource representation; idempotent intended effect |
+| PATCH | Apply a partial change; not inherently idempotent |
+| DELETE | Remove a target resource; idempotent intended effect, responses may differ |
+
+Safe means the client does not request a state-changing action (incidental server logging can still occur). Idempotent means repeated identical requests have the same intended server-side effect as one; it does not require identical responses or timing. GET should not initiate arbitrary mutations. Retrying a POST after a timeout can duplicate side effects if the first request actually completed. Use an explicit retry/idempotency contract, bounded backoff and timeouts when appropriate. Even logically repeatable inference can differ if the model version, randomness or configuration changes.
+
+### Illustrative HTTP message
+
+The following is a wire-level illustration for a local teaching service, not a live request or deployment. JSON specifies feature order as part of the contract. Content-Length is shown for the exact ASCII body (18 bytes).
+
+```text
+POST /v1/predictions HTTP/1.1
+Host: example.invalid
+Content-Type: application/json
+Content-Length: 18
+
+{"features":[2,3]}
+```
+
+A possible success response:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"score":1.0,"model_version":"teaching-v1"}
+```
+
+An actual server would supply message framing as required by the HTTP version and transport. Status codes carry protocol meaning separate from the score. Typical choices include 200 for successful processing, 201 for a created resource, 400 for malformed requests, 401 for missing/invalid authentication, 403 for forbidden access, 404 for missing resources, 409 for state conflict, 415 for unsupported media type, 422 for content that cannot be processed under the declared semantic contract, 429 for rate limiting, 500 for unexpected internal errors and 503 for service unavailability. Use the selected framework and documented endpoint policy consistently. Do not return status 200 with a fake zero score for a rejected request.
+
+## Define the feature contract first
+
+Let $x_0$ be the first feature, $x_1$ the second feature, and s the teaching model score. For this synthetic API, both features are finite numbers within [-1000,1000] in the documented order. The score is
+
+$$
+s=2x_0-x_1.
+$$
+
+For [2,3], the computation is $2\cdot2-3=1$. Swapping columns gives $2\cdot3-2=4$. Both lists have the same shape and legal numeric values, but different semantics. Document feature names, units, order, missingness, range and model revision; a JSON schema alone cannot determine whether a caller swapped meaningful columns.
+
+The teaching contract accepts exactly one `features` field, a list of two actual JSON-like numbers (no booleans or strings) under the stated bounds, and returns a finite score with the model version. This deliberately simple validation is offline; transport must additionally enforce body size, parsing rules, authentication, authorization, and rate limits.
+
+### Pure Python: validate and compute a single request
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def predict_request(payload):
+    if not isinstance(payload, dict) or set(payload) != {"features"}:
+        raise ValueError("expected exactly features")
+    values = payload["features"]
+    if not isinstance(values, list) or len(values) != 2:
+        raise ValueError("expected two features")
+    if any(type(x) not in (int, float) or not -1000 <= x <= 1000 for x in values):
+        raise ValueError("numeric features must be within bounds")
+    return {"score": float(2 * values[0] - values[1]), "model_version": "teaching-v1"}
+
+print(predict_request({"features": [2, 3]}))
+print(predict_request({"features": [3, 2]}))
+for payload in [{"features": [True, 3]}, {"features": [2]}, {"features": [float("nan"), 3]}]:
+    try:
+        predict_request(payload)
+    except ValueError:
+        print("rejected")
+    else:
+        raise AssertionError("invalid request accepted")
+```
+
+**Expected stdout:**
+
+```text
+{'score': 1.0, 'model_version': 'teaching-v1'}
+{'score': 4.0, 'model_version': 'teaching-v1'}
+rejected
+rejected
+rejected
+```
+
+The exact-key check rejects missing or extra fields. List length establishes positional shape; strict type and bounded comparisons reject bool, strings, NaN, infinity and large values. Bounds keep the tiny score finite. The response declares its model revision. The three invalid synthetic cases must fail instead of producing plausible defaults.
+
+## JSON is a wire representation, not a validation policy
+
+JSON has objects, arrays, strings, numbers, booleans and null. It does not include Python tuples as a distinct wire type, arbitrary Python objects, or the IEEE nonfinite values NaN and infinity. The standard Python json encoder permits nonstandard nonfinite tokens by default, so use `allow_nan=False` when strict output is required. Python's decoder can also accept such tokens by default; specify a rejection policy when parsing strict external input. A successful JSON parse does not establish valid field types, bounds, units or authorization.
+
+### Serialize a strict JSON response and reject nonfinite tokens
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import json
+
+response = {"score": 1.0, "model_version": "teaching-v1"}
+wire = json.dumps(response, allow_nan=False, sort_keys=True, separators=(",", ":"))
+print(wire)
+print("round trip:", json.loads(wire) == response)
+try:
+    json.dumps({"score": float("nan")}, allow_nan=False)
+except ValueError:
+    print("nonfinite output rejected")
+
+def reject_constant(token):
+    raise ValueError("nonstandard JSON constant: " + token)
+try:
+    json.loads('{"features":[NaN,3]}', parse_constant=reject_constant)
+except ValueError:
+    print("nonstandard input rejected")
+```
+
+**Expected stdout:**
+
+```text
+{"model_version":"teaching-v1","score":1.0}
+round trip: True
+nonfinite output rejected
+nonstandard input rejected
+```
+
+The encoder uses compact separators and sorted keys for a stable example. Strict output rejects NaN. The parse_constant hook rejects nonstandard input constants; domain validation must still follow parsing. Very large JSON inputs and duplicate key policies require additional boundary controls. No HTTP request is sent.
+
+## Version, batch and retry contracts
+
+Version an interface when changes alter consumer expectations. Model version, schema version and service version can differ: a new set of weights may use the same input schema, while changing feature order may require a new schema. Document response fields, error format, model revision and compatibility. Do not expose full exception tracebacks or raw private payloads to clients. Log a safe correlation identifier and error category at the server boundary.
+
+For batch inference, decide whether one invalid row rejects the entire request or receives an explicit per-row error. Silently dropping a row breaks input-output correspondence. Bound the batch size and body size; preserve order or return stable identifiers. The next exercise implements a whole-request policy: one to ten rows, two bounded numeric features per row, one output score per input in the same order.
+
+## Practice with full solutions
+
+### 1. Explain a timeout and retry
+
+A POST that creates a prediction-job resource times out at the client. Is retrying automatically safe?
+
+**Solution.** The first request may already have created the job, so an identical retry could create another. Use the endpoint's documented idempotency mechanism (for example a client-generated request key with server-side deduplication and conflict policy), check job status where appropriate, and use bounded retries. GET has safe/idempotent intended semantics; POST does not inherit them merely from HTTP.
+
+### 2. Map failures to explicit responses
+
+A request has the wrong feature count. Another has valid input but the inference backend is temporarily unavailable.
+
+**Solution.** Reject the invalid content with the documented client-error status, often 422 for semantic validation, and a safe error description. A temporarily unavailable service may return 503 according to the contract. Neither should return a success score of zero. Authentication and authorization failures have their own semantics. A failed network connection may have no HTTP response at all.
+
+### 3. Implement bounded batch inference
+
+Validate outer shape and each row before computing any scores. Reject the whole batch if one row fails; maintain input order.
+
+### Worked batch-contract solution
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def batch_predict(rows):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 10:
+        raise ValueError("batch must contain 1 to 10 rows")
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 2:
+            raise ValueError("each row must contain two features")
+        if any(type(x) not in (int, float) or not -1000 <= x <= 1000 for x in row):
+            raise ValueError("feature domain")
+    return [float(2 * a - b) for a, b in rows]
+
+print(batch_predict([[2, 3], [3, 2], [1, 1]]))
+for invalid in [[], [[2, 3], [1]], [[1, 1]] * 11]:
+    try:
+        batch_predict(invalid)
+    except ValueError:
+        print("batch rejected")
+    else:
+        raise AssertionError("expected rejection")
+```
+
+**Expected stdout:**
+
+```text
+[1.0, 4.0, 1.0]
+batch rejected
+batch rejected
+batch rejected
+```
+
+Validation visits every row before generating a result. The list comprehension preserves input order. Empty, malformed and oversized batches are rejected. A production HTTP layer still needs a request-body limit before parsing, and the application must enforce resource and authentication policies.
+
+### 4. ML mini-project: publish a consumer contract
+
+**Worked plan.** Document a hypothetical POST `/v1/predictions` endpoint with exact feature names/order/units, strict numeric range, maximum payload and batch size, model/schema version fields and an all-or-nothing policy. Include valid fixtures [2,3] and [3,2] with expected 1 and 4, invalid shape, string, bool, nonfinite and oversized fixtures, error status/format and retry rules. Implement and test the pure function before writing a transport adapter. Use the JSON round trip to verify serialization. Record actual checks and distinguish offline domain behavior from a live HTTP integration. No credentials or external service are needed.
+
+## Interview and revision
+
+- API is a contract; HTTP is a transport/application protocol; REST adds architectural semantics.
+- Select methods by intended effect and specify retry behavior. POST is not inherently idempotent.
+- Validate type, bounds, schema and feature meaning; shape alone is insufficient.
+- Use strict JSON and explicit status/error contracts, not fake success values.
+- Version schemas and models deliberately; preserve batch correspondence and bound input size.
+
+References: [HTTP semantics RFC 9110](https://www.rfc-editor.org/rfc/rfc9110), [JSON RFC 8259](https://www.rfc-editor.org/rfc/rfc8259), [Python json](https://docs.python.org/3/library/json.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-apis-and-rest-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Identify consumers and their inputs, then write the request fields, types, units and maximum size. Define response ordering, artifact identity and error cases. Implement pure validation and prediction separately from transport. Test valid, missing, extra, nonfinite and oversized inputs before wrapping the function in an HTTP framework.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** s is the documented score and x0/x1 have fixed feature meanings.
+
+$$s(x_0,x_1)=2x_0-x_1$$
+
+**Step 2.** Equal vector length does not preserve meaning under feature swapping.
+
+$$s(2,3)=1,\quad s(3,2)=4$$
+
+### Solved numerical example
+
 A two-feature request with values [2,3] and a documented score 2*x0-x1 returns one. Swapping feature order returns four, showing why a legal numeric list without feature semantics is an incomplete contract.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Guided teaching lab
+
+Documented order [feature0,feature1]=[2,3] gives 2*2-3=1. Swapping them gives 2*3-2=4, though both payloads have the same numeric shape. The response includes teaching model version, while allow_nan=False rejects a nonfinite JSON output.
+
+### Assumptions
+
+The example uses a fixed known two-feature order and trusted local prediction code. Transport, authentication and operational behavior require separate implementation tests.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import math
@@ -56,9 +269,6 @@ assert predict_request({'features':[2.,3.]})['score']==1.
 assert predict_request({'features':[3.,2.]})['score']==4.
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
 X=np.array([[2.,3.],[3.,2.]])
@@ -66,9 +276,6 @@ score=X@np.array([2.,-1.])
 np.testing.assert_array_equal(score,[1.,4.])
 assert score.shape==(len(X),)
 ```
-
-## Professional library implementation
-The Python JSON library supports an offline wire-format round trip. allow_nan=False prevents emitting nonstandard JSON numeric values such as NaN. This checks serialization only; no HTTP endpoint is launched or integrated.
 
 ```python
 import json
@@ -79,53 +286,3 @@ try: json.dumps({"score":float("nan")},allow_nan=False)
 except ValueError: pass
 else: raise AssertionError("nonfinite output must fail")
 ```
-
-## Output interpretation
-The same contract produces explicit aligned outputs and rejects nonstandard numeric serialization. The score is a deterministic teaching function, not a trained model or actual service response.
-
-## Visualization
-```text
-consumer -> HTTP/schema/auth boundary -> pure prediction contract -> response validation -> consumer
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Publish concrete examples and error cases, bound payloads, document retries and retain schema/model provenance. Avoid placing sensitive values in URLs or logs.
-
-## Assumptions
-The example uses a fixed known two-feature order and trusted local prediction code. Transport, authentication and operational behavior require separate implementation tests.
-
-## Advantages
-Explicit contracts allow independent clients and implementation changes while keeping behavior reviewable.
-
-## Limitations
-A schema alone cannot prove semantic correctness, authorization or latency. Contract evolution can break callers if compatibility is not tested.
-
-## Common mistakes
-Calling every JSON endpoint REST, using GET for arbitrary side effects, returning success on invalid input and treating every POST retry as harmless create unreliable interfaces.
-
-## Comparison with alternatives
-A Python function contract is local; HTTP adds serialization, transport and remote failure. Batch files, queues and RPC use other delivery contracts with different operational tradeoffs.
-
-## Coding exercises
-Add a batch request with at most ten rows. Answer: validate outer size and each row, preserve row order and return a documented whole-request or per-row error policy.
-
-## Mathematical exercises
-Can a repeatable prediction be assumed identical after a model-version change? Answer: no. Repeatability must specify artifact and preprocessing versions, and possibly decoding settings.
-
-## Quiz with answer explanations
-Is POST inherently safe to retry for arbitrary side-effecting operations? A: yes; B: no. Answer B. Retry semantics require an explicit idempotency and failure contract.
-
-## Real-world mini-project
-Write an offline prediction contract pack with valid/invalid JSON fixtures, pure validators and deterministic outputs. Deliver schema semantics, retry/error documentation and consumer examples. Server deployment is a separate optional extension.
-
-## Interview questions
-Why include units and order? Answer: numeric types alone do not define feature meaning. Why distinguish overload from invalid input? Answer: clients need different remediation and retry behavior.
-
-## Revision summary
-An API specifies successful and failed interactions. Preserve semantics, versions, row alignment and retry rules before adding transport.
-
-## Further reading
-- [HTTP semantics RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html).
-- [Python JSON](https://docs.python.org/3/library/json.html).

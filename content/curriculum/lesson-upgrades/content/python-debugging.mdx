@@ -1,0 +1,292 @@
+---
+id: python-debugging
+title: "Debugging"
+status: published
+---
+
+Required lesson IDs: `python-exception-handling`.
+
+# Debugging
+
+## Debugging is a scientific investigation
+
+A training script reports a plausible score. Then someone discovers that every sample was accidentally shifted one position. A bug is not necessarily an exception. It is a mismatch between intended and actual behavior. Debugging begins with a specification, a reproducible case, and an observable discrepancy; it ends when a tested repair meets the intended contract.
+
+You will learn to read tracebacks, minimize a failure, inspect state, distinguish wrong values from crashing programs, use a debugger deliberately, and preserve the fix with regression tests. Prerequisites: functions, exceptions, collections, and arithmetic.
+
+## A workflow you can repeat
+
+```text
+expected behavior -> reproduce -> reduce input -> form hypothesis
+                          ^                         |
+                          |                         v
+                       test repair <- fix <- inspect actual state
+                          |
+                          v
+                      regression test
+```
+
+1. Write the expected output from the problem definition, not from the code.
+2. Capture the actual output, error category, input shape, environment, and version with a non-sensitive fixture.
+3. Reduce the case until removing more information would remove the failure. Keep ordinary and boundary examples.
+4. Inspect the earliest point at which an assumption fails. Check type, shape, missingness, ordering, units, and indexing.
+5. Change one hypothesis at a time. Fix the cause, not merely the visible symptom.
+6. Test the minimal failure, neighboring boundaries, and previously working examples. Add a regression test that would have failed before the fix.
+
+## Read a traceback from the relevant frames
+
+In Python, a traceback names the call chain leading to an exception, with source lines where available. The final exception type and message describe the detected failure. Earlier frames provide context. The innermost frame is not necessarily where the wrong input originated. Walk back until you find the first violated assumption.
+
+The following fence intentionally fails. Do not treat its nonzero exit as a defect in the lesson.
+
+### Intentional crash: a malformed feature count
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def load_count(raw):
+    return int(raw)
+
+def prepare_batch(text):
+    count = load_count(text)
+    return count * 2
+
+print(prepare_batch("two"))
+```
+
+**Expected stdout:**
+
+No standard output.
+
+**Expected error:** `ValueError` (nonzero exit is intentional).
+
+Read the last line first: ValueError describes the invalid conversion. The innermost frame is int(raw) in load_count. The calling frame is prepare_batch, which supplied text. Changing multiplication would not repair the problem. Validate the text at ingestion and propagate a useful error or follow an explicit missing-data policy.
+
+## Inspect representation and preserve exception causes
+
+Hidden spaces, strings containing numbers, a stale path, and inconsistent units often explain failures more quickly than stepping through every statement. `repr` exposes the string's quotes and escape characters; `type` reports the runtime type. For arrays inspect the shape and dtype first, then a small permitted slice. Do not print entire confidential datasets.
+
+When translating a low-level error into a domain-specific one, use explicit chaining with `raise ... from error`. A generic message without the cause makes debugging much harder.
+
+### Inspect data and translate a conversion error
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+raw = "  12\n"
+print(repr(raw), type(raw).__name__)
+
+def parse_count(text):
+    try:
+        return int(text)
+    except ValueError as error:
+        raise ValueError("count must be an integer") from error
+
+print(parse_count(raw))
+try:
+    parse_count("two")
+except ValueError as error:
+    print(str(error))
+    print("cause:", type(error.__cause__).__name__)
+```
+
+**Expected stdout:**
+
+```text
+'  12\n' str
+12
+count must be an integer
+cause: ValueError
+```
+
+The repr shows the newline; int accepts surrounding whitespace in this case. The new message communicates the input contract while __cause__ retains the original exception. This lab catches the error only at its demonstration boundary.
+
+## Worked numerical investigation: the silent mean bug
+
+Let $x_i$ be the $i$-th observed value, $n$ the positive count, and $\bar{x}$ the arithmetic mean.
+
+$$
+\bar{x}=\frac{1}{n}\sum_{i=1}^{n}x_i
+$$
+
+For observations $1,2$, the sum is $3$ and the count is $2$, so the mean is $3/2=1.5$. The floor-division expression `3 // 2` returns `1` instead, because it rounds the quotient down to the next lower integer. The signed error is $1-1.5=-0.5$. If you had tested only `[2, 4]`, both division operators would give the numerical value 3. The ordinary case hid the bug.
+
+Trace the result:
+
+| Step | Intended | Buggy |
+|---|---:|---:|
+| Sum | 3 | 3 |
+| Count | 2 | 2 |
+| Division | 3 / 2 | 3 // 2 |
+| Output | 1.5 | 1 |
+
+The first discrepancy is the division, not the input list or accumulator.
+
+### Reproduce and repair the mean
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def buggy_mean(values):
+    return sum(values) // len(values)
+
+def mean(values):
+    if not values:
+        raise ValueError("empty sequence")
+    return sum(values) / len(values)
+
+print("buggy:", buggy_mean([1, 2]))
+print("correct:", mean([1, 2]))
+print("ordinary:", mean([2, 4]))
+try:
+    mean([])
+except ValueError as error:
+    print("boundary:", error)
+```
+
+**Expected stdout:**
+
+```text
+buggy: 1
+correct: 1.5
+ordinary: 3.0
+boundary: empty sequence
+```
+
+The repaired function divides using true division. It also makes the undefined empty-input case explicit. The lab assumes a sequence of valid finite real numbers; validating that domain is a separate responsibility. The ordinary case still works after the change.
+
+## Pause and inspect with a debugger
+
+Save a script such as the mean example locally and run the Python standard debugger from a terminal:
+
+```bash
+python -m pdb mean_demo.py
+```
+
+At the `(Pdb)` prompt, `b 5` sets a breakpoint on an executable line 5 (adjust the line number to the saved file), `c` continues, `n` steps to the next line in the current frame, `s` steps into a call, `p values` inspects an expression, `where` displays the stack, and `q` quits. `breakpoint()` in source pauses at that line using the configured hook, ordinarily pdb. VS Code can provide analogous breakpoints, variables, call stack, and stepping through the Python extension. Choose the correct interpreter and inspect the program with the same fixture. Remove interactive breakpoints from automated jobs. This interactive workflow requires a real terminal or supported IDE; the lesson's automated examples do not run it.
+
+Logging is useful when you cannot pause a distributed job. A debugger is useful when you can reproduce a problem in a controlled process. A test is useful when you want the repair checked in the future.
+
+## Practice: the off-by-one error
+
+### 1. Predict the number of windows
+
+A contiguous window of width two over `[1, 2, 3]` should yield `[1, 2]` then `[2, 3]`. With sequence length n and positive window width w at most n, the last start is n minus w. Counting start zero through that inclusive bound gives n minus w plus one. Width equal to length produces one window; width zero is not allowed by this contract.
+
+### 2. Repair the loop
+
+A programmer uses `range(len(values) - width)`. What does it omit? Write a repaired function and show a width-one boundary.
+
+### Worked solution: window count and regression
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def windows(values, width):
+    if not 1 <= width <= len(values):
+        raise ValueError("invalid width")
+    return [values[i:i + width] for i in range(len(values) - width + 1)]
+
+print(windows([1, 2, 3], 2))
+print(windows([1], 1))
+assert windows([1, 2, 3], 2) == [[1, 2], [2, 3]]
+assert windows([1], 1) == [[1]]
+try:
+    windows([1], 0)
+except ValueError:
+    print("zero width rejected")
+else:
+    raise AssertionError("expected rejection")
+```
+
+**Expected stdout:**
+
+```text
+[[1, 2], [2, 3]]
+[[1]]
+zero width rejected
+```
+
+Range excludes its stop. Adding one includes the last valid start without crossing the sequence boundary. The assertions test independently calculated results and the zero-width case confirms the input contract. A bug in sliding-window feature construction can otherwise omit training examples.
+
+### 3. An ingestion mystery
+
+A CSV-derived count is the string `"0"`, and the code decides whether a row is missing using `if not count`. What is misleading? What minimal fixture should you choose?
+
+**Solution.** The nonempty string is truthy even though its numerical value is zero. Missing text, zero, and malformed input are distinct. Choose `"0"`, `""`, and `"bad"` as synthetic fixtures. Define an explicit missingness rule before parsing. Convert nonempty valid text to an integer, preserve zero, and reject malformed text with a clear diagnostic. Test that no valid zero row is silently discarded.
+
+### 4. A train/evaluation issue
+
+Validation results vary because a split is created before seeding the random generator. How would you investigate?
+
+**Solution.** Record the split-generation code, seed policy and dataset version. Use a tiny synthetic fixture; set the seed before generating the split and compare the selected IDs across two independent runs in the same runtime. Fix ordering or use an explicit generator. Verify that training and validation IDs remain disjoint. A reproducible split is not proof of generalization or absence of leakage from other features.
+
+## Interview and revision
+
+- How do you debug a program with no traceback? Start from an independently specified expected result and find the first incorrect intermediate state.
+- Why is a minimal failing example useful? It reduces possible causes and becomes a cheap regression test.
+- Why not catch every exception and return zero? It may turn a real failure into a plausible but false feature or metric.
+- What does a regression test do? It checks that the specific repaired behavior remains correct as the implementation changes.
+
+References: [Python errors and exceptions](https://docs.python.org/3/tutorial/errors.html), [pdb](https://docs.python.org/3/library/pdb.html), [traceback](https://docs.python.org/3/library/traceback.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-debugging-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+The sum is 3 and count 2. True division yields 1.5; floor division yields 1, an error of -0.5. An all-even input can hide this bug. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+The sum is 3 and count 2. True division yields 1.5; floor division yields 1, an error of -0.5. An all-even input can hide this bug.
+
+### Guided teaching lab
+
+For [1,2], sum is three and count two. Floor division gives one; ordinary division gives 1.5. For width two and three values, legal window starts are zero and one; excluding one loses the final [2,3] window.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def buggy_mean(values): return sum(values)//len(values)
+assert buggy_mean([1, 2]) == 1  # reproduces unintended truncation
+def mean(values):
+    if not values: raise ValueError("empty sequence")
+    return sum(values)/len(values)
+assert mean([1, 2]) == 1.5
+assert mean([2, 4]) == 3
+try: mean([])
+except ValueError as error: assert str(error) == "empty sequence"
+```
+
+```python
+import traceback
+def parse_count(text):
+    try: return int(text)
+    except ValueError as error:
+        raise ValueError("count must be an integer") from error
+try: parse_count("two")
+except ValueError as error:
+    report = "".join(traceback.format_exception(error))
+    assert "count must be an integer" in report
+    assert isinstance(error.__cause__, ValueError)
+```
+
+```python
+def windows(values, width):
+    if not 1 <= width <= len(values): raise ValueError("invalid width")
+    return [values[i:i+width] for i in range(len(values)-width+1)]
+assert windows([1, 2, 3], 2) == [[1, 2], [2, 3]]
+assert windows([1], 1) == [[1]]
+```

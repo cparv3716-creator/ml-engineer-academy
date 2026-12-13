@@ -1,59 +1,311 @@
 ---
 id: specialized-collaborative-filtering-and-user-item-matrices
-title: "Collaborative filtering: observed interactions are not a complete matrix"
+title: "Collaborative filtering and user-item matrices"
 status: published
 ---
 
-# Collaborative filtering: observed interactions are not a complete matrix
-
-## Introduction
-Collaborative filtering recommends using interaction patterns across users and items. The user-item matrix is usually mostly unobserved. Distinguishing missing feedback from explicit dislike is essential for both modeling and evaluation.
-
-## Learning objectives
-- `specialized-collaborative-filtering-and-user-item-matrices-apply`: construct an observed-entry mask, compute a masked rating loss and distinguish explicit ratings from implicit exposure-biased interactions.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `mathematics-dot-products-and-matrix-multiplication`, `data-tools-series-dataframes-and-inspection`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Collaborative filtering and user-item matrices
 
-## Why the concept exists
-Users with related histories can reveal useful item relationships even when item metadata is limited. Collaborative methods exploit those patterns, but only through the evidence actually observed.
+## 1. What can we learn from other users?
 
-## Real-world motivation
-A media platform sees plays, skips and ratings. A missing play can mean the user never saw the item, not that they disliked it; exposure and ranking policies shape the data collected.
+Two learners rate many of the same courses similarly. One learner has also completed a course the other has not seen. Without any description of that new course, their shared interaction patterns provide some evidence that it may be useful to recommend. This is **collaborative filtering**: learn from relationships among users and items rather than requiring item content. There are memory-based approaches (neighborhoods), model-based approaches (latent factors), and hybrids.
 
-## Intuitive explanation
-A partially filled preference table contains clues, not zeros everywhere else. Compare compatible observed evidence and learn shared structure, while acknowledging that the platform chose which items users had a chance to encounter.
+By the end you should understand how to build an observed-entry matrix, distinguish explicit and implicit feedback, implement a masked loss and a user-neighborhood baseline, and evaluate a held-out interaction without contaminating the training matrix. Prerequisites: dot products, matrix dimensions, pandas tables. We use small invented rating events, no actual platform data or external service.
 
-## Detailed theory
-Explicit feedback provides ratings with a known scale, though user rating habits differ. Implicit feedback records actions with uncertain preference strength and strong exposure bias. An observation mask marks known entries. Neighborhood methods compare users or items on suitable overlapping evidence, often with centering or shrinkage for small overlaps. Matrix factorization learns latent vectors rather than raw neighbor tables. Temporal splits should ensure training interactions predate evaluation interactions; random interaction splits can leak future preference patterns. Cold-start users/items lack collaborative evidence and need metadata or popularity/context fallbacks.
+### Missing is an observation status, not a rating
 
-## Mathematical formulation
-For explicit ratings, a masked objective is $L=|\Omega|^{-1}\sum_{(u,i)\in\Omega}(R_{ui}-\hat R_{ui})^2$. Omega contains observed ratings only. A simple baseline is $\hat R_{ui}=\mu+b_u+b_i$.
+Suppose a five-star rating system allows scores 1 through 5. Here is a partially filled table:
 
-## Explanation of every symbol
-R_ui is user u\'s observed rating of item i, R-hat its prediction, Omega the observed user-item pairs and mu a training mean. b_u and b_i are user and item offsets. Zero in a storage placeholder is not necessarily an observed zero rating.
+| User | A | B | C | D |
+|---|---:|---:|---:|---:|
+| u1 | 5 | 3 | 1 | ? |
+| u2 | 4 | 2 | 1 | 5 |
+| u3 | 1 | 3 | 5 | 2 |
 
-## Step-by-step derivation
-Store ratings and observation status separately. Select observed residuals, square them and average over their count. For a baseline, estimate a global level and regularized user/item deviations from training observations. A prediction for an unobserved pair may be evaluated only when a legitimate later label or protocol becomes available.
+The question mark says **not observed**. It does not say rating zero, dislike, or irrelevance. Ratings can be missing because the user was never exposed to an item. A displayed item might not be clicked because of ranking position, time, availability, or lack of interest. Even observed ratings may be biased toward users who choose to rate. This data are not automatically missing completely at random.
 
-## Solved numerical example
-If observed ratings are five and one while predictions are four and two, masked MSE is (1+1)/2=1. An unobserved placeholder with predicted value three must not add nine to that explicit-rating loss.
+Store raw events with user ID, item ID, event timestamp, event type, value and, where available, exposure context. Resolve duplicate rating events by a declared policy (e.g. last known rating before the cutoff); summing two ratings as though they were counts changes the meaning. Keep user/item mapping and time boundaries versioned. Use sparse matrices or event triples for a large catalog. Dense `NaN` tables are pedagogical, not the recommended representation for billions of potential pairs.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
-
-```python
-ratings=[5.,1.,0.]; predicted=[4.,2.,3.]; observed=[True,True,False]
-residuals=[r-p for r,p,m in zip(ratings,predicted,observed) if m]
-assert residuals==[1.,-1.]
-assert sum(v*v for v in residuals)/len(residuals)==1.
+```text
+raw events + impressions
+     |
+resolve semantics / cutoff / stable ID maps
+     |
+observed explicit ratings ----> mask + observed values ----> masked regression
+implicit actions + exposures --> confidence / sampling ------> ranking objective
+     |
+fit on past, filter eligible candidates, score later observed outcomes
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+Explicit feedback is a numerical rating under a defined scale. Implicit feedback is behavior (view, click, watch time, purchase). A binary action can be used as a proxy preference but is not a known rating. For implicit feedback, training objectives might weight observed positives more, sample unobserved/exposed negatives under a documented policy, and use ranking losses; treating all absent events as trustworthy dislike is rarely defensible. Exposure logging is essential for diagnosing selection bias, not a guarantee that an offline estimate is unbiased.
+
+## 2. Matrix representation and masked objective
+
+Let $m$ be the number of users, $n$ the number of items. Define $R\in\mathbb R^{m\times n}$ to store ratings with an arbitrary placeholder for missing entries. Define $M\in\{0,1\}^{m\times n}$ as an independent mask: $M_{ui}=1$ exactly when user $u$ rated item $i$ in the training data. Let $\Omega=\{(u,i):M_{ui}=1\}$ be the observed set, and $\hat R$ the prediction matrix. If $|\Omega|>0$, the observed mean squared error is
+
+$$L=\frac{1}{|\Omega|}\sum_{(u,i)\in\Omega}(R_{ui}-\hat R_{ui})^2.$$
+
+Equivalently for finite placeholders,
+
+$$L=\frac{\|M\odot(R-\hat R)\|_F^2}{\sum_{u,i}M_{ui}},$$
+
+where $\odot$ is elementwise product and $\|A\|_F^2$ is the sum of squared matrix entries. If missing values are `NaN`, multiplying by zero does **not** remove them in floating point (`NaN*0` is `NaN`); index observed values before computing residuals instead. The denominator counts labels, not all possible pairs. The root of this loss is RMSE, in rating units.
+
+### Original numerical example
+
+Ratings five and one have predictions four and two. A missing third entry has placeholder zero and prediction three. The two observed residuals are 1 and -1. Therefore
+
+$$L=\frac{1^2+(-1)^2}{2}=1.$$
+
+The incorrect dense loss would be $(1+1+9)/3=11/3$. Changing the unobserved prediction to 1000 leaves the correct observed loss unchanged. The model is not penalized for a target we do not have.
+
+### Regularized bias baseline
+
+A reasonable first model predicts $\hat r_{ui}=\mu+b_u+c_i$, where $\mu$ is the global mean from training, $b_u$ is a user offset and $c_i$ is an item offset. A high-scoring user may give every course high ratings; an item can be generally liked. Separate these from interaction-specific preference.
+
+Fix $\mu$. Minimize the sum objective
+
+$$J=\sum_{(u,i)\in\Omega}(r_{ui}-\mu-b_u-c_i)^2+\lambda\left(\sum_u b_u^2+\sum_i c_i^2\right),$$
+
+with $\lambda>0$ and $r_{ui}$ observed ratings. Hold item offsets fixed. If $I_u$ is the set of items observed for user $u$, differentiate with respect to $b_u$:
+
+$$\frac{\partial J}{\partial b_u}=-2\sum_{i\in I_u}(r_{ui}-\mu-b_u-c_i)+2\lambda b_u.$$
+
+Set to zero, collect terms and solve:
+
+$$b_u=\frac{\sum_{i\in I_u}(r_{ui}-\mu-c_i)}{|I_u|+\lambda}.$$
+
+Similarly, with $U_i$ the observed users of item $i$,
+
+$$c_i=\frac{\sum_{u\in U_i}(r_{ui}-\mu-b_u)}{|U_i|+\lambda}.$$
+
+Alternating these updates decreases the convex objective for fixed global mean. With no observations, the regularized offset is zero. For original ratings five and one, $\mu=3$. If item offsets are initially zero and $\lambda=1$, each user has one rating; user offsets are $+2/2=1$ and $-2/2=-1$. Predictions become 4 and 2; these are shrunk toward the global mean. Do not estimate baselines on final test ratings.
+
+## 3. User-neighborhood prediction
+
+Compare the target user with other users on **shared observed items**, then borrow their feedback for an unseen target item. For users $u,v$, define $C_{uv}=I_u\cap I_v$. A centered Pearson similarity on the common coordinates is
+
+$$s_{uv}=\frac{\sum_{j\in C_{uv}}(r_{uj}-\bar r_{u,C})(r_{vj}-\bar r_{v,C})}{\sqrt{\sum_{j\in C_{uv}}(r_{uj}-\bar r_{u,C})^2}\sqrt{\sum_{j\in C_{uv}}(r_{vj}-\bar r_{v,C})^2}},$$
+
+where each barred value is that user's mean on the common set. Require sufficient overlap (e.g. three) and nonzero centered norms. A shrinkage factor $|C_{uv}|/(|C_{uv}|+\beta)$, with $\beta>0$, downweights weak overlap. This heuristic cannot eliminate selection bias. In this lesson use positive neighbors only, and a separate per-user training mean $\mu_u$ over all that user's observed items as a prediction baseline. For neighbors $N_i(u)$ who rated item $i$, predict
+
+$$\hat r_{ui}=\mu_u+\frac{\sum_{v\in N_i(u)}s_{uv}(r_{vi}-\mu_v)}{\sum_{v\in N_i(u)}s_{uv}}.$$
+
+Positive weights permit the denominator above. If using signed similarities instead, define a different aggregation (often absolute weight sum) and interpret anti-neighbors carefully. Return a mean/bias fallback when no neighbor qualifies. Clip to the declared rating range if the model contract requires it, not before computing the residual correction. Similarity, prediction, and clipping are distinct.
+
+### Work the table by hand
+
+On A,B,C, u1 mean is 3 with centered values (2,0,-2). u2 mean on the overlap is 7/3; centered values $(5/3,-1/3,-4/3)$. Their numerator is $2\cdot5/3+(-2)(-4/3)=6$. Norm product is $\sqrt8\sqrt{42/9}=\sqrt{112/3}$. Pearson is $6/\sqrt{112/3}\approx0.9820$. u3 reverses the u1 order, so correlation is -1. With positive-only neighbors, u2 qualifies and u3 does not. u2's **all-observed** mean is $(4+2+1+5)/4=3$, so its D residual is 2. With one positive neighbor the weight cancels and u1's prediction is $3+2=5$. If there were more neighbors their residuals would be weighted. This model can be inspected by printing neighbor IDs, common counts, similarities and corrections.
+
+Item-based collaborative filtering instead compares columns (items co-rated by users). Given a user's history, score a candidate with similarities to the history items. It can be efficient to precompute item neighbors for stable catalogs; user neighbors can reflect more personalized history. Both have sparse-overlap, popularity and exposure limitations.
+
+## 4. Implement and verify
+
+### A. Pure Python masked loss and offset
+
+```python
+import math
+
+def masked_mse(ratings,predictions,observed):
+    if not (len(ratings)==len(predictions)==len(observed)):
+        raise ValueError('length mismatch')
+    residuals = [r-p for r,p,m in zip(ratings,predictions,observed) if m]
+    if not residuals: raise ValueError('no labels')
+    if not all(math.isfinite(x) for x in residuals): raise ValueError('invalid observed residual')
+    return sum(x*x for x in residuals)/len(residuals)
+
+r = [5.,1.,0.]; mask = [True,True,False]
+a = masked_mse(r,[4.,2.,3.],mask)
+b = masked_mse(r,[4.,2.,1000.],mask)
+wrong = sum((x-y)**2 for x,y in zip(r,[4.,2.,3.]))/len(r)
+mu = sum(v for v,m in zip(r,mask) if m)/sum(mask)
+user_offsets = [(v-mu)/(1+1.) for v,m in zip(r,mask) if m]
+print('masked MSE',a,b,'wrong dense MSE',round(wrong,4))
+print('training mean',mu,'regularized offsets',user_offsets)
+assert a==b==1. and user_offsets==[1.,-1.]
+try:
+    masked_mse([0.],[0.],[False])
+except ValueError as e:
+    print('empty mask:',str(e))
+```
+
+**Expected output (verified locally):**
+
+    masked MSE 1.0 1.0 wrong dense MSE 3.6667
+    training mean 3.0 regularized offsets [1.0, -1.0]
+    empty mask: no labels
+
+The list comprehension filters before subtraction, so missing placeholders do not enter the loss. Empty observed sets raise an explicitly caught error. The original two-rating case reproduces the global mean and offsets. This is rating regression, not a top-k metric.
+
+### B. NumPy neighborhood calculation with a real missing mask
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+R = np.array([[5,3,1,np.nan],[4,2,1,5],[1,3,5,2]],dtype=float)
+M = np.isfinite(R)
+
+def similarity(a,b,min_overlap=3,beta=2.):
+    common = np.isfinite(a)&np.isfinite(b); n = int(common.sum())
+    if n < min_overlap: return None,n
+    x,y = a[common],b[common]; x=x-x.mean();y=y-y.mean()
+    norm = np.linalg.norm(x)*np.linalg.norm(y)
+    if norm == 0: return None,n
+    return float((x@y)/norm*n/(n+beta)),n
+
+def predict(R,u,i):
+    mu = np.nanmean(R[u]) if np.isfinite(R[u]).any() else np.nanmean(R)
+    neighbors=[]
+    for v in range(len(R)):
+        if u==v or not np.isfinite(R[v,i]): continue
+        s,n=similarity(R[u],R[v])
+        if s is not None and s>0:
+            neighbors.append((v,s,n,R[v,i]-np.nanmean(R[v])))
+    correction = sum(s*e for v,s,n,e in neighbors)/sum(s for v,s,n,e in neighbors) if neighbors else 0.
+    return float(np.clip(mu+correction,1,5)),neighbors
+
+score,neighbors = predict(R,0,3)
+print('observed fraction',M.mean(),'co-observed similarities',[(v,round(similarity(R[0],R[v],beta=0.)[0],4)) for v in (1,2)])
+print('neighbors',[(v,round(s,4),n,float(e)) for v,s,n,e in neighbors],'prediction',score)
+assert score==5. and len(neighbors)==1 and neighbors[0][0]==1
+assert similarity(R[0],np.array([4,np.nan,np.nan,5]))[0] is None
+fig,ax=plt.subplots(figsize=(5.3,3.2));im=ax.imshow(np.ma.masked_invalid(R),vmin=1,vmax=5,cmap='viridis')
+for u in range(R.shape[0]):
+    for i in range(R.shape[1]):ax.text(i,u,str(int(R[u,i])) if M[u,i] else '?',ha='center',va='center',color='white' if M[u,i] and R[u,i]<4 else 'black')
+ax.set(xticks=range(4),xticklabels=list('ABCD'),yticks=range(3),yticklabels=['u1','u2','u3'],title='Only observed ratings are colored');fig.colorbar(im,ax=ax,label='rating');fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    observed fraction 0.9166666666666666 co-observed similarities [(1, 0.982), (2, -1.0)]
+    neighbors [(1, 0.5892, 3, 2.0)] prediction 5.0
+
+`isfinite` creates a separate mask; Pearson uses the intersection. Shrinking with two pseudo-observations multiplies the raw similarity by $3/5$. The correction uses each neighbor's all-observed mean, not the overlap mean. The negative neighbor is rejected by policy. The plot's missing cell is intentionally uncolored. At scale compute sparse intersections and cached neighbors rather than building a dense user-by-user table; any approximation should be evaluated against its exact baseline.
+
+### C. pandas event snapshots and measured bias baseline
+
+Create a log with an evaluation cutoff at time 4. One user updates a rating, and later new pairs appear. We deliberately keep the later pairs outside the training snapshot. Fit alternating regularized offsets and compare against a training mean on the later known ratings. The goal is a reproducible workflow, not competitive performance.
+
+```python
+import pandas as pd
+import numpy as np
+from sklearn.metrics import mean_squared_error
+rows=[('u1','A',1,4.),('u1','A',2,5.),('u1','B',3,3.),('u1','C',4,1.),
+      ('u2','A',1,4.),('u2','B',2,2.),('u2','C',3,1.),('u2','D',4,5.),
+      ('u3','A',1,1.),('u3','B',2,3.),('u3','C',3,5.),('u3','D',4,2.),
+      ('u1','D',5,4.),('u4','A',6,2.),('u2','E',6,3.)]
+events=pd.DataFrame(rows,columns=['user','item','t','rating'])
+cutoff=4
+train=(events[events.t<=cutoff].sort_values('t').drop_duplicates(['user','item'],keep='last').copy())
+test=events[events.t>cutoff].copy()
+R=train.pivot(index='user',columns='item',values='rating')
+mu=float(train.rating.mean());lam=2.;bu={u:0. for u in R.index};ci={i:0. for i in R.columns}
+
+def objective():
+    error=sum((r.rating-mu-bu[r.user]-ci[r.item])**2 for r in train.itertuples())
+    return error+lam*(sum(v*v for v in bu.values())+sum(v*v for v in ci.values()))
+initial=objective()
+for _ in range(30):
+    for u,g in train.groupby('user'):
+        bu[u]=sum(r.rating-mu-ci[r.item] for r in g.itertuples())/(len(g)+lam)
+    for i,g in train.groupby('item'):
+        ci[i]=sum(r.rating-mu-bu[r.user] for r in g.itertuples())/(len(g)+lam)
+final=objective()
+pred=np.array([np.clip(mu+bu.get(r.user,0.)+ci.get(r.item,0.),1,5) for r in test.itertuples()])
+base=np.repeat(mu,len(test))
+print('training matrix',R.shape,'observed',int(R.notna().sum().sum()),'missing',int(R.isna().sum().sum()))
+print('objective',round(initial,4),'to',round(final,4),'test predictions',np.round(pred,4).tolist())
+print('held-out RMSE bias',round(float(np.sqrt(mean_squared_error(test.rating,pred))),4),'mean',round(float(np.sqrt(mean_squared_error(test.rating,base))),4))
+assert final<=initial and train.t.max()<test.t.min()
+assert R.loc['u1','A']==5. and pd.isna(R.loc['u1','D']) and 'u4' not in bu and 'E' not in ci
+```
+
+**Expected output (verified locally):**
+
+    training matrix (3, 4) observed 11 missing 1
+    objective 26.9091 to 25.3836 test predictions [3.3272, 3.1543, 2.962]
+    held-out RMSE bias 0.7717 mean 0.8215
+
+`drop_duplicates` selects the last known value; it is performed after cutoff. `pivot` leaves missing cells as NaN. The alternating solver matches the closed forms from section 2 and decreases the regularized training objective. Unknown user/item offsets default to zero; this is an explicit fallback, not learned personalized evidence. The three held-out ratings are fixtures; even if the bias model wins here, this does not establish population performance. In real evaluation use chronologically separate validation for regularization, user/item cold-start slices, matched label semantics and uncertainty across users. Split by time with the catalog and exposure policy as of each origin; don't fit a full future matrix before masking it for evaluation.
+
+## 5. Engineering choices and limitations
+
+For explicit ratings, evaluate MAE/RMSE on genuinely held-out ratings; for recommendation decisions, evaluate ranked eligible candidates with temporal positives. Popularity is a strong baseline but must be computed from past events. High RMSE performance need not imply good top-k usefulness. Implicit approaches may use a confidence-weighted objective $\sum_{ui}c_{ui}(p_{ui}-\hat p_{ui})^2$ where $p_{ui}$ is a constructed proxy target (e.g. interaction indicator) and $c_{ui}$ a chosen confidence. In that distinct model, unobserved entries can participate with lower confidence. It is not the same as the explicit-rating mask, nor evidence that all missing pairs are dislikes. Pairwise ranking objectives compare sampled positives and negatives, with assumptions about how negatives are sampled. Log impressions, consider propensities where reliable, and note offline selection bias. Factorization (later lesson) learns compact user and item representations. Collaborative filtering may uncover relationships metadata misses, but suffers from cold start, sparse overlap, feedback loops and popularity bias. A hybrid combines metadata-based and collaborative signals with clear fallback/eligibility policy.
+
+## 6. Practice and worked answers
+
+**1. Masked loss.** Add a third observed rating 3 with prediction 1 to original observed errors 1 and -1. Squared errors 1,1,4 sum to 6 over 3; MSE=2. A missing fourth cell contributes neither numerator nor denominator.
+
+**2. Shrinkage.** Raw similarity .9 based on 2 common items, and raw .7 based on 10, with $\beta=5$. Shrunk values $.9(2/7)=.2571$ and $.7(10/15)=.4667$. The more-supported pair ranks higher. If minimum overlap is 3 the first pair is excluded entirely.
+
+**3. Bias update.** A user rated 5 and 4, global mean 3, item offsets .5 and -.5, $\lambda=2$. Residuals $5-3-.5=1.5$ and $4-3+.5=1.5$. Sum 3, denominator 4, offset .75. An unseen user has offset zero from the penalty-only minimization.
+
+**4. Debug.** `R.fillna(0)` followed by Pearson across all columns creates artificial low ratings and can produce spurious correlation. Store missing mask, select the co-observed set, check overlap and centered norms, then compare. If zeros are valid ratings, the mask still distinguishes observed zero from missing.
+
+**5. Leakage.** A rating updated at t=7 was included as the latest rating for a t=4 prediction. Filter by time first, then resolve duplicates. The held-out pair must not be used for the baseline, similarity or fitting. If future item metadata is unavailable at t=4, it cannot be used either.
+
+**6. Mini-project.** The pandas and neighborhood examples provide working snapshot/mask and scoring code. Extend with impression events, compare positive-only user neighbors to the bias baseline on chronological ratings, report RMSE by known/cold user/item and no-neighbor rates. Add a top-k evaluation on eligible unseen items with past-only popularity and explicit future-positive definition. Do not treat fabricated rows as collected user feedback.
+
+**Interview:** Why is missing not zero? No label is available. Why shrink similarities? Few observations make estimates unstable. Why evaluate a baseline? Complexity must beat a fair reference. **Revision:** event semantics, cutoff, mask, co-observation, regularization, and evaluation objective are separate decisions.
+
+## References
+
+- [pandas pivot](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.pivot.html)
+- [Collaborative filtering for implicit feedback](https://ieeexplore.ieee.org/document/4781121)
+- [Matrix factorization techniques for recommender systems](https://doi.org/10.1109/MC.2009.263)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-collaborative-filtering-and-user-item-matrices-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Store ratings and observation status separately. Select observed residuals, square them and average over their count. For a baseline, estimate a global level and regularized user/item deviations from training observations. A prediction for an unobserved pair may be evaluated only when a legitimate later label or protocol becomes available.
+
+### Guided mathematical steps
+
+**Step 1.** M marks observed ratings R; Rhat predictions; the observed count denominator must be positive.
+
+$$L=\frac{\sum_{u,i}M_{ui}(R_{ui}-\widehat R_{ui})^2}{\sum_{u,i}M_{ui}}$$
+
+**Step 2.** Ignore the unobserved placeholder rather than treating it as zero preference.
+
+$$L=((5-4)^2+(1-2)^2)/2=1$$
+
+**Step 3.** The extra actual observation increases both error sum and observed count.
+
+$$L_{\mathrm{third\ observed}}=(1+1+(3-1)^2)/3=2$$
+
+### Solved numerical example
+
+If observed ratings are five and one while predictions are four and two, masked MSE is (1+1)/2=1. An unobserved placeholder with predicted value three must not add nine to that explicit-rating loss.
+
+### Guided teaching lab
+
+Observed ratings five and one predicted as four and two yield residuals [1,-1], squared sum two over two observations, MSE one. The unobserved placeholder zero predicted as three adds nothing. A third observed rating three predicted one adds squared error four, giving six divided by three=two.
+
+### Assumptions
+
+The rating objective applies only to observed explicit feedback. Missingness is not assumed random simply because a matrix representation is convenient.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+ratings = [5.0, 1.0, 0.0]
+predicted = [4.0, 2.0, 3.0]
+observed = [True, True, False]
+residuals = [r - p for r, p, m in zip(ratings, predicted, observed) if m]
+assert residuals == [1.0, -1.0]
+assert sum((v * v for v in residuals)) / len(residuals) == 1.0
+```
 
 ```python
 import numpy as np
@@ -66,9 +318,6 @@ P[~M]=1000
 assert np.mean((R[M]-P[M])**2)==1.
 ```
 
-## Professional library implementation
-Pandas pivot can construct a user-item table while preserving missing entries as NaN. Duplicate events need an explicit aggregation policy before pivoting.
-
 ```python
 import pandas as pd
 events=pd.DataFrame({"user":["u1","u2"],"item":["i1","i1"],"rating":[5.,1.]})
@@ -76,53 +325,3 @@ R=events.pivot(index="user",columns="item",values="rating").reindex(columns=["i1
 assert R["i2"].isna().all()
 assert R["i1"].mean()==3.
 ```
-
-## Output interpretation
-Changing predictions at missing entries leaves the explicit observed loss unchanged. This is correct for that objective, while implicit-feedback objectives use different confidence and negative-sampling definitions.
-
-## Visualization
-```text
-timestamped events -> rating / interaction semantics -> observed matrix + mask -> collaborative model -> eligible ranking
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Track exposure where possible, timestamp all events and deduplicate carefully. Evaluate users/items with different history lengths and provide a documented cold-start path.
-
-## Assumptions
-The rating objective applies only to observed explicit feedback. Missingness is not assumed random simply because a matrix representation is convenient.
-
-## Advantages
-Collaborative structure can discover relationships absent from metadata and share statistical information across users and items.
-
-## Limitations
-Sparse histories, cold start and exposure bias constrain learning. Offline rating error may not reflect the usefulness of a recommendation list.
-
-## Common mistakes
-Replacing every missing rating with zero as ground truth, mixing future interactions into training, ignoring duplicate event semantics and scoring only active users can distort performance.
-
-## Comparison with alternatives
-Content methods use item attributes; collaborative methods use shared interaction patterns. Explicit rating regression and implicit ranking are different learning problems.
-
-## Coding exercises
-Add a third observed rating of three predicted as one. Answer: total squared error becomes six over three observed entries, so MSE is two. The denominator is observed count, not matrix size.
-
-## Mathematical exercises
-Does no click prove dislike? Answer: no. The user may not have been exposed to the item, and behavior can reflect position, availability or other constraints.
-
-## Quiz with answer explanations
-Should an unobserved placeholder automatically count as an explicit zero rating? A: yes; B: no. Answer B. Storage representation and feedback semantics must be separated.
-
-## Real-world mini-project
-Create a synthetic timestamped interaction log with exposure records. Deliver explicit/implicit data definitions, pivot and mask tests, temporal evaluation and cold-start slices. Avoid claiming measured user benefit from fabricated behavior.
-
-## Interview questions
-Why preserve an observation mask? Answer: missing and observed zero values have different meanings. Why evaluate over time? Answer: deployed recommendations only know earlier interactions.
-
-## Revision summary
-Collaborative data are sparse observations shaped by exposure. Define feedback semantics, masks and temporal boundaries before fitting a model.
-
-## Further reading
-- [Pandas pivot](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.pivot.html).
-- [Implicit-feedback factorization paper](https://ieeexplore.ieee.org/document/4781121).

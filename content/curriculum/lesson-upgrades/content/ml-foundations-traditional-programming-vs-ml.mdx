@@ -1,0 +1,306 @@
+---
+id: ml-foundations-traditional-programming-vs-ml
+title: "Traditional programming vs ML"
+status: published
+---
+
+Required lesson IDs: none.
+
+# Traditional programming vs ML
+
+## 1. Two ways to specify behavior
+
+A service reads a numeric measurement and decides whether to route an item for inspection. If the requirement is that values must be finite and in a known physical range, a developer can encode the exact check. If the task is to predict whether an item will fail inspection, the relationship may be noisy and difficult to enumerate. A learning algorithm can estimate a decision rule from examples. Both components are software, but their evidence and failure modes differ.
+
+**Learning objectives:** explain explicit rules versus empirical fitting; derive a threshold search; calculate training errors; implement a deterministic validator around a learned rule; separate unit testing from statistical evaluation.
+
+## 2. What changes when we learn a rule?
+
+```text
+Traditional: explicit rules + input -----> program -----> output
+Training:    model family + examples + loss -----> fitted artifact
+Inference:   schema checks + new input + artifact -----> prediction
+Decision:    prediction + deterministic policy -----> action
+```
+
+Programming specifies a procedure. In ML, engineers still program the procedure, but some behavior depends on data-derived parameters or stored examples. Retraining on different data may change decisions without changing source code. Reproduce a model using the dataset version, split, configuration, random seed, software versions and fitted artifact. A model card should describe its use and limitations. A correct implementation can learn a poor target; a useful model can be wrapped in buggy code. Test both.
+
+## 3. Fit a threshold by minimizing observed errors
+
+Suppose $x_i$ is measurement $i$ and $y_i\in\{0,1\}$ is its observed class. A threshold rule is
+
+$$
+f_c(x)=\mathbf1[x>c].
+$$
+
+For a chosen threshold $c$, the output is 1 if $x>c$, otherwise 0. Define empirical error over $n>0$ training examples:
+
+$$
+\hat R(c)=\frac1n\sum_{i=1}^n\mathbf1[f_c(x_i)\ne y_i].
+$$
+
+Each indicator counts one mistake. We seek a threshold with smallest training error in a candidate set $C$:
+
+$$
+\hat c\in\arg\min_{c\in C}\hat R(c).
+$$
+
+The symbol $\arg\min$ returns all minimizing arguments, not the minimum score itself. There may be ties; define a deterministic rule before evaluating any held-out data. This is empirical risk minimization over a small model family.
+
+### 3.1 Why only a finite set of training boundaries matters
+
+Sort the distinct measurement values as $v_1<v_2<\cdots<v_m$. If $c<v_1$, every training prediction is 1. If $v_j\le c<v_{j+1}$, all observations with value at most $v_j$ are 0 and all others are 1. No prediction changes inside that interval. If $c\ge v_m$, all predictions are 0. Thus one representative per interval plus the two extreme prediction patterns covers all distinct training labelings by this rule. Midpoints are a convenient representative of internal intervals; in floating point, use care near huge values or adjacent representable values. Identical measurements must be assigned the same prediction. Conflicting labels at one measurement cannot be made separable by any threshold.
+
+Consider four training measurements $x=(1,2,3,4)$ with labels $y=(0,0,1,1)$. Candidate evaluation gives:
+
+| Threshold | Predictions | Mistakes | Mean error |
+| ---: | --- | ---: | ---: |
+| 0.5 | 1,1,1,1 | 2 | 0.50 |
+| 1.5 | 0,1,1,1 | 1 | 0.25 |
+| 2.5 | 0,0,1,1 | 0 | 0.00 |
+| 3.5 | 0,0,0,1 | 1 | 0.25 |
+| 4.5 | 0,0,0,0 | 2 | 0.50 |
+
+For 2.5, the numerator of $\hat R$ is $0+0+0+0=0$. For 1.5 it is $0+1+0+0=1$, yielding $1/4$. Therefore the minimizing candidate is 2.5. Zero empirical error says nothing by itself about an independent example. If the second observed label changes to 1, the error-free midpoint moves to 1.5. If labels flip randomly, the best threshold may still make errors.
+
+**Purpose and requirements.** Native Python; exhaustively score the five prespecified candidate thresholds.
+
+```python
+x=[1,2,3,4]; y=[0,0,1,1]
+candidates=[.5,1.5,2.5,3.5,4.5]
+def error(c, labels):
+    predictions=[int(v>c) for v in x]
+    return sum(a!=b for a,b in zip(predictions,labels))/len(labels)
+errors=[error(c,y) for c in candidates]
+chosen=min(candidates,key=lambda c:(error(c,y),c))
+print("Errors:",errors)
+print("Chosen:",chosen)
+print("New labels chosen:",min(candidates,key=lambda c:(error(c,[0,1,1,1]),c)))
+```
+
+**Expected printed output**
+
+```text
+Errors: [0.5, 0.25, 0.0, 0.25, 0.5]
+Chosen: 2.5
+New labels chosen: 1.5
+```
+
+The key is a tuple `(error,c)`: lower error wins, and the smaller threshold breaks ties. `zip` assumes equal lengths here; validate lengths in a general function. The changed labels give a new minimum without changing the search logic.
+
+## 4. Visualize the fitted boundary
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; broadcast a threshold grid against the observations and plot each error.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+x=np.array([1,2,3,4]); y=np.array([0,0,1,1])
+c=np.linspace(.5,4.5,401)
+errors=np.mean((x[None,:]>c[:,None])!=y[None,:],axis=1)
+fig,ax=plt.subplots(1,2,figsize=(8,3.5))
+ax[0].scatter(x,y,s=60)
+ax[0].axvline(2.5,linestyle="--",color="black")
+ax[0].set(xlabel="Measurement",ylabel="Observed class",yticks=[0,1],title="A chosen threshold")
+ax[1].step(c,errors,where="post")
+ax[1].set(xlabel="Candidate threshold",ylabel="Training error",title="Empirical error")
+fig.tight_layout()
+print("Minimum grid error:",float(errors.min()))
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Minimum grid error: 0.0
+```
+
+The comparison array has one row per threshold and one column per observation. Reduce over observations, axis 1, to get one error per threshold. The flat zero interval contains many equivalent training rules.
+
+The left panel displays each point and its class, with the selected vertical threshold. The right panel shows the stepwise empirical error; crossing an observed value changes its prediction. With strict `>` the score at exactly a measurement belongs to the interval on its right. Training constraints only determine an interval of equally good thresholds. An unseen measurement inside that interval could be classified differently by different representatives.
+
+The naive search evaluates $m+1$ candidate patterns over $n$ rows, at most $O(nm)$ time. A faster implementation sorts observations and keeps cumulative class counts: move the threshold past one group of equal values, update the number of mistakes for that group, and continue. Sorting costs $O(n\log n)$ and the scan is linear. For small data, clarity is more useful than this optimization; for production, use a suitable library.
+
+## 5. Learn a one-split tree and keep a deterministic wrapper
+
+A decision stump is a tree of maximum depth one. A classification tree typically chooses splits by impurity reduction, not exactly by the training misclassification objective above, so equal boundaries are not promised. Use Iris petal length to predict whether a flower is setosa. The point is to compare a learned split with explicit validation of units and value types.
+
+**Purpose and requirements.** Optional scikit-learn; train a one-feature stump and wrap it in a specified input check.
+
+```python
+from math import isfinite
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.metrics import accuracy_score
+X,y=load_iris(return_X_y=True)
+y=(y==0).astype(int)
+Xtr,Xte,ytr,yte=train_test_split(X[:,2:3],y,test_size=.3,stratify=y,random_state=7)
+model=DecisionTreeClassifier(max_depth=1,random_state=7).fit(Xtr,ytr)
+def route(v):
+    if isinstance(v,bool) or not isinstance(v,(int,float)) or not isfinite(v) or not 0<=v<=20:
+        raise ValueError("Expected finite petal length in cm, range 0 to 20")
+    return int(model.predict([[float(v)]])[0])
+print(f"Learned split: {model.tree_.threshold[0]:.3f} cm")
+print("Predictions:",route(1.4),route(5.0))
+print(f"Held-out accuracy: {accuracy_score(yte,model.predict(Xte)):.3f}")
+try:
+    route(float("nan"))
+except ValueError:
+    print("Invalid input rejected before inference")
+```
+
+**Expected printed output**
+
+```text
+Learned split: 2.600 cm
+Predictions: 1 0
+Held-out accuracy: 1.000
+Invalid input rejected before inference
+```
+
+`fit` learns the threshold and leaf decisions. The validation function enforces type, finiteness and an example range before prediction. Passing a numeric scalar directly to `predict` would violate the expected sample-feature shape. The caught exception is intentional.
+
+The tree expects a two-dimensional feature matrix of shape `(n,1)`; `X[:,2:3]` retains that feature axis. The binary label is one for setosa. The hard input check uses a chosen demonstration domain and is not fitted from labels. This domain check is an engineering contract for the example, not a claim about every possible flower. An invalid input causes a controlled exception before inference. The classifier has a learned decision boundary; the validation function has a specified rule. The small test result is evidence only for this split of this dataset.
+
+## 6. Evidence: correctness versus predictive validity
+
+| Question | Evidence |
+| --- | --- |
+| Does the parser reject NaN and malformed input? | Deterministic unit and integration tests |
+| Does threshold evaluation count errors correctly? | Hand examples, boundary and tie cases |
+| Is the chosen boundary useful on future examples? | Held-out data representative of intended use |
+| Is the artifact reproducible? | Recorded data, code, configuration, versions and hashes |
+| Is deployment safe under unusual inputs? | Explicit constraints, fallback, stress testing, monitoring |
+
+A statistical validation set cannot prove that authorization checks work. Unit tests cannot prove generalization. Model evaluation also depends on a useful target and sampling scheme. If labels encode a biased human decision, reproducing them may not achieve the real goal. If feature distributions shift after deployment, an old threshold may fail even though it was fitted correctly. A fixed rule can also be incorrect: inspectability is not evidence of suitability.
+
+## 7. Exercises and solutions
+
+### A. Compute an empirical error
+
+A predictor misclassifies 3 of 12 rows. **Solution:** sum mistake indicators to get 3; divide by 12 to obtain 0.25, or 25%. No confidence interval follows without a sampling design and assumptions.
+
+### B. Change the data and refit
+
+Replace the second label in the four-row example with 1. **Hint:** the new positives start at measurement 2.
+
+**Solution:** labels are $(0,1,1,1)$. Threshold 1.5 yields these predictions exactly. Threshold 2.5 now mislabels measurement 2, with error 0.25. Retraining changes the artifact even though the threshold-search program is unchanged.
+
+### C. Debug equality
+
+A learner fits using `x > c` but deploys `x >= c`. Why can validation fail to capture the difference? **Solution:** if no sampled values equal the threshold, both versions agree on sampled inputs. At equality they differ. A unit test at `x == c` must enforce the chosen boundary contract, independently of test accuracy.
+
+### D. Conflicting labels
+
+Two items both have $x=2$, but labels 0 and 1. What is the minimum possible error of any deterministic one-feature rule on these two rows? **Solution:** the same input must yield the same prediction, so at least one label is wrong. Predicting either 0 or 1 gets exactly one wrong, yielding error $1/2$. More features may resolve ambiguity; label noise may also be irreducible.
+
+### E. Coding: enforce range and type separately
+
+Write a function that accepts a finite real-valued measurement between 0 and 20 inclusive, rejects booleans and strings, and returns it as a float. **Hint:** `bool` is a subclass of `int` in Python; explicitly reject it.
+
+**Purpose and requirements.** Native Python; test the deterministic input contract including intentional invalid inputs.
+
+```python
+from math import isfinite
+
+def validate(v):
+    if isinstance(v,bool) or not isinstance(v,(int,float)) or not isfinite(v) or not 0<=v<=20:
+        raise ValueError("Invalid measurement")
+    return float(v)
+for v in [0,20,-1,"2",float("nan"),True]:
+    try:
+        print(repr(v),"->",validate(v))
+    except ValueError:
+        print(repr(v),"-> rejected")
+```
+
+**Expected printed output**
+
+```text
+0 -> 0.0
+20 -> 20.0
+-1 -> rejected
+'2' -> rejected
+nan -> rejected
+True -> rejected
+```
+
+The `or` chain short-circuits, so nonnumeric values are rejected before `isfinite` or range comparison. `repr` makes a string visibly different from a number.
+
+**Solution interpretation:** endpoints are allowed, and a negative, string or NaN is rejected independently of the model. Production schemas should also encode units, missingness, array shape and any permitted conversions.
+
+### F. Interview / design
+
+Should an ML model learn whether a user has permission to read a file, using old access decisions? **Solution:** not as an enforcement mechanism. Permission is an explicit policy; implement and test it deterministically. A model could help detect anomalous access requests, but that prediction must not replace the authoritative policy. Model errors and ordinary software defects are distinct risks.
+
+## 8. Revision and references
+
+A fitted predictor chooses among possible behaviors using data and an objective. A threshold is a model parameter if selected from training examples, and a fixed configuration if assigned manually. Fit only on training data and freeze before evaluation. Combine statistical prediction with deterministic guardrails; version the model as well as the code.
+
+- [scikit-learn decision trees](https://scikit-learn.org/stable/modules/tree.html)
+- [scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `ml-foundations-traditional-programming-vs-ml-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+For sorted distinct measurements, predictions change only when a threshold crosses an observed value. Therefore candidate thresholds between consecutive values, plus endpoints, cover every distinct training labeling. Evaluate each candidate’s errors, choose a minimum with a documented tie rule, then freeze it before evaluating held-out rows. Using held-out errors to choose the threshold would turn those rows into validation data.
+
+### Guided mathematical steps
+
+**Step 1.** x_i is measurement i, c a candidate threshold and the indicator returns binary prediction.
+
+$$\widehat y_i(c)=\mathbf1[x_i>c]$$
+
+**Step 2.** Count mismatches against labels y_i and divide by n observations.
+
+$$\widehat R(c)=n^{-1}\sum_i\mathbf1[\widehat y_i(c)\ne y_i]$$
+
+**Step 3.** Evaluate the three candidates; fitting chooses the minimum training error, not a proved future risk.
+
+$$\widehat R(1.5)=1/4,\quad\widehat R(2.5)=0,\quad\widehat R(3.5)=1/4$$
+
+### Solved numerical example
+
+Let measurements be $(1,2,3,4)$ and labels $(0,0,1,1)$. Threshold 2.5 predicts every label correctly; threshold 1.5 mislabels measurement 2 and has error $1/4$. Zero training error does not imply all future measurements follow this rule.
+
+### Guided teaching lab
+
+Thresholds 1.5,2.5,3.5 produce error rates [0.25,0,0.25] for labels [0,0,1,1]. At threshold 1.5, measurement two is wrongly classified positive. At 2.5 all four training classifications match. That does not establish future correctness.
+
+### Assumptions
+
+The toy rule assumes one scalar feature and binary labels. Training labels are trusted for the example but real labels can be noisy or reflect an unsuitable target.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x = np.array([1., 2., 3., 4.])
+y = np.array([0, 0, 1, 1])
+candidates = np.array([1.5, 2.5, 3.5])
+errors = np.array([np.mean((x>c) != y) for c in candidates])
+np.testing.assert_allclose(errors, [.25, 0., .25])
+chosen = candidates[np.argmin(errors)]
+assert chosen == 2.5
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.tree import DecisionTreeClassifier
+X, y = load_iris(return_X_y=True)
+binary = (y == 0).astype(int)
+stump = DecisionTreeClassifier(max_depth=1, random_state=7).fit(X[:, 2:3], binary)
+assert stump.get_depth() == 1
+assert set(stump.predict(X[:8, 2:3])).issubset({0, 1})
+```

@@ -4,67 +4,213 @@ title: "Virtual environments"
 status: published
 ---
 
-# Virtual environments
-
-## Introduction
-A virtual environment gives a project its own Python package location and interpreter entry point. It prevents many dependency collisions but is not a container or security sandbox.
-
-## Learning objectives
-- `development-virtual-environments-apply`: apply virtual environments to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `development-python-installation`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Virtual environments
 
-## Why the concept exists
-Create a project environment, verify its interpreter and record reproducible dependency installation instructions. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+## Why one Python installation is not enough for many projects
 
-## Real-world motivation
-Create a project environment, verify its interpreter and record reproducible dependency installation instructions.
+Project A needs a library release that Project B cannot use. Installing both into one global package directory can break one project while fixing the other. A virtual environment creates a project-specific interpreter context and package installation location using an underlying Python installation. It helps separate Python dependencies without requiring a separate OS account or container.
 
-## Intuitive explanation
-Each project gets a separate toolbox while still using a compatible underlying Python installation.
+You will create a venv, select it without relying on shell activation, verify its prefix and package manager, and recreate environments from declared requirements. This lesson builds on Python installation and terminal use.
 
-## Detailed theory
-python -m venv .venv creates an environment; normal creation includes pip unless configured otherwise. Activation adjusts shell PATH and prompts so commands resolve to the environment, but activation is optional when you call its interpreter directly. On Windows the executable is normally .venv/Scripts/python.exe; on POSIX systems it is .venv/bin/python. sys.prefix identifies the active environment, while sys.base_prefix points to the underlying installation. Environments can still access the filesystem, network and credentials available to their process. Do not commit the environment directory: recreate it from declared requirements and version metadata. Moving an environment between machines is unreliable because interpreter paths and installed binaries can be platform-specific. A notebook kernel must explicitly use the environment; activating a terminal does not retarget an already running kernel.
+```text
+base Python installation
+       |                     |
+ project A .venv         project B .venv
+ prefix A + packages A   prefix B + packages B
+       |                     |
+  A's script              B's script
+```
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: Two environments can share one base interpreter while having different prefixes and package sets. Separate package locations do not imply separate operating-system users or permissions.
+Environments may share an underlying interpreter and standard library. The environment has its own prefix and, by default, its own installed third-party packages; options may deliberately expose system site packages. A venv is not a security sandbox. Programs still have the filesystem, network and credentials allowed to the OS process. Containers can package additional system-level dependencies, but isolation depends on their configuration and security policy.
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+## Create and verify a project environment
 
-## Step-by-step derivation
-Two environments can share one base interpreter while having different prefixes and package sets. Separate package locations do not imply separate operating-system users or permissions. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+Use a fresh practice project directory. On POSIX, after verifying `python3`, run:
 
-## Solved numerical example
-Two environments can share one base interpreter while having different prefixes and package sets. Separate package locations do not imply separate operating-system users or permissions.
+```bash
+python3 -m venv .venv
+.venv/bin/python --version
+.venv/bin/python -m pip --version
+source .venv/bin/activate
+python --version
+deactivate
+```
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+On Windows PowerShell, if the launcher is available:
+
+```text original-language=powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe --version
+.\.venv\Scripts\python.exe -m pip --version
+.\.venv\Scripts\Activate.ps1
+python --version
+deactivate
+```
+
+The activation command varies by shell; the POSIX `source` example assumes a Bash/zsh-like shell. If activation is blocked by an approved system policy, use the environment's interpreter path directly; do not weaken institutional policy. A normal venv creation bootstraps pip unless disabled or the installation lacks the required support. If creation fails, check distribution-specific venv support and the original error. Avoid elevating privileges for an ordinary project environment.
+
+Activation primarily changes the current shell's PATH (and often prompt) so `python` and `pip` resolve to the environment. It does not magically retarget every other running process, editor, or notebook. Direct interpreter invocation is often more precise in automation.
+
+## Verify actual prefixes
+
+`sys.prefix` identifies the running environment; `sys.base_prefix` identifies the underlying Python installation in conventional venv usage. In a venv these differ. `sys.executable` is the concrete interpreter path. Two symlinks may resolve to the same base executable while their environment contexts differ, so compare prefixes rather than resolved executable alone. The next lab creates two genuine lightweight environments without pip to avoid downloading or installing third-party packages. A normal learner environment can use the default pip bootstrap.
+
+### Create two real project environments and compare prefixes
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython with venv support, writable temporary filesystem and subprocess creation; browser runner not appropriate.
+
+Runtime boundary: Optional native/framework environment: venv. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
+import os
+import subprocess
+import sys
+import venv
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    def probe(name):
+        environment = root / name
+        venv.EnvBuilder(with_pip=False).create(environment)
+        executable = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        code = "import sys,json; print(json.dumps([sys.prefix,sys.base_prefix,list(sys.version_info[:3])]))"
+        result = subprocess.run([str(executable), "-I", "-c", code], text=True,
+                                capture_output=True, check=True, timeout=25)
+        assert executable.is_file()
+        return json.loads(result.stdout)
+    left = probe("env-a")
+    right = probe("env-b")
+    print("distinct prefixes:", left[0] != right[0])
+    print("same base:", Path(left[1]).resolve() == Path(right[1]).resolve())
+    print("same version:", left[2] == right[2])
+    print("both venvs:", left[0] != left[1] and right[0] != right[1])
+```
+
+**Expected stdout:**
+
+```text
+distinct prefixes: True
+same base: True
+same version: True
+both venvs: True
+```
+
+EnvBuilder creates two genuine environments in temporary directories. Each child reports its environment and base prefix plus version. The two projects have separate prefixes despite sharing the base and version. This example intentionally omits pip and does not prove third-party installation compatibility. The directories are cleaned up afterward.
+
+## Install packages into the selected interpreter
+
+With the normal `.venv` created above, use `.venv/bin/python -m pip` on POSIX or `.venv\Scripts\python.exe -m pip` on Windows to target its package manager. After activation, `python -m pip` is acceptable if the running interpreter is verified. Install only the approved requirement versions for the project, for example by passing `-r requirements.txt` to pip install when the file has been reviewed. Do not copy an old environment directory from another operating system; interpreter paths and binary wheels may be platform-specific. Recreate it from declared dependency and version metadata.
+
+The virtual environment directory is generated local state. Exclude `.venv/` from Git and commit the dependency declaration, setup instructions and reproducible test fixtures instead. Select this interpreter in the editor; for a notebook install/register the approved kernel and verify the actual kernel prefix. Activating a new terminal does not change an existing kernel.
+
+## Practice with full solutions
+
+### 1. Choose an environment path without activation
+
+Build the executable path for a directory `project-env` using the appropriate platform layout. Show both possibilities.
+
+### Worked interpreter path selection
+
+**Requires:** Python 3.12+; no third-party Python packages.
 
 ```python
+from pathlib import PurePosixPath, PureWindowsPath
+
+posix = PurePosixPath("project-env") / "bin" / "python"
+windows = PureWindowsPath("project-env") / "Scripts" / "python.exe"
+print(posix.as_posix())
+print(windows.as_posix())
+print(windows.parts[-2:] == ("Scripts", "python.exe"))
+```
+
+**Expected stdout:**
+
+```text
+project-env/bin/python
+project-env/Scripts/python.exe
+True
+```
+
+Pure paths illustrate path conventions without accessing a filesystem. as_posix provides a slash-separated display even for the Windows path. The real executable must exist in the actual environment before invoking it. This is not a Windows execution test.
+
+### 2. Identify an incorrect interpreter
+
+A colleague creates `.venv` but their script reports equal sys.prefix and sys.base_prefix. What is a likely problem?
+
+**Solution.** The script is probably running the base interpreter rather than the conventional venv. Check the executable and prefix, launch directly with `.venv/bin/python` or the Windows equivalent, and verify again. Select that same interpreter in the editor. Other environment mechanisms may report different prefix behavior; inspect their documentation rather than forcing a venv assumption.
+
+### 3. Distinguish isolation types
+
+Can a malicious Python script in a venv read files accessible to the user account?
+
+**Solution.** Yes, subject to OS permissions and other controls. venv separates Python package contexts, not hostile-code privileges. Never execute untrusted code merely because it is inside a virtual environment. Security isolation requires separate controls.
+
+### 4. ML mini-project: reproduce a clean environment
+
+**Worked plan.** In a new project directory create `.venv` using the verified supported base Python. Verify prefix and executable; install the reviewed project requirements into that interpreter using `-m pip`. Record installed versions, run `python -m pip check` and execute a small known-result smoke test. Record command, expected output and actual status. Recreate the environment independently on the intended platform using the same declarations and repeat the test. Keep local environment directories and credentials out of version control. Distinguish package-level compatibility from actual ML numerical and device reproducibility.
+
+## Interview and revision
+
+- venv creates an isolated Python package context, not an OS security boundary.
+- Activation changes shell command resolution. Direct interpreter invocation is optional but precise.
+- Compare sys.prefix, sys.base_prefix and executable identity to verify context.
+- Recreate environments rather than copying generated directories across machines.
+- Select notebook kernels and editor interpreters explicitly, and install into the intended interpreter.
+
+References: [venv](https://docs.python.org/3/library/venv.html), [Python Packaging User Guide: virtual environments](https://packaging.python.org/en/latest/guides/installing-using-pip-and-virtual-environments/).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `development-virtual-environments-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Two environments can share one base interpreter while having different prefixes and package sets. Separate package locations do not imply separate operating-system users or permissions. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+Two environments can share one base interpreter while having different prefixes and package sets. Separate package locations do not imply separate operating-system users or permissions.
+
+### Guided teaching lab
+
+The created environment executable is Scripts/python.exe on Windows or bin/python on POSIX. Its child asserts prefix differs from base_prefix. The independent identity probe records whichever environment actually runs it instead of assuming the result. Both retain normal process filesystem/network permissions.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Runtime boundary: Optional native/framework environment: venv. Retained as a labelled optional demonstration, not a portable core execution claim.
+
+```python optional-runtime
 import venv, subprocess, os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 with TemporaryDirectory() as directory:
-    environment = Path(directory)/"env"
+    environment = Path(directory) / 'env'
     venv.EnvBuilder(with_pip=False).create(environment)
-    executable = environment/("Scripts/python.exe" if os.name=="nt" else "bin/python")
-    result = subprocess.run([str(executable),"-I","-c","import sys; assert sys.prefix != sys.base_prefix"],capture_output=True,text=True,timeout=30)
+    executable = environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    result = subprocess.run([str(executable), '-I', '-c', 'import sys; assert sys.prefix != sys.base_prefix'], capture_output=True, text=True, timeout=30)
     assert executable.is_file() and result.returncode == 0
 ```
 
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
+Runtime boundary: Environment-dependent output; runtime identity/version is not a portable exact-output fixture. Retained as a labelled optional demonstration, not a portable core execution claim.
 
-## Professional library implementation
-venv isolates Python packages; containers package broader runtime dependencies; hardened sandboxes add explicit security controls. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
-```python
+```python optional-runtime
 import sys
 from pathlib import Path
 identity = {"executable":str(Path(sys.executable).resolve()),"prefix":sys.prefix,"base_prefix":sys.base_prefix}
@@ -74,46 +220,6 @@ in_environment = sys.prefix != sys.base_prefix
 assert isinstance(in_environment, bool)
 ```
 
-## Output interpretation
-The first block creates and executes a real isolated package-location environment in a temporary directory. It skips pip installation only to keep this offline check minimal.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-Two environments can share one base interpreter while having different prefixes and package sets. Separate package locations do not imply separate operating-system users or permissions. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Create a project environment, verify its interpreter and record reproducible dependency installation instructions. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-Each project gets a separate toolbox while still using a compatible underlying Python installation. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-The execution check creates an environment without pip and does not install arbitrary packages. Native dependencies and platform differences still matter.
-
-## Common mistakes
-Do not commit .venv, install through an unrelated pip, assume activation is mandatory or treat virtual environments as hostile-code isolation.
-
-## Comparison with alternatives
-venv isolates Python packages; containers package broader runtime dependencies; hardened sandboxes add explicit security controls.
-
-## Coding exercises
-Construct the platform-appropriate environment interpreter path without activating a shell.
-
-Answer: Select Scripts/python.exe on Windows and bin/python on POSIX, then use that path as a subprocess argument.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 from pathlib import Path
 def interpreter(root, windows):
@@ -121,25 +227,3 @@ def interpreter(root, windows):
 assert interpreter("project-env",True).parts[-2:] == ("Scripts","python.exe")
 assert interpreter("project-env",False).parts[-2:] == ("bin","python")
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: Two environments can share one base interpreter while having different prefixes and package sets. Separate package locations do not imply separate operating-system users or permissions.
-
-Answer: Two environments can share one base interpreter while having different prefixes and package sets. Separate package locations do not imply separate operating-system users or permissions. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Is an activated venv a security boundary for hostile Python code? A: yes; B: no.
-
-Answer B. It changes package/import context and command resolution, not the process’s operating-system authority.
-
-## Real-world mini-project
-Create a project environment, verify its interpreter and record reproducible dependency installation instructions. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not commit .venv, install through an unrelated pip, assume activation is mandatory or treat virtual environments as hostile-code isolation. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-A virtual environment gives a project its own Python package location and interpreter entry point. It prevents many dependency collisions but is not a container or security sandbox. Remember the checked outcome: The first block creates and executes a real isolated package-location environment in a temporary directory. It skips pip installation only to keep this offline check minimal. The main caution is: The execution check creates an environment without pip and does not install arbitrary packages. Native dependencies and platform differences still matter.
-
-## Further reading
-- [Python venv](https://docs.python.org/3.12/library/venv.html).

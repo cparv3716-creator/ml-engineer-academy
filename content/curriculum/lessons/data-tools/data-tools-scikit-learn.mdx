@@ -4,47 +4,227 @@ title: "Scikit-learn"
 status: published
 ---
 
-# Scikit-learn
-
-## Introduction
-Scikit-learn estimators expose consistent fit and predict/transform interfaces. Use a pipeline to learn preprocessing on training data and apply the same learned transformation later.
-
-## Learning objectives
-- `data-tools-scikit-learn-apply`: apply tools scikit learn to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Scikit-learn
 
-## Why the concept exists
-Build an auditable baseline pipeline with a separate evaluation fixture and explicit metric. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+Scikit-learn supplies a consistent interface for classical machine learning. The same pattern is used for preprocessing, fitting a model and predicting. Understanding what learns from the data is essential: preprocessing can leak information even when the model itself never sees held-out labels.
 
-## Real-world motivation
-Build an auditable baseline pipeline with a separate evaluation fixture and explicit metric.
+## Learning objectives
 
-## Intuitive explanation
-fit learns state from training rows; transform or predict uses that state on new rows without relearning it.
+- Distinguish estimator configuration, fitted state, transformation and prediction.
+- Fit preprocessing only on training data and build a reproducible Pipeline.
+- Compute a named evaluation metric manually and with sklearn.
+- Choose data splitting strategies that reflect deployment, and maintain feature schema.
 
-## Detailed theory
-An estimator’s constructor sets configuration; fit learns attributes conventionally ending with an underscore. Transformers provide transform, and predictors provide predict. fit_transform combines learning and transformation on training data but should not be used to relearn scaling on a validation set. Pipeline composes preprocessing and an estimator, reducing opportunities for inconsistent transformations. Split data according to the evaluation question before fitting any learned preprocessing. A random split is inappropriate when time ordering or entity overlap violates the desired deployment scenario. score methods vary by estimator; name and compute the intended metric explicitly. A fixed random_state helps reproduce randomized procedures but cannot make a poor evaluation design valid. Check input feature order and schema at prediction time. The tiny linear fixture below establishes API behavior, not model quality or the best algorithm for a task.
+Prerequisites: pandas and NumPy. Examples need `scikit-learn` and NumPy; pandas is used for named-column examples. Small synthetic fixtures illustrate API behavior, not expected production model quality.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: Training values 0 and 2 have mean 1 and population-style standard deviation 1, so transformed 100 is (100-1)/1=99.
+## 1. The estimator interface
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+An **estimator** has a `fit` method. Some estimators are transformers (`transform`), others predictors (`predict`), and some support both. Constructor arguments, such as `with_mean=True` or `max_depth=3`, are hyperparameters, configured before learning. Learned quantities such as `mean_`, `coef_`, and `classes_` conventionally end with an underscore. `fit(X,y)` learns from input rows X and optional targets y; `transform` uses learned state to create new features. Supervised estimators require y; unsupervised transformers typically ignore it. `fit_transform` is appropriate on training data, not for relearning statistics on held-out rows.
 
-## Step-by-step derivation
+```text
+TRAIN: X_train -> fit transformer -> transform X_train -> fit model with y_train
+TEST:  X_test  -> transform using fitted state -> predict with fitted model
+                             no fit here
+```
+
+For a scalar feature, StandardScaler learns training mean $\mu$ and standard deviation $\sigma$ (population convention, ddof=0) and applies $z=(x-\mu)/\sigma$ to future values. If training values are 0 and 2, $\mu=(0+2)/2=1$ and $\sigma=\sqrt{((0-1)^2+(2-1)^2)/2}=1$. Held-out value 100 transforms to 99. The large magnitude is information about distribution shift; do not recenter the test set just to make it look ordinary.
+
+```python
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+X_train = np.array([[0.],[2.]])
+X_test = np.array([[100.]])
+scaler = StandardScaler().fit(X_train)
+print('Training mean:', scaler.mean_.tolist())
+print('Training scale:', scaler.scale_.tolist())
+print('Train:', scaler.transform(X_train).ravel().tolist())
+print('Test:', scaler.transform(X_test).ravel().tolist())
+print('Mean unchanged:', scaler.mean_.tolist())
+```
+
+Expected output:
+
+```text
+Training mean: [1.0]
+Training scale: [1.0]
+Train: [-1.0, 1.0]
+Test: [99.0]
+Mean unchanged: [1.0]
+```
+
+`X` is two-dimensional, with shape (number of rows, number of features). Even one feature needs a column matrix. A supervised target is often one-dimensional for single-output tasks. `ravel` here is only for displaying the single column. For a constant feature, StandardScaler uses a scale of 1 rather than dividing by zero; standardization does not automatically remove that feature.
+
+## 2. Pipeline combines learned steps
+
+A pipeline is itself an estimator. Intermediate steps transform data and the final predictor produces output. During `fit`, each transformation learns from the training data in its input representation. During `predict`, the fitted transforms are applied in the same order, without relearning.
+
+For the synthetic line $y=1+2x$ with training x=[-3,-1,1,3], mean is zero, variance $(9+1+1+9)/4=5$, scale $\sqrt5$. In standardized coordinates $z=x/\sqrt5$, the equation becomes $y=1+(2\sqrt5)z$. Thus a model using scaled inputs has slope about 4.472 in scaled units, although raw-unit slope is 2.
+
+```python
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+X = np.array([[-3.],[-1.],[1.],[3.]])
+y = 1+2*X[:,0]
+model = make_pipeline(StandardScaler(), LinearRegression())
+model.fit(X,y)
+print('Step names:', list(model.named_steps))
+print('Learned mean:', model.named_steps['standardscaler'].mean_.tolist())
+print('Scaled coefficient:', model.named_steps['linearregression'].coef_.round(3).tolist())
+print('Predictions:', model.predict([[0.],[4.]]).round(6).tolist())
+```
+
+Expected output:
+
+```text
+Step names: ['standardscaler', 'linearregression']
+Learned mean: [0.0]
+Scaled coefficient: [4.472]
+Predictions: [1.0, 9.0]
+```
+
+`make_pipeline` chooses names based on estimator classes. `Pipeline([('scale',...),('model',...)])` instead permits explicit names and nested configuration. Pipelines are especially valuable in cross-validation, where each fold must learn its own preprocessing. They do not fix a feature constructed using future information or a dataset split that allows duplicate entities across train and test.
+
+## 3. Evaluation and a transparent metric
+
+Mean absolute error (MAE) for actual target $y_i$ and prediction $\hat y_i$ is
+
+$$\mathrm{MAE}=\frac{1}{n}\sum_{i=1}^n |y_i-\hat y_i|.$$
+
+With actual [2,4] and predictions [1,6], residual magnitudes are 1 and 2, so MAE is $(1+2)/2=1.5$ in target units. Lower is better for this metric, but whether 1.5 is acceptable depends on application cost and baselines.
+
+```python
+from sklearn.metrics import mean_absolute_error
+actual = [2.,4.]; predicted = [1.,6.]
+manual = sum(abs(a-b) for a,b in zip(actual,predicted))/len(actual)
+print('Manual MAE:', manual)
+print('sklearn MAE:', mean_absolute_error(actual,predicted))
+```
+
+Expected output:
+
+```text
+Manual MAE: 1.5
+sklearn MAE: 1.5
+```
+
+The manual code assumes equally long nonempty arrays. `zip` silently truncates mismatched inputs, so validate lengths in reusable functions. MAE is less sensitive to large errors than squared-error metrics but may not capture asymmetric consequences. `.score()` differs by estimator: linear regression typically returns R-squared, classifiers often accuracy. Explicitly name the metric and report its units or direction.
+
+## 4. Cross-validation, split design, and leakage
+
+For independent identically distributed rows, a randomized train/test split can estimate future performance under similar distribution. A fixed random seed controls the split but does not make it statistically valid. If patients, users or devices repeat, split by group. If predicting future periods, preserve time order and respect feature availability; random splitting could put future information into training. Hold out a final test set and tune only on train/validation partitions. A pipeline passed to `cross_val_score` is cloned and fitted on each training fold. Do not fit StandardScaler on all rows before calling cross-validation.
+
+```python
+import numpy as np
+from sklearn.model_selection import KFold, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+X = np.arange(6,dtype=float).reshape(-1,1)
+y = 1+2*X[:,0]
+cv = KFold(n_splits=3,shuffle=False)
+model = make_pipeline(StandardScaler(), LinearRegression())
+errors = -cross_val_score(model,X,y,cv=cv,scoring='neg_mean_absolute_error')
+print('Fold sizes:', [len(test) for _,test in cv.split(X)])
+print('All fold MAE near zero:', bool(np.all(errors < 1e-10)))
+```
+
+Expected output:
+
+```text
+Fold sizes: [2, 2, 2]
+All fold MAE near zero: True
+```
+
+Scikit-learn scorers follow a larger-is-better convention; negated MAE is converted back by multiplying by -1. This toy line was deliberately exact; real data has noise and shift. KFold without shuffling still is not a temporal split: early validation folds can train on later rows. Use a time-aware splitter where time ordering matters.
+
+## 5. Feature schema and inference
+
+Models consume features in a particular order and with expected semantics. A DataFrame can retain names; arrays alone cannot tell whether columns were swapped. In production validate columns, units, categorical values and missing-value policy. Do not blindly convert columns to an array and hope the shape is sufficient.
+
+```python
+import pandas as pd
+from sklearn.linear_model import LinearRegression
+X = pd.DataFrame({'hours':[1.,2.,3.], 'practice':[2.,0.,1.]})
+y = [4.,5.,8.]
+model = LinearRegression().fit(X,y)
+new = pd.DataFrame({'practice':[1.], 'hours':[4.]})
+ordered = new.loc[:,model.feature_names_in_]
+print('Expected feature order:', model.feature_names_in_.tolist())
+print('Inference order:', ordered.columns.tolist())
+print('Prediction rows:', len(model.predict(ordered)))
+```
+
+Expected output:
+
+```text
+Expected feature order: ['hours', 'practice']
+Inference order: ['hours', 'practice']
+Prediction rows: 1
+```
+
+This explicit ordering assumes the columns have already been checked for required names and types. A complete schema should also reject unexpected or missing fields according to policy. The actual three training rows are too few to estimate generalization; this checks schema behavior.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Calculate the training mean and mean squared deviation before scaling the new value. For the shape error, write the number of observations and features separately; the estimator expects those two axes in that order.
+
+**Conceptual.** Should `fit_transform` be used independently on a test set? No. The resulting representation would depend on the test sample and differ from the representation used for fitting. Apply the training-fitted transform.
+
+**Numerical.** Training [2,4,6] has mean 4, population variance $(4+0+4)/3=8/3$ and scale about 1.633. New x=8 becomes $(8-4)/\sqrt{8/3}=\sqrt6\approx2.449$. Verify:
+
+```python
+from sklearn.preprocessing import StandardScaler
+s = StandardScaler().fit([[2.],[4.],[6.]])
+print(f'{s.transform([[8.]])[0,0]:.3f}')
+```
+
+Expected output:
+
+```text
+2.449
+```
+
+**Debugging.** `model.fit([1,2,3],[3,5,7])` gives a shape error because features are one-dimensional. Use `[[1],[2],[3]]` for three rows with one feature, rather than `[[1,2,3]]` (one row with three features). Confirm target length matches rows.
+
+**Applied.** Build a model to predict the next month's demand. Construct all features using information available by prediction date, split chronologically, fit transformations in each rolling train period, tune on future validation periods within the training history, then evaluate once on a reserved test period. Compare with a simple seasonal baseline and report MAE by relevant segment. Preserve the exact fitted pipeline and data schema, not just a coefficient array.
+
+**Interview.** Why not fit all preprocessing separately before cross-validation? It may use validation-fold distributions, categories, or targets to construct features. A pipeline inside CV learns only on each training fold and applies the fitted state to its validation fold. A valid splitter and leakage-safe feature construction remain necessary.
+
+## References
+
+[Scikit-learn getting started](https://scikit-learn.org/stable/getting_started.html), [common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html), [pipeline and composite estimators](https://scikit-learn.org/stable/modules/compose.html), [model evaluation](https://scikit-learn.org/stable/modules/model_evaluation.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-scikit-learn-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Training values 0 and 2 have mean 1 and population-style standard deviation 1, so transformed 100 is (100-1)/1=99. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 Training values 0 and 2 have mean 1 and population-style standard deviation 1, so transformed 100 is (100-1)/1=99.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Guided teaching lab
+
+Training x values [-3,-1,1,3] have mean zero; the target rule is one plus twice x. Predictions at zero and four are one and nine. In the independent scaler example, [0,2] has mean one and population standard deviation one. Held-out 100 therefore transforms to 99 while the learned mean remains one.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -59,12 +239,6 @@ np.testing.assert_allclose(model.predict([[0.],[4.]]), [1.,9.], atol=1e-12)
 assert model.named_steps["standardscaler"].mean_.tolist() == [0.]
 ```
 
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-A pipeline keeps learned transformations coupled to the estimator; manual steps offer flexibility but require stricter state management. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 import numpy as np
 from sklearn.preprocessing import StandardScaler
@@ -76,69 +250,7 @@ assert scaler.transform(heldout).tolist() == [[99.]]
 assert scaler.mean_.tolist() == [1.]
 ```
 
-## Output interpretation
-The pipeline predicts approximately 1 and 9. The scaler keeps training mean 1 while transforming held-out value 100 to 99; held-out data never changes its fitted mean.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-Training values 0 and 2 have mean 1 and population-style standard deviation 1, so transformed 100 is (100-1)/1=99. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Build an auditable baseline pipeline with a separate evaluation fixture and explicit metric. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-fit learns state from training rows; transform or predict uses that state on new rows without relearning it. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-The examples do not validate generalization or a production schema. Version compatibility and serialized model trust require separate care.
-
-## Common mistakes
-Do not fit preprocessing before splitting, conflate score with every desired metric or assume fixed seeds prevent leakage.
-
-## Comparison with alternatives
-A pipeline keeps learned transformations coupled to the estimator; manual steps offer flexibility but require stricter state management.
-
-## Coding exercises
-Measure mean absolute error with an explicitly named metric.
-
-Answer: Compare fixed predictions with known targets using the same unit as the target.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 from sklearn.metrics import mean_absolute_error
 assert mean_absolute_error([2.,4.], [1.,6.]) == 1.5
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: Training values 0 and 2 have mean 1 and population-style standard deviation 1, so transformed 100 is (100-1)/1=99.
-
-Answer: Training values 0 and 2 have mean 1 and population-style standard deviation 1, so transformed 100 is (100-1)/1=99. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Should validation preprocessing normally call fit_transform on validation rows? A: yes; B: no.
-
-Answer B. Use the preprocessing state learned on training data; relearning changes the evaluation procedure and can leak information.
-
-## Real-world mini-project
-Build an auditable baseline pipeline with a separate evaluation fixture and explicit metric. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not fit preprocessing before splitting, conflate score with every desired metric or assume fixed seeds prevent leakage. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Scikit-learn estimators expose consistent fit and predict/transform interfaces. Use a pipeline to learn preprocessing on training data and apply the same learned transformation later. Remember the checked outcome: The pipeline predicts approximately 1 and 9. The scaler keeps training mean 1 while transforming held-out value 100 to 99; held-out data never changes its fitted mean. The main caution is: The examples do not validate generalization or a production schema. Version compatibility and serialized model trust require separate care.
-
-## Further reading
-- [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).

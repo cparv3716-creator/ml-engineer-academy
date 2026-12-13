@@ -1,0 +1,237 @@
+---
+id: python-basic-problem-solving
+title: "Basic problem solving"
+status: published
+---
+
+Required lesson IDs: `python-comprehensions`.
+
+# Basic problem solving
+
+## Introduction and objectives
+
+Knowing syntax is not the same as solving a problem. An engineer must turn a vaguely phrased task such as “summarize sensor data” into explicit input, processing and output rules. If the code runs but answers the wrong question, it is not correct.
+
+You know comprehensions, functions and collections. Learn to specify contracts, decompose a task, trace a small fixture, preserve row identity, handle missing values and verify boundary behavior. The culminating example is an offline CSV analysis with no external data or paid services.
+
+## A repeatable method
+
+Start with a small example and the desired output before writing code. Specify accepted fields, types, units, invalid and missing-value policy, duplicate policy and empty-input behavior. Separate parsing from validation, numerical computation and presentation. Parse only trusted formats with appropriate libraries; never use `eval` on external text. A developer assertion checks an invariant but may be disabled with optimized Python; use ordinary validation and exceptions for input contracts. Catch only expected failures at the boundary, not every exception silently.
+
+```text
+CSV text --> parser --> validated records --> grouped statistics --> report
+              |              |
+        bad syntax      invalid domain --> explicit error
+                        missing value --> documented policy
+```
+
+Make small independent functions where a test can call the operation without needing a file, server or notebook state. A single function should not read a file, silently repair it, train a model and print unrelated results. Do not reuse data-derived preprocessing parameters from evaluation or test data; the toy summary is descriptive only, not a model training pipeline.
+
+## Define the statistic and its denominator
+
+For a group of observed finite numbers x_i, let n be the count of observed values. Missing entries are excluded; zero remains a valid observation. The observed mean is
+
+$$
+\bar{x}=\frac{\sum_{i=1}^{n}x_i}{n},\qquad n>0.
+$$
+
+For raw [0,None,4,8], the valid observations are 0,4,8. Add 0+4+8=12. Divide by three observed values:
+
+$$
+\bar{x}=12/3=4.
+$$
+
+Dividing by four yields 3, effectively adding a zero observation. For an empty group or all missing values, the mean is undefined. Our first function raises an explicit error. A report may instead use None and include count zero; state the policy. A global mean of groups is weighted by observed counts, not generally the mean of group means: group A has values 0,4 (mean 2), B has 8 (mean 8); equal weighting of group means gives 5, whereas the observation-weighted mean is (2×2+1×8)/3=4.
+
+### Separate a pure summary from presentation
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def summarize(values):
+    observed = [x for x in values if x is not None]
+    if not observed:
+        raise ValueError("no observed values")
+    return {"count": len(observed),
+            "mean": sum(observed) / len(observed),
+            "min": min(observed), "max": max(observed)}
+
+for values in [[0, None, 4, 8], [7], [None]]:
+    try:
+        print(summarize(values))
+    except ValueError as error:
+        print(error)
+```
+
+**Expected stdout:**
+
+```text
+{'count': 3, 'mean': 4.0, 'min': 0, 'max': 8}
+{'count': 1, 'mean': 7.0, 'min': 7, 'max': 7}
+no observed values
+```
+
+Filter specifically for None; a truthiness filter would discard zero. The guard precedes sum/count/min/max, so no undefined operation is attempted. The function assumes numbers have already been validated; it does not silently convert text. The caller handles the expected error. The single-item case has equal mean, min and max.
+
+## Full CSV case study: from specification to fixture
+
+The fixture has columns `group` and `value`, a group is a nonempty string, and value is blank (missing) or a finite float in an illustrative bounded range. Reject malformed rows rather than replacing them with zeros. Repeated groups are expected; each row is an observation, not a duplicate to discard. The input is small and trusted; use `csv.DictReader` with `io.StringIO` to avoid depending on a local file. For a real file, use `with open(path, encoding="utf-8", newline="")`; context managers and files are covered later.
+
+| Raw group | Raw value | Parsed value |
+|---|---|---|
+| A | 0 | 0.0 |
+| A | blank | None |
+| A | 4 | 4.0 |
+| B | 8 | 8.0 |
+| C | blank | None |
+
+Expected report: A has two observed, one missing, mean 2; B has one observed, no missing, mean 8; C has zero observed, one missing, mean None. All five rows appear in the total count. The overall observed mean is 4. No model has been fitted.
+
+### Complete offline CSV analysis project
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import csv
+import io
+import math
+
+FIXTURE = "group,value\nA,0\nA,\nA,4\nB,8\nC,\n"
+
+def parse(text):
+    reader = csv.DictReader(io.StringIO(text), strict=True)
+    if reader.fieldnames != ["group", "value"]:
+        raise ValueError("expected group,value header")
+    rows = []
+    for row in reader:
+        if None in row or row["group"] is None or row["value"] is None:
+            raise ValueError("wrong field count")
+        group = row["group"].strip()
+        raw = row["value"].strip()
+        if not group:
+            raise ValueError("missing group")
+        value = None if raw == "" else float(raw)
+        if value is not None and (not math.isfinite(value) or abs(value) > 1e6):
+            raise ValueError("invalid measurement")
+        rows.append((group, value))
+    return rows
+
+def report(rows):
+    groups = {}
+    for group, value in rows:
+        groups.setdefault(group, []).append(value)
+    for group in sorted(groups):
+        values = groups[group]
+        observed = [v for v in values if v is not None]
+        mean = sum(observed) / len(observed) if observed else None
+        print(group, len(observed), len(values) - len(observed), mean)
+    observed = [value for _, value in rows if value is not None]
+    overall = sum(observed) / len(observed) if observed else None
+    print("total:", len(rows), "observed:", len(observed), "mean:", overall)
+
+report(parse(FIXTURE))
+report(parse("group,value\n"))
+try:
+    parse("group,value\nA,nan\n")
+except ValueError as error:
+    print(error)
+```
+
+**Expected stdout:**
+
+```text
+A 2 1 2.0
+B 1 0 8.0
+C 0 1 None
+total: 5 observed: 3 mean: 4.0
+total: 0 observed: 0 mean: None
+invalid measurement
+```
+
+The parser checks header and row width before access, strips text, maps blank to None and rejects nonfinite or out-of-range numeric inputs. `DictReader` handles quoting. The report groups parsed values by group using `setdefault` and calculates observed/missing counts for each. Group C and empty input use None because the denominator is zero. The total is computed from rows rather than averaging group means. The final malformed record demonstrates a fail-whole-input policy. A production streaming report should avoid storing the entire dataset, record error provenance and handle CSV syntax errors at the caller boundary.
+
+## Library alternatives and testing
+
+For complex CSV data, Pandas offers typed parsing and group aggregation, but defaults for missing tokens, types and group sorting require explicit checks. First establish the semantics in the pure Python reference above. The next example compares the arithmetic on already validated records; it does not claim Pandas's default parsing implements the same validation policy.
+
+### Optional Pandas aggregation of validated values
+
+**Requires:** pandas.
+
+```python
+import pandas as pd
+frame = pd.DataFrame({"group": ["A", "A", "A", "B", "C"],
+                      "value": [0.0, None, 4.0, 8.0, None]})
+for group, values in frame.groupby("group")["value"]:
+    count = int(values.count())
+    mean = float(values.mean()) if count else None
+    print(group, count, len(values) - count, mean)
+```
+
+**Expected stdout:**
+
+```text
+A 2 1 2.0
+B 1 0 8.0
+C 0 1 None
+```
+
+Pandas represents missing floating values with NaN in this example, and `count()` excludes them. Group means skip missing by default; we explicitly map the zero-count case to None. The data is prevalidated; do not assume default CSV parsing rejects malformed values or follows our missing-token policy.
+
+## Practice with complete solutions
+
+1. Explain why `[x for x in values if x]` is incorrect for observed-only means. Solution: it excludes valid zero along with None. Use `if x is not None`; validate finite types before summarizing. For [0,4,8] it incorrectly returns mean 6 instead of 4.
+2. Numerical: groups A mean 2 with two observed values, B mean 8 with one. Solution: weighted total is 2×2+8×1=12 and total count 3, global mean 4. Averaging group means gives 5 and answers a different equal-group-weight question.
+3. Debug `zip(actual,predicted)` with lengths 3 and 2. Solution: ordinary zip stops at the shorter sequence and silently loses an observation. Check equal nonzero lengths and use `zip(..., strict=True)` to detect mismatch; preserve record IDs if pairing is by ID rather than position.
+4. Extend the project to report missing fraction by group. Hint: count missing divided by total group rows, only when group size positive. Solution: in report, set `missing=len(values)-len(observed)` and `fraction=missing/len(values)` (every group exists because at least one row was appended). A:1/3, B:0/1=0, C:1/1=1. Empty report has no groups; no divide-by-zero occurs. Add a check that observed + missing equals group size.
+5. **Interview:** how can passing unit tests still leave a report wrong? Solution: tests may encode the wrong denominator, alignment or missing policy; fixtures must include valid zero, absence, malformed rows, unequal group sizes and boundaries. Confirm the metric with stakeholders and independently hand-calculate examples.
+
+## Revision and references
+
+Define the contract, trace a small fixture, separate parsing/validation/calculation/presentation, then test ordinary, boundary and invalid cases. A runnable program is not proof of correct semantics. Prefer clear errors and reproducible data fixtures.
+
+- [CSV module](https://docs.python.org/3/library/csv.html)
+- [Python zip](https://docs.python.org/3/library/functions.html#zip)
+- [Pandas groupby](https://pandas.pydata.org/docs/user_guide/groupby.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-basic-problem-solving-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Trace the input, evaluate the expression on the right of each assignment, then update the binding or object. At a branch choose the first matching block; at a loop repeat its body per visited item. The numerical reasoning for this lesson is: The observed sum is 12 and observed count is 3. Dividing by all four entries would implicitly impute zero without declaring that assumption.
+
+### Solved numerical example
+
+Question: For observed 0,4,8 and one missing entry, why is the mean 4 rather than 3?
+
+Solution: The observed sum is 12 and observed count is 3. Dividing by all four entries would implicitly impute zero without declaring that assumption.
+
+### Guided teaching lab
+
+For [0,None,4,8], observed values are [0,4,8], count three, sum twelve and mean four. Keeping zero is required. Removing falsey values would leave [4,8] and a different mean of six.
+
+### Assumptions
+
+Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def summarize(values):
+    clean = [x for x in values if x is not None]
+    if not clean:
+        raise ValueError("no observed values")
+    return {"count": len(clean), "mean": sum(clean) / len(clean)}
+
+result = summarize([0, None, 4, 8])
+assert result == {"count": 3, "mean": 4.0}
+print(result)
+```

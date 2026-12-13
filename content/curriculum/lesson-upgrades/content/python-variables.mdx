@@ -1,0 +1,202 @@
+---
+id: python-variables
+title: "Variables"
+status: published
+---
+
+Required lesson IDs: `python-installation-and-environment-setup`.
+
+# Variables
+
+## Introduction and goals
+
+A model-training program needs to remember how many records it has seen, which dataset it uses, and its learning rate. Rather than repeat values throughout a script, you give those values meaningful names. A Python variable is a **name bound to an object**. It is not a box that necessarily stores a private copy of a value.
+
+You will learn assignment, rebinding, readable naming, identity versus equality, mutable and immutable objects, and the difference between sharing and copying. You should be able to run a Python file in an environment. Lists appear only as a small preview here: `[1, 2]` creates an ordered, mutable collection, and `append` adds an element to it.
+
+## What happens when Python assigns a name?
+
+In `sample_count = 5`, Python first evaluates the literal on the right, obtains an integer object, then binds `sample_count` to it. When you later execute `sample_count = sample_count + 2`, the old binding supplies the right-side value, addition produces the result 7, then Python binds the name to that result. The object representing 5 has not become 7. Numbers and strings are immutable: their values cannot be changed in place.
+
+Names can be rebound to objects of different types, so Python is dynamically typed. Objects have types, not fixed declarations attached to ordinary variables. Good engineering still keeps a name's intended meaning consistent. Prefer `batch_size` and `learning_rate` over `x` for configuration. Names can start with a letter or underscore and include digits after the first character; keywords such as `class` cannot be used. Case matters. `total_count` is conventional snake_case; uppercase names such as `MAX_BATCH_SIZE` communicate constants by convention, not enforcement.
+
+An assignment is different from a comparison. `=` binds a name; `==` asks whether values compare equal; `is` asks whether two references identify the same object. Do not use `is` to compare ordinary numbers or strings: implementation caching is not a value-comparison contract. Use `is None` for the singleton sentinel meaning absence.
+
+## Trace a worked example
+
+Suppose the initial count is 5, and another name records the initial count. Trace the statements in source order:
+
+| Statement | n | m | Explanation |
+|---|---:|---:|---|
+| `n = 5` | 5 | not bound | Bind n |
+| `m = n` | 5 | 5 | Bind m to the same object |
+| `n = n + 2` | 7 | 5 | Evaluate 5 + 2, then rebind n |
+
+The arithmetic on the last line is ordinary addition. Nothing instructs Python to update `m`. In particular `m = n` did not store a live formula. This matters when a training loop stores a count before updating it.
+
+For a mutable object the picture differs:
+
+```text
+After values = [1, 2]; alias = values
+values ----+
+           +----> list A [1, 2]
+alias  ----+
+
+After alias.append(3)
+values ----+
+           +----> list A [1, 2, 3]
+alias  ----+
+
+After alias = [9]
+values ---------> list A [1, 2, 3]
+alias  ---------> list B [9]
+```
+
+An object may survive even when one name stops referencing it. The language manages object lifetimes; do not assume a particular memory address or reference-count implementation.
+
+### Rebinding versus mutation
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+count = 3
+backup = count
+count = 4
+print(count, backup)
+values = [1, 2]
+alias = values
+alias.append(3)
+print(values)
+print(values is alias)
+```
+
+**Expected stdout:**
+
+```text
+4 3
+[1, 2, 3]
+True
+```
+
+Lines 1–3 rebind only `count`. Lines 5–6 bind two names to a single list. `append` changes that object, so either name observes the extra element. The final identity test is True because there is one list, not because the two values merely look alike.
+
+## Copies: outer versus nested
+
+An independent outer list can be made using `list.copy()`. That is a shallow copy: the element references are copied, not every nested object. This is a major source of subtle dataset and configuration bugs. In the example below an outer list contains inner lists; indexing starts at zero. The standard-library `copy.deepcopy` traverses ordinary nested structures and makes independent copies, but it has cost and custom objects can define copy behavior. Do not deep-copy a large model blindly.
+
+### A nested configuration
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from copy import deepcopy
+
+train = [[32, 64], [128]]
+evaluation = train.copy()
+evaluation[0].append(256)
+print(train)
+isolated = deepcopy(train)
+isolated[0].append(512)
+print(train)
+print(isolated)
+```
+
+**Expected stdout:**
+
+```text
+[[32, 64, 256], [128]]
+[[32, 64, 256], [128]]
+[[32, 64, 256, 512], [128]]
+```
+
+The first copy has a separate outer container, but index zero points to the original inner list. Appending 256 therefore changes both views. The deep copy creates independent inner lists in this example; appending 512 no longer changes the original. Test the required independence rather than assuming every copy is deep.
+
+## When names are wrong
+
+A misspelled or not-yet-defined name raises `NameError`. A local variable in a function may produce `UnboundLocalError` if Python treats it as local and it is read before being bound; functions and scope are covered later. Do not name variables `list`, `sum` or `str` because these names already refer to useful built-ins. Overwriting one can produce confusing errors later.
+
+## Practice
+
+1. Predict `n = 5; m = n; n = n + 2`. Hint: evaluate the right side first. Solution: n becomes 7, m stays 5; the name m was not updated.
+2. Given `a = [0]; b = a; a = [1]`, what is b? Hint: the third statement is assignment, not append. Solution: b is `[0]`; a points to a new list. If instead `a.append(1)` ran, both would see `[0, 1]`.
+3. Debug a training configuration: `eval_layers = train_layers` followed by `eval_layers.append(128)` changes the training layers too. Hint: make a new outer list before adding. The worked solution below includes the observable boundary case of an empty configuration.
+
+### Worked configuration exercise
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+train_layers = [32, 64]
+eval_layers = train_layers.copy()
+eval_layers.append(128)
+print("train:", train_layers)
+print("eval:", eval_layers)
+empty = []
+copy_of_empty = empty.copy()
+copy_of_empty.append(1)
+print(empty, copy_of_empty)
+```
+
+**Expected stdout:**
+
+```text
+train: [32, 64]
+eval: [32, 64, 128]
+[] [1]
+```
+
+Because these lists contain immutable integer objects, an outer copy is enough for the demonstrated append operation. A nested list needs a different copy policy. The empty case demonstrates that independence is not dependent on initial contents.
+
+4. **ML application.** You computed `total = samples * features`; later samples is updated after filtering. Does total now reflect filtered data? Solution: no. Recompute `total = samples * features` after the filtering, or put the calculation in a function that receives the current counts. Preserve the intended measurement time in a variable such as `original_total` if you need both counts.
+5. **Interview.** Distinguish identity, equality and mutation. Solution: two independently constructed `[1]` lists are equal but not identical. Aliasing shares identity. Mutation changes the shared list; rebinding changes which object a name identifies. A strong test compares both value and independent behavior after modification.
+
+## Revision
+
+Right side first, then bind the left-side name. Reassignment is not mutation. A shallow copy creates a separate outer container; nested mutable objects may still be shared. Names should express domain meaning. NumPy has its own view/copy semantics, which should be learned with arrays rather than assumed from list behavior.
+
+## References
+
+- [Python data model](https://docs.python.org/3/reference/datamodel.html)
+- [Assignment statements](https://docs.python.org/3/reference/simple_stmts.html#assignment-statements)
+- [Copy module](https://docs.python.org/3/library/copy.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-variables-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Trace the input, evaluate the expression on the right of each assignment, then update the binding or object. At a branch choose the first matching block; at a loop repeat its body per visited item. The numerical reasoning for this lesson is: 5. The expression creates the value 7 and rebinds n; m still refers to 5.
+
+### Solved numerical example
+
+Question: If n = 5, m = n, n = n + 2, what is m?
+
+Solution: 5. The expression creates the value 7 and rebinds n; m still refers to 5.
+
+### Guided teaching lab
+
+Before rebinding: sample_count=3 and saved_count=3. After rebinding: 4 and 3. Before append, measurements and shared_measurements refer to [1,2]; afterward both see [1,2,3]. Expected printed lines remain `4 3` and `[1, 2, 3]`. Change only shared_measurements to measurements.copy(): the second printed line becomes [1,2].
+
+### Assumptions
+
+Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+sample_count = 3
+saved_count = sample_count
+sample_count = 4
+print(sample_count, saved_count)
+measurements = [1, 2]
+shared_measurements = measurements
+shared_measurements.append(3)
+print(measurements)
+```

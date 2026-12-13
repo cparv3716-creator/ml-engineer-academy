@@ -4,47 +4,216 @@ title: "Univariate analysis"
 status: published
 ---
 
-# Univariate analysis
-
-## Introduction
-Univariate analysis studies one variable at a time to understand support, central tendency, spread and missingness. Match summaries to the variable’s meaning and measurement scale.
-
-## Learning objectives
-- `eda-univariate-analysis-apply`: apply univariate analysis to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `eda-data-types-and-dataset-understanding`, `eda-data-quality`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Univariate analysis
 
-## Why the concept exists
-Write a one-variable profile with distribution, units, missingness and a justified center/spread choice. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+Univariate analysis studies one variable at a time. It tells us what values are common, how they vary, what is missing and whether the observed shape deserves investigation. It cannot tell us why the distribution looks that way or how the variable relates to the target. Start with a clear measurement definition and choose summaries that match the variable's semantic type.
 
-## Real-world motivation
-Write a one-variable profile with distribution, units, missingness and a justified center/spread choice.
+## Learning objectives
 
-## Intuitive explanation
-Describe the shape of one column before trying to explain its relationship with another.
+- Calculate numerical count, location, dispersion, quantiles and empirical distribution.
+- Compare mean and median, population and sample variance, and histograms versus ECDFs.
+- Report categorical frequencies using a clearly stated denominator.
+- Interpret tails, modes and gaps without claiming an unobserved population distribution.
 
-## Detailed theory
-For numeric measurements, inspect count, missingness, minimum/maximum, quantiles, mean and an appropriate spread statistic. The mean is sensitive to extremes; the median describes the middle ordered value. Sample standard deviation uses a different denominator from a population-style deviation, and neither describes the full shape. A histogram depends on bin boundaries; an empirical cumulative distribution shows the fraction at or below each value without choosing bins. For nominal categories, frequencies and proportions are meaningful, while an average of arbitrary category codes is not. Specify whether missing values form a reported category and whether proportions divide by all rows or observed rows. Multimodality can suggest mixed populations or operational regimes, but a one-column pattern alone does not identify their cause. Preserve units and avoid reporting more decimal places than the input warrants.
+Prerequisites: dataset understanding, quality checks and pandas. Examples use Python, NumPy, pandas and Matplotlib. All data are synthetic.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: For category counts A=2 and B=1 with one missing row, A is 2/3 of observed categories or 2/4 of all rows. Both are valid only when the denominator is labelled.
+## 1. A numerical profile from first principles
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+Consider [1,2,3,4,100,missing]. There are n=5 observed values out of six attempted. For observed $x_i$, mean $\bar{x}=\sum_i x_i/n=110/5=22$. Median is the third sorted value 3. With linear quantiles, Q1=2 and Q3=4; IQR=2. The mean is larger because it incorporates magnitudes; the median is robust to one extreme magnitude.
 
-## Step-by-step derivation
+Population-style variance of these five values is $v=\sum_i(x_i-\bar x)^2/n$. The squared deviations are 441,400,361,324,6084, totaling 7610. Thus $v=1522$ and population-style SD $\sqrt{1522}\approx39.013$. Sample variance uses $n-1$ in the denominator, giving 1902.5 and SD about 43.618. The n-1 convention yields an unbiased variance estimator for independent identically distributed observations under finite variance; the square root is not generally an unbiased SD estimator. If describing a fully enumerated set, n is a natural denominator. If estimating a population variance, the sampling design matters.
+
+```python
+import math
+observed = [1.,2.,3.,4.,100.]
+n = len(observed)
+mean = sum(observed)/n
+sse = sum((x-mean)**2 for x in observed)
+median = sorted(observed)[n//2]
+print('Mean:',mean,'median:',median)
+print('Squared deviation sum:',sse)
+print(f'Population SD: {math.sqrt(sse/n):.3f}')
+print(f'Sample SD: {math.sqrt(sse/(n-1)):.3f}')
+```
+
+Expected output:
+
+```text
+Mean: 22.0 median: 3.0
+Squared deviation sum: 7610.0
+Population SD: 39.013
+Sample SD: 43.618
+```
+
+The middle-index code assumes an odd observed count; for even n average the two middle values. For an empty sample, location summaries are undefined; sample variance needs at least two values. Production code must validate these cases and nonfinite observations.
+
+```python
+import pandas as pd
+s = pd.Series([1.,2.,3.,4.,100.,None])
+print('Total:',len(s),'observed:',s.count(),'missing:',int(s.isna().sum()))
+print('Range:',s.min(),s.max())
+print('Mean and median:',s.mean(),s.median())
+print('Quartiles:',s.quantile([.25,.5,.75]).tolist())
+print(f'Sample SD: {s.std(ddof=1):.3f}')
+```
+
+Expected output:
+
+```text
+Total: 6 observed: 5 missing: 1
+Range: 1.0 100.0
+Mean and median: 22.0 3.0
+Quartiles: [2.0, 3.0, 4.0]
+Sample SD: 43.618
+```
+
+Pandas numerical reductions generally skip missing values by default; name this observed-only denominator. A missing count of one is not represented in the observed quantiles. Quantile interpolation conventions differ, so record the chosen library/method. Do not report spurious precision beyond measurement reliability.
+
+## 2. Histograms and empirical cumulative distributions
+
+A histogram counts observations within intervals. Bins affect apparent shape and number of peaks. An empirical cumulative distribution function (ECDF) instead counts observations at or below a threshold t:
+
+$$\widehat F(t)=\frac{1}{n}\sum_i\mathbf{1}\{x_i\le t\}.$$
+
+For [1,2,2,4], at t=2 the count is 3, so ECDF=3/4=0.75. The ECDF jumps by the observed fraction at each unique value: 0.25 at 1, 0.50 at 2, 0.25 at 4. It is nondecreasing and reaches one at the largest observation. A step plot that has duplicate x coordinates should display the jump at the repeated value correctly; using unique values and cumulative counts makes this explicit.
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import matplotlib.pyplot as plt
+x = np.array([1.,2.,2.,4.])
+values, counts = np.unique(x,return_counts=True)
+f = np.cumsum(counts)/len(x)
+print('Unique:',values.tolist())
+print('ECDF:',f.tolist())
+print('Fraction at or below 2:',float(np.mean(x<=2)))
+fig, axes = plt.subplots(1,2,figsize=(8,3))
+axes[0].hist(x,bins=[.5,1.5,2.5,3.5,4.5],edgecolor='black')
+axes[0].set(xlabel='Value',ylabel='Count',title='Histogram')
+axes[1].step(np.r_[0,values,5],np.r_[0,f,1],where='post')
+axes[1].set(xlabel='Threshold',ylabel='Observed fraction',title='ECDF',ylim=(-.05,1.05))
+plt.tight_layout(); plt.show()
+```
+
+Expected output:
+
+```text
+Unique: [1.0, 2.0, 4.0]
+ECDF: [0.25, 0.75, 1.0]
+Fraction at or below 2: 0.75
+```
+
+The histogram shows bins with counts [1,2,0,1]. The ECDF does not depend on bins and reveals the fraction below a threshold directly. The leading and trailing points extend the step for display only. Neither plot proves an underlying population density. Compare common scales and bin definitions across samples and report sample sizes. Multimodality can motivate source/time stratification but does not by itself identify distinct populations.
+
+## 3. Nominal categories and denominators
+
+| Category | Count | Fraction of observed | Fraction of all rows |
+|---|---:|---:|---:|
+| A | 2 | 2/3 | 2/4 |
+| B | 1 | 1/3 | 1/4 |
+| Missing | 1 | not in denominator | 1/4 |
+
+The observed-category distribution answers a conditional question among recorded categories. The all-row distribution represents missingness as a reporting category. Both are legitimate with explicit denominator. The mode is A (most frequent observed category); mean of arbitrary numeric codes is meaningless.
+
+```python
+import pandas as pd
+s = pd.Series(['A','A','B',None])
+print('Observed counts:',s.value_counts().to_dict())
+print('A among observed:',round(float(s.value_counts(normalize=True).loc['A']),3))
+p = s.value_counts(dropna=False,normalize=True)
+print('A among all:',float(p.loc['A']))
+print('All-category proportion sum:',float(p.sum()))
+```
+
+Expected output:
+
+```text
+Observed counts: {'A': 2, 'B': 1}
+A among observed: 0.667
+A among all: 0.5
+All-category proportion sum: 1.0
+```
+
+For high-cardinality categories, report top frequencies, number of distinct values, and count of remaining categories. Avoid combining rare categories before understanding whether they are meaningful; if creating a model's rare-category grouping, fit frequency thresholds using training data. For ordinal variables, use the documented order rather than frequency-based or lexical ordering.
+
+## 4. From profile to engineering decision
+
+A univariate report includes units, grain, attempted/observed/missing counts, valid ranges, location and spread for quantitative variables, frequencies for categories, and a figure appropriate to each. Check minimum/maximum against the domain and inspect constant and near-constant columns. A constant feature has no observed variation in the reference sample; future rows may differ. High missingness does not automatically imply uselessness. For prediction, profile training data before tuning features or transformations and evaluate the final pipeline on reserved data. Distinguish descriptive reports from modeling decisions.
+
+## 5. Practice and worked solutions
+
+**Hints before checking the worked solutions:** For variance, reuse the same squared-deviation sum with the two different denominators. For the ECDF, count values less than or equal to the threshold; for categories, keep the missing-row denominator explicit.
+
+**Numerical.** For [2,4,4,6], mean=4, median=(4+4)/2=4, squared deviations 4,0,0,4 sum to 8. Population variance=2; sample variance=8/3. ECDF at 4 is 3/4. The equal center summaries do not establish normality.
+
+**Coding.** Report a category's all-row and observed-only fractions separately, including missing count.
+
+```python
+import pandas as pd
+s = pd.Series(['red','blue','red',None,None])
+print('Missing:',int(s.isna().sum()))
+print(f'Red/all: {(s=="red").sum()/len(s):.2f}')
+print(f'Red/observed: {(s=="red").sum()/s.count():.3f}')
+```
+
+Expected output:
+
+```text
+Missing: 2
+Red/all: 0.40
+Red/observed: 0.667
+```
+
+**Debugging.** A histogram has different bin edges in two groups and the analyst interprets height differences as prevalence. Use common edges and normalization and compare counts/denominators. Alternatively compare ECDFs. Missing-value selection can also change both samples.
+
+**Applied.** Profile a new training feature containing transaction durations. Verify units, record known/missing counts, quantiles, mean/median, IQR/SD, and raw/log-scale distribution where justified. Identify possible mixed sources or extreme recording errors, but do not discard rare genuine events merely to obtain a normal-looking histogram. Compare transformation strategies within training validation and document impact on held-out performance.
+
+**Interview.** Why not summarize a distribution with just its mean? [0,0,10,10] and [5,5,5,5] both have mean 5 but completely different spread and shape. Quantiles, distributions and observation context provide information the mean cannot.
+
+## References
+
+[NIST EDA handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm), [Pandas descriptive statistics](https://pandas.pydata.org/docs/user_guide/basics.html#descriptive-statistics), [NumPy quantile](https://numpy.org/doc/stable/reference/generated/numpy.quantile.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `eda-univariate-analysis-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 For category counts A=2 and B=1 with one missing row, A is 2/3 of observed categories or 2/4 of all rows. Both are valid only when the denominator is labelled. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** This empirical proportion restricts the denominator to the three nonmissing category observations.
+
+$$P_{\mathrm{emp}}(A\mid\mathrm{observed})=2/3$$
+
+**Step 2.** Including the missing-category row changes the denominator; label the policy.
+
+$$P_{\mathrm{emp}}(A\mathrm{\ among\ all\ rows})=2/4=0.5$$
+
+### Solved numerical example
+
 For category counts A=2 and B=1 with one missing row, A is 2/3 of observed categories or 2/4 of all rows. Both are valid only when the denominator is labelled.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Guided teaching lab
+
+Numeric values [1,2,3,4,100,None] contain five observations and one missing. Their mean is twenty-two and median three. Categories [A,A,B,None] give A fraction 2/3 among observed categories or 2/4=0.5 among all rows.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import pandas as pd
@@ -56,12 +225,6 @@ category = pd.Series(["A","A","B",None])
 assert category.value_counts().to_dict() == {"A":2,"B":1}
 ```
 
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Mean/std summarize moments, median/IQR provide robust location/spread, and frequency/ECDF views expose more of the observed shape. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 import numpy as np
 x = np.array([1.,2.,2.,4.])
@@ -72,46 +235,6 @@ assert fraction.tolist() == [0.25,0.5,0.75,1.]
 assert np.mean(x <= 2) == 0.75
 ```
 
-## Output interpretation
-The numeric column has five observed values and one missing value. Seventy-five percent of the second fixture lies at or below 2.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-For category counts A=2 and B=1 with one missing row, A is 2/3 of observed categories or 2/4 of all rows. Both are valid only when the denominator is labelled. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Write a one-variable profile with distribution, units, missingness and a justified center/spread choice. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-Describe the shape of one column before trying to explain its relationship with another. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Small samples and coarse bins can conceal important structure. Descriptive summaries do not establish population representativeness.
-
-## Common mistakes
-Do not average nominal codes, hide missingness denominators or describe one summary as the entire distribution.
-
-## Comparison with alternatives
-Mean/std summarize moments, median/IQR provide robust location/spread, and frequency/ECDF views expose more of the observed shape.
-
-## Coding exercises
-Report category proportions using all rows, including a missing category.
-
-Answer: Request dropna=False so the denominator includes the missing observation.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 import pandas as pd
 x = pd.Series(["A","A","B",None])
@@ -119,26 +242,3 @@ proportions = x.value_counts(dropna=False, normalize=True)
 assert proportions.loc["A"] == 0.5
 assert proportions.sum() == 1
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: For category counts A=2 and B=1 with one missing row, A is 2/3 of observed categories or 2/4 of all rows. Both are valid only when the denominator is labelled.
-
-Answer: For category counts A=2 and B=1 with one missing row, A is 2/3 of observed categories or 2/4 of all rows. Both are valid only when the denominator is labelled. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Does the mean alone describe whether a distribution has two clusters? A: yes; B: no.
-
-Answer B. Different shapes can share the same mean; inspect distributions and relevant quantiles.
-
-## Real-world mini-project
-Write a one-variable profile with distribution, units, missingness and a justified center/spread choice. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not average nominal codes, hide missingness denominators or describe one summary as the entire distribution. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Univariate analysis studies one variable at a time to understand support, central tendency, spread and missingness. Match summaries to the variable’s meaning and measurement scale. Remember the checked outcome: The numeric column has five observed values and one missing value. Seventy-five percent of the second fixture lies at or below 2. The main caution is: Small samples and coarse bins can conceal important structure. Descriptive summaries do not establish population representativeness.
-
-## Further reading
-- [Pandas exploratory operations](https://pandas.pydata.org/docs/user_guide/basics.html).
-- [NIST exploratory data analysis handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm).

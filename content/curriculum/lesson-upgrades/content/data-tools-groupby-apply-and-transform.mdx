@@ -1,0 +1,313 @@
+---
+id: data-tools-groupby-apply-and-transform
+title: "GroupBy, apply and transform"
+status: published
+---
+
+Required lesson IDs: `data-tools-filtering-sorting-loc-and-iloc`.
+
+# GroupBy, apply and transform
+
+A data table may contain thousands of events belonging to only a few groups. A report needs one row per group, while a model feature might need a group statistic attached to each original event. Pandas GroupBy supports both, but the output shapes and meanings differ. This lesson develops the split-apply-combine idea and shows why group statistics can leak information when used for prediction.
+
+## Learning objectives
+
+- Explain splitting rows into key-defined groups and combining group results.
+- Use `agg`, `transform` and `apply` for their distinct result contracts.
+- Calculate group means, within-group deviations, counts and normalized shares.
+- Handle missing group keys and categorical levels explicitly.
+- Fit group-derived features on training observations and define an unseen-group fallback.
+
+Prerequisites: filtering, pandas Series and DataFrames, means and division. Examples use Python and pandas with small synthetic records.
+
+## 1. Split, apply, combine
+
+| Row | Group | Value |
+|---|---|---:|
+| 0 | A | 2 |
+| 1 | A | 4 |
+| 2 | B | 10 |
+
+```text
+original rows     split by group     apply mean      combine
+A 2               A: [2,4]          3               A  3
+A 4          -->  B: [10]     -->   10        -->   B 10
+B 10
+
+transform: return to original row coordinates: [3,3,10]
+```
+
+A group is a set of rows with the same key, not a fixed positional axis. `groupby('group')` creates a grouping object; it does not itself compute a statistic. Aggregation combines each group into a summary row. Transform returns same-index, row-aligned results. Apply runs a custom function on each group and combines its results, which may have a more complicated shape or index.
+
+## 2. Mathematical formulation and scratch implementation
+
+For group $g$, define $I_g$ as the set of observed row indices in that group, $n_g=|I_g|$ its size, and $x_i$ the observed value. Its mean is
+
+$$
+\mu_g=\frac{1}{n_g}\sum_{i\in I_g}x_i,\qquad n_g>0.
+$$
+
+Group A has two known values, so $\mu_A=(2+4)/2=3$. B has one, so $\mu_B=10/1=10$. A row-wise deviation is $d_i=x_i-\mu_{g(i)}$, where $g(i)$ is the group of row $i$. For A's two rows the deviations are $2-3=-1$ and $4-3=1$; B's only deviation is zero. Within a group, $\sum_{i\in I_g}d_i=\sum x_i-n_g\mu_g=0$. The zero sum follows from subtracting the group's mean from every observed value; it does not imply every row is identical.
+
+```python
+from collections import defaultdict
+rows = [('A',2.),('A',4.),('B',10.)]
+groups = defaultdict(list)
+for key,value in rows:
+    groups[key].append(value)
+means = {g:sum(values)/len(values) for g,values in groups.items()}
+centered = [value-means[key] for key,value in rows]
+print(dict(groups))
+print(means, centered)
+```
+
+Expected output:
+
+```text
+{'A': [2.0, 4.0], 'B': [10.0]}
+{'A': 3.0, 'B': 10.0} [-1.0, 1.0, 0.0]
+```
+
+The dictionary groups values by key. Calculating one mean per group produces a compact mapping. Looking up each original row's group mean produces a new sequence with the original row count. For missing values, the reference would need to skip unknown measurements and handle empty groups; this fixture contains no missing values.
+
+## 3. Aggregation and transform in pandas
+
+```python
+import pandas as pd
+df = pd.DataFrame({'group':['A','A','B'], 'value':[2.,4.,10.]})
+summary = df.groupby('group').agg(rows=('value','size'),
+    observed=('value','count'), mean=('value','mean'))
+print(summary.reset_index().to_string(index=False))
+df['group_mean'] = df.groupby('group').value.transform('mean')
+df['centered'] = df.value-df.group_mean
+print(df.to_string(index=False))
+print(df.groupby('group').centered.sum().to_dict())
+```
+
+Expected output:
+
+```text
+group  rows  observed  mean
+    A     2         2   3.0
+    B     1         1  10.0
+group  value  group_mean  centered
+    A    2.0         3.0      -1.0
+    A    4.0         3.0       1.0
+    B   10.0        10.0       0.0
+{'A': 0.0, 'B': 0.0}
+```
+
+The named aggregation specifies output name, source column and operation. The result has two rows; `reset_index` makes the group key a visible column. Transform repeats each group's mean onto the three original row coordinates. Assigning a two-row group-indexed summary directly to a three-row event table would instead align on index labels and could return missing or mismatched values. Use transform or an explicit validated key join.
+
+`size` counts rows, including missing values; `count` excludes missing values for the selected column. For all-missing groups, `mean` is undefined and represented as missing. A default `sum` can produce zero for an all-missing group; `sum(min_count=1)` keeps missingness when no value was observed. Specify the intended policy.
+
+## 4. Apply and custom operations
+
+Suppose the group statistic is range (maximum minus minimum). A has values 1 and 3, so range is 2; B has a single value 8, so range is zero. This operation is not an ordinary mean, but it can still be expressed using two built-in reductions.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'g':['A','A','B'], 'x':[1.,3.,8.]})
+custom = df.groupby('g').x.apply(lambda s: s.max()-s.min())
+groups = df.groupby('g').x
+built_in = groups.max()-groups.min()
+print(custom.to_dict(), built_in.to_dict())
+print(custom.equals(built_in))
+```
+
+Expected output:
+
+```text
+{'A': 2.0, 'B': 0.0} {'A': 2.0, 'B': 0.0}
+True
+```
+
+The custom function receives a Series per group and returns a scalar. Built-in max and min express the same work without a Python callback for every group. Prefer dedicated reductions or transform when possible; use apply when genuinely custom result shapes or logic are necessary. DataFrameGroupBy apply may have version-sensitive grouping-column semantics, so select the required columns explicitly and verify result index and shape. Do not mutate group objects inside callbacks. A custom function that returns a table can generate a MultiIndex rather than one row per input; inspect before assigning.
+
+## 5. Missing keys, categories and order
+
+```python
+import pandas as pd
+df = pd.DataFrame({'g':['A','A',None,'B'], 'x':pd.array([2,None,5,4], dtype='Int64')})
+report = df.groupby('g',dropna=False).x.agg(['size','count','mean']).reset_index()
+print(report.to_string(index=False))
+cat = pd.DataFrame({'g':pd.Categorical(['A','A'], categories=['A','B']), 'x':[1,2]})
+print(cat.groupby('g',observed=True).x.sum().to_dict())
+print(cat.groupby('g',observed=False).x.sum().to_dict())
+```
+
+Expected output:
+
+```text
+  g  size  count  mean
+  A     2      1   2.0
+  B     1      1   4.0
+NaN     1      1   5.0
+{'A': 3}
+{'A': 3, 'B': 0}
+```
+
+By default missing grouping keys may be excluded; `dropna=False` includes a missing-key group. In categorical data, `observed=True` reports only represented categories while `observed=False` includes unused categories. B's zero in the second dictionary is an empty-group sum, not a measured zero. Choose whether unobserved categories should appear and document the aggregation. Group ordering is not temporal order within each group: sort by entity, timestamp and a deterministic tie-break before any lag or rolling operation.
+
+## 6. Row shares and safe denominators
+
+For nonnegative values and positive group total $T_g=\sum_{i\in I_g}x_i$, define row share $p_i=x_i/T_g$. For group A values 1,3, total 4, shares 1/4 and 3/4; B value 2 gives share 1. In each positive-total group, shares sum to 1 because $\sum_i x_i/T_g=T_g/T_g=1$. A zero total has undefined shares; do not divide by zero or call negative-value ratios proportions without an interpretation.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'g':['A','A','B','C','C'], 'x':[1.,3.,2.,0.,0.]})
+total = df.groupby('g').x.transform('sum')
+df['share'] = df.x / total.where(total > 0)
+print(df.to_string(index=False))
+print(df.groupby('g').share.sum(min_count=1).to_dict())
+```
+
+Expected output:
+
+```text
+g   x  share
+A 1.0   0.25
+A 3.0   0.75
+B 2.0   1.00
+C 0.0    NaN
+C 0.0    NaN
+{'A': 1.0, 'B': 1.0, 'C': nan}
+```
+
+The `where` call retains positive denominators and makes zero denominators missing. Group C has no defined shares, and `min_count=1` prevents an all-missing result from being reported as zero.
+
+## 7. Group features without leakage
+
+A mean calculated over an entire dataset can include held-out rows or future events. For a predictive feature, learn only from training rows, define fallback for unseen groups, and record the time window.
+
+```python
+import pandas as pd
+train = pd.DataFrame({'g':['A','A','B'], 'x':[2.,4.,10.]})
+test = pd.DataFrame({'g':['A','C'], 'x':[100.,8.]})
+means = train.groupby('g').x.mean()
+fallback = train.x.mean()
+test['trained_group_mean'] = test.g.map(means).fillna(fallback)
+print(test.round(6).to_string(index=False))
+```
+
+Expected output:
+
+```text
+g     x  trained_group_mean
+A 100.0            3.000000
+C   8.0            5.333333
+```
+
+A uses training mean 3, not a recomputed mean including 100. Unseen C uses the global training mean $16/3$. This is one documented fallback; a different domain might reject unseen groups. If `x` is the target or a post-outcome measure, training rows themselves may require out-of-fold or past-only statistics. A train-only mapping for test data is necessary but not sufficient to prevent all target leakage.
+
+## 8. Practice and worked solutions
+
+**Conceptual.** What operation attaches one group statistic per original row? Solution: transform, which returns aligned values. Aggregation changes the row grain to groups.
+
+**Numerical.** Group A has 2,4,6 and B has 9. Mean A 4, deviations -2,0,2; B mean 9, deviation 0. Overall observed mean is $(12+9)/4=5.25$, not $(4+9)/2=6.5$. Group counts are different.
+
+**Coding.** Count all versus observed values per group and calculate missing fraction. Hint: use size and count. Solution:
+
+```python
+import pandas as pd
+df = pd.DataFrame({'g':['A','A','B'], 'x':[1.,None,3.]})
+r = df.groupby('g').x.agg(['size','count'])
+r['missing_fraction'] = (r['size']-r['count'])/r['size']
+print(r.missing_fraction.to_dict())
+```
+
+Expected output:
+
+```text
+{'A': 0.5, 'B': 0.0}
+```
+
+A has one missing among two events; B has none among one. This is an observed missingness report, not evidence of the missingness mechanism.
+
+**Debugging.** A learner assigns `df['mean'] = df.groupby('g').x.mean()` and receives NaNs. Solution: group mean labels identify groups, not original row indices. Use `transform('mean')` or map the learned group statistic explicitly. Verify the index matches before assignment.
+
+**Applied mini-project.** Build an event report with group counts, observed means, row deviations and shares. Use the three-row fixture: summary A (2 rows, mean 3), B (1, mean 10); deviations -1,1,0; shares 1/3,2/3,1 for totals 6 and 10. For held-out features use the train-only mapping above, and report unseen-key fallback.
+
+**Interview.** Why is `apply` not automatically better than `agg`? Its flexibility can obscure output shape, add Python callback overhead and introduce version-sensitive index behavior. Use the most specific built-in operation that expresses the task, then measure any performance claim.
+
+## Revision and references
+
+Group keys define sets of rows. `agg` reduces to group summaries; `transform` preserves row alignment; `apply` is general but requires shape checks. Distinguish count and size, choose missing-key and categorical policies, and keep predictive group statistics within the training/time boundary.
+
+- [Pandas GroupBy guide](https://pandas.pydata.org/docs/user_guide/groupby.html)
+- [GroupBy transform](https://pandas.pydata.org/docs/reference/api/pandas.core.groupby.SeriesGroupBy.transform.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-groupby-apply-and-transform-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+For A values 2 and 4, the group mean is 3 and deviations are -1 and +1. B contains one value, so its within-group centered value is zero. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Guided mathematical steps
+
+**Step 1.** Define each group mean by the sum over that group divided by its observation count.
+
+$$\bar x_A=(2+4)/2=3,\quad\bar x_B=10/1=10$$
+
+**Step 2.** Transform maps the appropriate group mean back to each original row; t is the aligned mean vector.
+
+$$t=(3,3,10)^T$$
+
+**Step 3.** Subtract aligned means to obtain within-group deviations.
+
+$$x-t=(2,4,10)^T-(3,3,10)^T=(-1,1,0)^T$$
+
+**Step 4.** The deviations sum to zero within group A; this check is about these rows, not held-out model features.
+
+$$\sum_{i\in A}(x_i-\bar x_A)=-1+1=0$$
+
+### Solved numerical example
+
+For A values 2 and 4, the group mean is 3 and deviations are -1 and +1. B contains one value, so its within-group centered value is zero.
+
+### Guided teaching lab
+
+Group A contains two and four, so its mean is three; B contains ten, so its mean is ten. Aggregation produces two groups; transform produces three aligned values [3,3,10]. Subtracting yields [-1,1,0]. In the share exercise, totals [4,4,2] produce [0.25,0.75,1].
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+data = pd.DataFrame({"group":["A","A","B"],"value":[2.,4.,10.]})
+summary = data.groupby("group")["value"].agg(["size","mean"])
+assert summary.loc["A","size"] == 2 and summary.loc["A","mean"] == 3
+means = data.groupby("group")["value"].transform("mean")
+assert means.tolist() == [3.,3.,10.]
+assert means.index.equals(data.index)
+assert (data["value"]-means).tolist() == [-1.,1.,0.]
+```
+
+```python
+import pandas as pd
+data = pd.DataFrame({"g":["A","A","B"],"x":[1.,3.,8.]})
+spread = data.groupby("g")["x"].apply(lambda s: s.max()-s.min())
+assert spread.to_dict() == {"A":2.,"B":0.}
+named = data.groupby("g").agg(rows=("x","size"), maximum=("x","max"))
+assert named.columns.tolist() == ["rows","maximum"]
+```
+
+```python
+import pandas as pd
+data = pd.DataFrame({"g":["A","A","B"],"x":[1.,3.,2.]})
+totals = data.groupby("g")["x"].transform("sum")
+shares = data["x"]/totals
+assert shares.tolist() == [0.25,0.75,1.]
+assert shares.groupby(data["g"]).sum().tolist() == [1.,1.]
+```

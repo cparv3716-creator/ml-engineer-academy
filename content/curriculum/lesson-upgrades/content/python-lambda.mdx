@@ -1,0 +1,191 @@
+---
+id: python-lambda
+title: "Lambda"
+status: published
+---
+
+Required lesson IDs: `python-functions`, `python-tuples`.
+
+# Lambda
+
+## Introduction and objectives
+
+A function is an object that can be passed to another function. When ranking model runs, `sorted` needs to know which field to compare. A small anonymous function, a lambda, can supply that rule without naming a separate definition. The important skill is designing the ordering contract, not making code shorter at all costs.
+
+You know functions and tuples. Learn lambda syntax, callables as arguments, stable sorting, multiple ranking criteria, closure binding and a standard-library alternative. The examples use synthetic validation metrics, never test-set scores for model selection.
+
+## A function written as an expression
+
+`lambda parameters: expression` evaluates to a function object. Calling it binds arguments and returns the expression value. `lambda x: x*2` is equivalent in behavior to a small `def` with `return x*2`; it does not run faster merely because it is anonymous. Its body is a single expression, not a suite of statements. Conditional expressions are allowed, but `try`, `while`, assignment statements and multi-line control flow need a normal definition. Use `def` for validation, logging, documentation or reusable domain logic.
+
+`sorted(iterable, key=callable)` calls the key function once per item to extract the comparison key; it returns a new list and does not reorder the source. The sort is stable: equal keys preserve relative input order. A tuple key is lexicographic: compare first components, then second if first tie, and so on. Sorting loss ascending is usually appropriate for a loss metric; recall is usually maximized. `reverse=True` reverses the overall ordering, not just one component, so for mixed directions use a deliberate transformed key.
+
+## Worked ordering example
+
+Consider `(run_id, loss)` records `('z',0.4)`, `('b',0.2)`, `('a',0.2)`. The key `(loss,run_id)` orders these as follows:
+
+| Record | Key | Rank |
+|---|---|---:|
+| z, 0.4 | (0.4,z) | 3 |
+| b, 0.2 | (0.2,b) | 2 |
+| a, 0.2 | (0.2,a) | 1 |
+
+The loss 0.2 ties; alphabetical ID a precedes b. If the key were loss alone, b would remain before a because of stability. This is an explicit tie policy rather than an accidental dependence on file order.
+
+```text
+record -> extract key (loss,id) -> compare first, then second -> new ranked list
+ z, .4       (.4,z)                                      a,b,z
+ b, .2       (.2,b)
+ a, .2       (.2,a)
+```
+
+### Named key and lambda key
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+records = [("z", 0.4), ("b", 0.2), ("a", 0.2)]
+def ranking_key(record):
+    return record[1], record[0]
+
+print(sorted(records, key=ranking_key))
+print(sorted(records, key=lambda r: (r[1], r[0])))
+print(records)
+```
+
+**Expected stdout:**
+
+```text
+[('a', 0.2), ('b', 0.2), ('z', 0.4)]
+[('a', 0.2), ('b', 0.2), ('z', 0.4)]
+[('z', 0.4), ('b', 0.2), ('a', 0.2)]
+```
+
+Pass `ranking_key` itself, not `ranking_key(record)` (which would call it before sorting). The lambda extracts the same tuple. The two ranked lists agree and the source retains its original order. A key is not a comparator that accepts two records; it extracts one comparable value.
+
+## Closures and late binding
+
+A lambda can refer to a name in an enclosing scope. A closure retains access to the binding, not necessarily a snapshot of its current value. If several lambdas capture a loop variable, they may all see the final value when later called. A default argument evaluated at creation time can capture the intended immutable value. Mutable captured objects still require a copy policy.
+
+### Inspect late binding and itemgetter
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from operator import itemgetter
+records = [("z", 0.4), ("b", 0.2), ("a", 0.2)]
+print(sorted(records, key=itemgetter(1)))
+late = [lambda x: x + i for i in range(3)]
+frozen = [lambda x, offset=i: x + offset for i in range(3)]
+print([f(10) for f in late])
+print([f(10) for f in frozen])
+```
+
+**Expected stdout:**
+
+```text
+[('b', 0.2), ('a', 0.2), ('z', 0.4)]
+[12, 12, 12]
+[10, 11, 12]
+```
+
+`itemgetter(1)` is a standard-library callable extracting index 1 and expresses simple field access directly. The late closures refer to the same final i=2; the frozen defaults are evaluated during each construction. This is a binding-time issue, not special sorting behavior.
+
+## Worked practice
+
+1. Convert `def square(x): return x*x` to lambda syntax. Solution: `lambda x: x*x`. Calling either with 3 returns 9. If you need a reusable name and docstring, keep def.
+2. Given recalls 0.8 and 0.9, which is first with `key=lambda r:r["recall"]`? Solution: 0.8, because default order is ascending. For descending recall and ascending latency use the tuple `(-recall, latency)`. Negative recall values reverse that numeric order: -0.9 precedes -0.8.
+3. Debug a sort configured with `key=key_function()` when the function requires a record. Solution: pass the callable `key=key_function`, not its call result. Verify expected rank on a hand-ordered fixture.
+4. **ML mini-project:** rank validation runs by descending recall, ascending latency, then run ID; reject missing/nonfinite fields. This full solution separates validation from a compact key. The thresholds for valid recall and latency are part of this synthetic contract.
+
+### Worked validation-run ranking
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+def rank(records):
+    for r in records:
+        recall, latency = r["recall"], r["latency"]
+        if not (math.isfinite(recall) and 0 <= recall <= 1 and
+                math.isfinite(latency) and latency >= 0):
+            raise ValueError("invalid metric")
+    return sorted(records, key=lambda r: (-r["recall"], r["latency"], r["id"]))
+
+runs = [{"id": "b", "recall": .9, "latency": 4},
+        {"id": "a", "recall": .9, "latency": 2},
+        {"id": "c", "recall": .8, "latency": 1}]
+print([r["id"] for r in rank(runs)])
+print(rank([]))
+try:
+    rank([{"id": "d", "recall": float("nan"), "latency": 1}])
+except ValueError as error:
+    print(error)
+```
+
+**Expected stdout:**
+
+```text
+['a', 'b', 'c']
+[]
+invalid metric
+```
+
+The example accepts dicts with documented fields and numeric metrics. Missing required fields raise KeyError rather than silently inserting defaults; malformed types raise TypeError. The key minimizes negative recall, then latency and ID. Ranking returns an empty list when no runs are provided; a selection caller must handle that separately.
+
+5. **Interview:** why is stable sorting useful? Solution: it preserves prior order among equal keys, allowing deterministic multi-stage sorting if stages and tie policies are explicit. If reproducibility must not depend on input order, include a unique final tie-breaker. Sorting does not validate the metrics.
+
+## Revision and references
+
+A lambda is a small callable expression, not a new execution model. Prefer named functions for complex logic, pass a callable rather than its result, make metric direction and tie policies explicit, and test closure binding time.
+
+- [Lambda expressions](https://docs.python.org/3/reference/expressions.html#lambdas)
+- [Sorting HOWTO](https://docs.python.org/3/howto/sorting.html)
+- [operator.itemgetter](https://docs.python.org/3/library/operator.html#operator.itemgetter)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-lambda-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+For each record, extract its loss and name. Form a pair `(loss, name)`. Compare losses first; only when they tie compare names. Return the original records in that order. This procedure explains both the main ranking and deterministic tie policy without assigning any special meaning to lambda itself.
+
+### Solved numerical example
+
+For records `('z', 0.4)`, `('b', 0.2)`, `('a', 0.2)`, the keys are `(0.4,'z')`, `(0.2,'b')`, `(0.2,'a')`. Ascending order is a, b, z. Sorting by loss alone would preserve b before a because Python's sort is stable.
+
+### Guided teaching lab
+
+Record z has key (0.4,z), b has (0.2,b), and a has (0.2,a). The score ties for a and b, so their names decide: a, b, z. With only a score key, the original b-before-a order is retained by stable sorting.
+
+### Assumptions
+
+Records have the declared two fields, losses are finite comparable numbers and names are comparable strings. Missing or NaN losses require an explicit ranking policy before sorting.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+records = [('z', 0.4), ('b', 0.2), ('a', 0.2)]
+def ranking_key(record):
+    return (record[1], record[0])
+named = sorted(records, key=ranking_key)
+anonymous = sorted(records, key=lambda record: (record[1], record[0]))
+assert anonymous == named == [('a', 0.2), ('b', 0.2), ('z', 0.4)]
+assert records[0] == ('z', 0.4)
+```
+
+```python
+from operator import itemgetter
+records = [('z', 0.4), ('b', 0.2), ('a', 0.2)]
+assert sorted(records, key=itemgetter(1)) == [('b', 0.2), ('a', 0.2), ('z', 0.4)]
+functions = [lambda x, offset=i: x + offset for i in range(3)]
+assert [function(10) for function in functions] == [10, 11, 12]
+```

@@ -1,0 +1,281 @@
+---
+id: data-tools-requests-and-apis
+title: "Requests and APIs"
+status: published
+---
+
+Required lesson IDs: `python-file-handling-and-context-managers`.
+
+# Requests and APIs
+
+An application programming interface (API) exposes a documented way for one program to exchange information with another. An HTTP API often returns structured records as JSON. Getting those records into Python is only the first step: a successful response can still contain malformed data, missing pages, repeated entities or outdated information. A reliable data pipeline makes the transport, parsing and validation steps explicit.
+
+## Learning objectives
+
+- Explain HTTP methods, URLs, parameters, headers, status codes and response bodies.
+- Prepare encoded requests and inspect synthetic responses without contacting a service.
+- Validate data schemas and implement bounded pagination with duplicate checks.
+- Distinguish retryable conditions, deadlines, authentication and idempotency.
+
+Prerequisites: Python functions, exceptions, dictionaries and context managers. Install `requests` in native Python. All examples are offline fixtures and do not contact the internet. Never use the reserved `.invalid` example domain as a live endpoint.
+
+## 1. A request is a structured message
+
+A client sends an HTTP method, destination, headers and optionally a body. A URL identifies a resource; its query string often carries filtering or paging parameters. The server returns a status, headers and a body. The content type describes a representation but is not proof of its validity.
+
+```text
+Client                    HTTP contract                     Server
+GET /search?limit=2  -------------------------------------> resource
+                    <-------------------------------------- 200 + JSON body
+parse JSON -> check schema -> check completeness -> records
+```
+
+GET conventionally retrieves data, POST often creates or submits, PUT generally replaces, PATCH modifies and DELETE removes. Actual semantics depend on the documented API. GET should be safe in HTTP terms, but it may still consume quotas or incur costs. Idempotent operations are intended to have the same server-side effect when repeated; do not infer that a POST can safely be repeated after a timeout. Consult provider guarantees and idempotency-key requirements.
+
+```python
+import requests
+from urllib.parse import urlsplit, parse_qs
+request = requests.Request('GET','https://example.invalid/search',params={'q':'linear algebra','limit':2})
+prepared = request.prepare()
+print('Method:', prepared.method)
+print('Path:', urlsplit(prepared.url).path)
+print('Parameters:', parse_qs(urlsplit(prepared.url).query))
+print('No request body:', prepared.body is None)
+```
+
+Expected output:
+
+```text
+Method: GET
+Path: /search
+Parameters: {'q': ['linear algebra'], 'limit': ['2']}
+No request body: True
+```
+
+`params` handles URL encoding; do not concatenate unescaped input into a URL. `prepare()` constructs a request but does not send it. Query parameters are often logged by servers and proxies, so do not put credentials into them. Authentication may use a bearer token or other provider mechanism; retrieve secrets from an approved secret store and do not print them.
+
+## 2. Status checking and payload validation
+
+Common status groups: 2xx indicates successful HTTP handling (204 can be bodyless); 3xx indicates redirection; 4xx includes client/authentication/quota failures (401, 403, 404, 429); 5xx includes server failures. A 200 response does not guarantee the dataset has the intended fields or records. A 429 indicates rate limiting, not an empty dataset.
+
+```python
+import requests, json
+response = requests.Response()
+response.status_code = 200
+response.headers['Content-Type'] = 'application/json'
+response._content = json.dumps({'rows':[{'id':'a'},{'id':'b'}]}).encode('utf-8')
+response.raise_for_status()
+payload = response.json()
+print('IDs:', [row['id'] for row in payload['rows']])
+response.status_code = 429
+try:
+    response.raise_for_status()
+except requests.HTTPError:
+    print('Rate-limited response rejected')
+```
+
+Expected output:
+
+```text
+IDs: ['a', 'b']
+Rate-limited response rejected
+```
+
+The private `_content` attribute is used only to construct this synthetic Response. A real response is produced by the client. Parsing may raise a JSON decoding error, and the expected structure must be verified separately. An empty rows array might be valid or unexpected depending on the request and prior data. Prefer explicit error categories over swallowing exceptions and returning empty records.
+
+```python
+def row_ids(payload):
+    if not isinstance(payload,dict) or not isinstance(payload.get('rows'),list):
+        raise ValueError('rows array required')
+    if not all(isinstance(r,dict) and isinstance(r.get('id'),str) and r['id'] for r in payload['rows']):
+        raise ValueError('nonempty string IDs required')
+    ids = [r['id'] for r in payload['rows']]
+    if len(set(ids)) != len(ids):
+        raise ValueError('duplicate IDs')
+    return ids
+print(row_ids({'rows':[{'id':'a'},{'id':'b'}]}))
+for bad in [{'rows':'not rows'},{'rows':[{'id':1}]},{'rows':[{'id':'a'},{'id':'a'}]}]:
+    try:
+        row_ids(bad)
+    except ValueError as e:
+        print(e)
+```
+
+Expected output:
+
+```text
+['a', 'b']
+rows array required
+nonempty string IDs required
+duplicate IDs
+```
+
+## 3. Bounded pagination
+
+Let N be the total record count and k the maximum page size under a fixed-page contract. The minimum number of pages is $\lceil N/k\rceil$. For N=250 and k=100, two pages supply at most 200 records; the remaining 50 require a third page. This formula is not a stopping rule for cursor APIs: server-side filtering, updates and variable page sizes change what a client receives. Use the documented next cursor or next-page indicator, a maximum request budget, duplicate/cycle detection and schema checks.
+
+```python
+pages = {
+    None:{'rows':[{'id':'a'},{'id':'b'}],'next':'p2'},
+    'p2':{'rows':[{'id':'c'}],'next':None}
+}
+def collect(fetch, max_pages=10):
+    cursor = None
+    seen_cursors = set()
+    ids = set()
+    rows = []
+    for _ in range(max_pages):
+        if cursor in seen_cursors:
+            raise ValueError('cursor cycle')
+        seen_cursors.add(cursor)
+        page = fetch(cursor)
+        for record in page['rows']:
+            if record['id'] in ids:
+                raise ValueError('duplicate record')
+            ids.add(record['id'])
+            rows.append(record)
+        cursor = page['next']
+        if cursor is None:
+            return rows
+    raise ValueError('page budget exhausted')
+print('Collected:', [r['id'] for r in collect(pages.__getitem__)])
+try:
+    collect(pages.__getitem__,max_pages=1)
+except ValueError as e:
+    print(e)
+```
+
+Expected output:
+
+```text
+Collected: ['a', 'b', 'c']
+page budget exhausted
+```
+
+This fixture assumes pages have already passed schema validation. A real cursor can be an opaque string and should not be edited to guess pages. Missing or repeated records can occur when the source changes between requests; obtain stable snapshots, versioned exports, or a documented consistency policy where possible. Detect and report incomplete runs rather than silently saving a partial dataset as complete.
+
+## 4. Timeouts, sessions and retry decisions
+
+Requests is synchronous. A `Session` supports connection reuse, cookies and shared configuration; close it with a context manager. In an authorized native integration, use `session.get(url, params=..., timeout=(3,10))`, check status, parse and validate, and close resources. The connect/read timeout tuple limits particular operations; it is not a strict total deadline. Bound the entire workflow separately. Do not disable TLS certificate verification to make an error disappear. A certificate failure warrants investigating trust configuration.
+
+If a read fails transiently, use the provider's rate-limit and retry rules, honoring `Retry-After` where applicable. A bounded exponential schedule might start with $b=1$ second and use $\min(M,b2^i)$ for retry index i and cap M; e.g. cap 4 gives 1,2,4,4 seconds. Jitter reduces synchronization across clients. Do not retry permanent authentication or schema errors as though they were transient. Do not retry non-idempotent writes without a provider-supported deduplication guarantee. Async clients can overlap I/O but must still respect quotas and validation.
+
+```python
+def delays(base,cap,retries):
+    return [min(cap,base*2**i) for i in range(retries)]
+print('Illustrative retry delays:', delays(1,4,4))
+```
+
+Expected output:
+
+```text
+Illustrative retry delays: [1, 2, 4, 4]
+```
+
+This computes a schedule without sleeping or issuing requests. Real `Retry-After` can specify a delay or date; use the service contract and a deadline rather than blindly applying this schedule.
+
+## 5. Practice and worked solutions
+
+**Hints before checking the worked solutions:** For pagination, divide the total by the page capacity and round upward. In the cursor exercise, maintain a set of previously visited cursors and check membership before requesting another page.
+
+**Conceptual.** A response status is 200 but `rows` is a string. Reject it: HTTP success and a valid records schema are different contracts. Log a sanitized error, not confidential response content.
+
+**Numerical.** An API guarantees at most 80 rows per page and 201 records. At least $\lceil201/80\rceil=3$ pages: 80+80+41. A cursor may return fewer rows, so follow documented continuation.
+
+**Debugging.** A retry loop sees 429 and immediately requests again without limit. Respect the provider's indicated delay, add bounded attempts and an overall budget, and report failure when exhausted. Avoid increasing parallelism to bypass a quota.
+
+**Coding.** Detect a repeated cursor in a fixture and check the output is failure rather than false success.
+
+```python
+next_cursor = {'start':'next','next':'next'}
+seen = set()
+cursor = 'start'
+while cursor is not None:
+    if cursor in seen:
+        print('Cycle detected:', cursor)
+        break
+    seen.add(cursor)
+    cursor = next_cursor[cursor]
+```
+
+Expected output:
+
+```text
+Cycle detected: next
+```
+
+**Applied.** Design a daily data extraction job. Record endpoint/version, authorized scope, query window, request timestamps, page counts, schema version, distinct record count and rejected rows. Persist raw snapshots in protected storage only when retention and privacy rules permit. Load validated rows into a staging table; promote them only after completeness checks. Use stable IDs and source update timestamps for controlled incremental imports. Treat response text as data rather than executable instructions.
+
+**Interview.** Why is a timeout not proof that a server did not process a request? The response can fail after the server performed its work. For writes, this is precisely why safe retry depends on idempotency and provider guarantees.
+
+## References
+
+[Requests quickstart](https://requests.readthedocs.io/en/latest/user/quickstart/), [advanced usage](https://requests.readthedocs.io/en/latest/user/advanced/), [HTTP semantics RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-requests-and-apis-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+If a documented page size is 100 and there are 250 rows, at least three pages are required under that fixed-size pagination contract. The client still needs a stopping condition and duplicate-page detection. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+If a documented page size is 100 and there are 250 rows, at least three pages are required under that fixed-size pagination contract. The client still needs a stopping condition and duplicate-page detection.
+
+### Guided teaching lab
+
+The query linear algebra becomes linear+algebra in the prepared URL and limit remains two. The prepared GET body is None. The constructed 200 response contains one record with ID a. Changing status to 429 makes raise_for_status raise HTTPError, even though the old JSON body is still parseable.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import requests
+request = requests.Request("GET", "https://example.invalid/search", params={"q":"linear algebra","limit":2})
+prepared = request.prepare()
+assert prepared.method == "GET"
+assert "q=linear+algebra" in prepared.url and "limit=2" in prepared.url
+assert prepared.body is None
+```
+
+```python
+import requests, json
+response = requests.Response()
+response.status_code = 200
+response._content = json.dumps({'rows': [{'id': 'a'}]}).encode()
+response.headers['Content-Type'] = 'application/json'
+response.raise_for_status()
+payload = response.json()
+assert isinstance(payload['rows'], list) and payload['rows'][0]['id'] == 'a'
+response.status_code = 429
+try:
+    response.raise_for_status()
+except requests.HTTPError:
+    pass
+else:
+    raise AssertionError('HTTP failure hidden')
+```
+
+```python
+def row_ids(payload):
+    if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
+        raise ValueError("rows array required")
+    if not all(isinstance(r,dict) and isinstance(r.get("id"),str) for r in payload["rows"]):
+        raise ValueError("string IDs required")
+    return [r["id"] for r in payload["rows"]]
+assert row_ids({"rows":[{"id":"a"}]}) == ["a"]
+try: row_ids({"rows":"not rows"})
+except ValueError: pass
+else: raise AssertionError("malformed payload accepted")
+```

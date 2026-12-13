@@ -1,0 +1,196 @@
+---
+id: python-sets
+title: "Sets"
+status: published
+---
+
+Required lesson IDs: `python-lists`.
+
+# Sets
+
+## Introduction and goals
+
+Imagine two datasets used to train and test a model. They contain different rows but some rows describe the same customer. If the learning task requires unseen customers at test time, this overlap can make evaluation misleading. A set is a collection of unique, hashable elements; membership and overlap become easy to express.
+
+You know lists. Learn construction, equality and uniqueness, union/intersection/difference, subset tests, mutation, membership costs and a split audit. Do not replace frequency data with sets when repeated observations matter.
+
+## Unique membership and hashing
+
+`{1,2,3}` creates a nonempty set; `set()` is empty because `{}` is an empty dictionary. `set(iterable)` removes duplicate equal values. Sets are mutable, unordered collections; they do not support indexing or useful stable presentation order. Sort a display when elements have compatible ordering, but never infer insertion order from iteration. Membership asks whether an equal element exists, not where it appears. Hashing supports typical average constant-time lookup for ordinary workloads, but collisions and pathological cases can cost more. Keys must be hashable; lists are not, tuples of hashable items are. `frozenset` is immutable and hashable if its elements are hashable.
+
+Equal numeric values such as True, 1 and 1.0 occupy the same membership slot, because their equality and hashes are compatible. If identifiers must distinguish types, validate their schema before converting to a set. A set of IDs loses frequencies and row positions. Add `Counter` when multiplicity matters.
+
+| Operation | Meaning |
+|---|---|
+| `A \| B` | union: in either set |
+| `A & B` | intersection: in both |
+| `A - B` | difference: in A but not B |
+| `A ^ B` | symmetric difference: exactly one |
+| `A <= B` | subset: every member of A belongs to B |
+| `A.isdisjoint(B)` | True when no shared member |
+
+`add` inserts one element, `update` inserts all supplied elements; `discard` ignores absence while `remove` raises `KeyError`. Operations such as `A | B` create a new set; `A.update(B)` mutates A. Avoid mutating membership while iterating the set.
+
+## Mathematical model: inclusion and exclusion
+
+Let A and B be finite sets and |A| denote the number of distinct members of A. With `A = {1,2,3}` and `B = {3,4}`, the shared member is 3.
+
+```text
+A only          both         B only
+  1  2           3              4
+  <-- A --------->
+                <-- B --------->
+```
+
+Adding |A| and |B| counts shared members twice. Subtract their count once to get unique union size:
+
+$$
+|A\cup B|=|A|+|B|-|A\cap B|.
+$$
+
+$$
+|A\cup B|=3+2-1=4.
+$$
+
+The intersection has one member, not one row necessarily. Many rows could correspond to that customer. An empty intersection is necessary for a strict group-disjoint split, but does not by itself rule out all leakage: near-duplicates, time leakage and preprocessing on test data need separate checks.
+
+### Train/test membership
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+train = {1, 2, 3}
+test = {3, 4}
+print(sorted(train & test))
+print(sorted(train | test))
+print(sorted(train - test))
+print(sorted(train ^ test))
+print(train.isdisjoint(test))
+print(len(set([1, 1, 2])))
+print(len({True, 1, 1.0}))
+```
+
+**Expected stdout:**
+
+```text
+[3]
+[1, 2, 3, 4]
+[1, 2]
+[1, 2, 4]
+False
+2
+1
+```
+
+The intersection finds shared IDs; the union gives four distinct IDs. Difference is directional; symmetric difference excludes overlap from both sides. Sorting makes printed results deterministic. The final two examples distinguish duplicates from row count and equal numeric types.
+
+## Preserve frequency when needed
+
+Use the standard-library `collections.Counter` to count occurrences. A set answers “is present?” while a counter answers “how many?”. Both are useful in data audits. Compare group overlap and duplicated rows without conflating the two.
+
+### Count groups before checking overlap
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from collections import Counter
+train_ids = [10, 10, 20, 30]
+test_ids = [30, 40]
+counts = Counter(train_ids)
+print(dict(counts))
+print(len(train_ids), len(set(train_ids)))
+print(sorted(set(train_ids) & set(test_ids)))
+```
+
+**Expected stdout:**
+
+```text
+{10: 2, 20: 1, 30: 1}
+4 3
+[30]
+```
+
+There are four training rows but three distinct group IDs. The counter retains repeated occurrence counts. The intersection is one group (30); the number of rows affected is a separate calculation. A set is not appropriate for preserving duplicates or original order.
+
+## Practice with complete solutions
+
+1. Find expected IDs absent from observed: expected `{1,2,3,4}`, observed `{2,4}`. Hint: use directional difference. Solution: `{1,3}`; sorted display `[1,3]`. Reversing operands gives empty because every observed ID is expected.
+2. If two sets contain 8 and 5 distinct items and overlap on 2, how many in the union? Solution: 8+5-2=11. Without overlap information the answer could range from 8 to 13.
+3. Debug `ids={}; ids.add(3)`. Solution: `{}` is a dictionary; use `ids=set()` then `ids.add(3)`. If the set could contain the value already, adding it does not add a second entry.
+4. **ML mini-project:** enforce group-disjoint train/test split for a documented policy. Report duplicates independently. Return an explicit failure for overlapping groups, rather than deleting rows after evaluation. The exercise uses integer IDs; production should validate nonempty identifiers and enforce consistent types.
+
+### Worked split audit
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def audit(train, test):
+    train_groups = set(train)
+    test_groups = set(test)
+    overlap = sorted(train_groups & test_groups)
+    return {"ok": not overlap,
+            "overlap": overlap,
+            "train_repeats": len(train) - len(train_groups)}
+
+print(audit([1, 1, 2], [3, 4]))
+print(audit([1, 2], [2, 3]))
+print(audit([], []))
+```
+
+**Expected stdout:**
+
+```text
+{'ok': True, 'overlap': [], 'train_repeats': 1}
+{'ok': False, 'overlap': [2], 'train_repeats': 0}
+{'ok': True, 'overlap': [], 'train_repeats': 0}
+```
+
+The empty split passes disjointness vacuously, not dataset sufficiency. A separate policy must require enough rows/groups. Repeated group IDs need not indicate duplicate records; the difference in lengths counts extra appearances beyond one per group. No test data is used to tune a model.
+
+5. **Interview:** when might a list be preferable for membership? Solution: very small lists have low overhead, preserve order and accept unhashable entries. Building a set costs time and memory; repeated lookups over many hashable elements can justify it. State average and worst-case assumptions and measure representative data.
+
+## Revision and references
+
+Sets express uniqueness, overlap and membership. Validate identity semantics before deduplicating, retain counters for frequency, and use stable sorted output when appropriate. Group disjointness is one important data-leakage check, not a full evaluation guarantee.
+
+- [Set types](https://docs.python.org/3/library/stdtypes.html#set-types-set-frozenset)
+- [collections.Counter](https://docs.python.org/3/library/collections.html#collections.Counter)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-sets-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Trace the input, evaluate the expression on the right of each assignment, then update the binding or object. At a branch choose the first matching block; at a loop repeat its body per visited item. The numerical reasoning for this lesson is: 3 + 2 - 1 = 4; the intersection was counted twice and must be subtracted once.
+
+### Solved numerical example
+
+Question: If |A|=3, |B|=2 and |A∩B|=1, what is |A∪B|?
+
+Solution: 3 + 2 - 1 = 4; the intersection was counted twice and must be subtracted once.
+
+### Guided teaching lab
+
+For training IDs `{1,2,3}` and test IDs `{3,4}`, intersection is `{3}`, signaling overlap. Union has four IDs and train-minus-test has `{1,2}`. Repeated [1,1,2] yields two distinct members.
+
+### Assumptions
+
+Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+train = {1, 2, 3}
+test = {3, 4}
+print(sorted(train & test))
+print(sorted(train | test))
+print(sorted(train - test))
+print(len(set([1, 1, 2])))
+```

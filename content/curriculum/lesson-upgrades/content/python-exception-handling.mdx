@@ -1,0 +1,243 @@
+---
+id: python-exception-handling
+title: "Exception handling"
+status: published
+---
+
+Required lesson IDs: `python-functions`.
+
+# Exception handling
+
+## Introduction and objectives
+
+A file contains a malformed number. Should your entire training preparation fail, or should that row be quarantined? The correct answer depends on the data contract. Python exceptions let a function report that it cannot satisfy its normal contract, while a caller decides how to recover. A program that hides every error can produce a plausible but incorrect model report.
+
+You know functions. Learn tracebacks, exception types, `try`/`except`/`else`/`finally`, raising and chaining errors, validation and narrow recovery boundaries. We distinguish valid zero, missing duration and rejected duration.
+
+## Understand exceptions before catching them
+
+A syntax error can prevent parsing a program; runtime exceptions occur during execution, e.g. `ValueError` for invalid integer text, `TypeError` for unsupported operand types, `KeyError` for an absent mapping key, `FileNotFoundError` for a missing file. A traceback lists calls that led to the failing line; read the final exception type/message, then the relevant application frame. Do not catch errors before understanding them.
+
+`try` contains the smallest operation expected to fail. `except SpecificError` handles a matching exception; other exceptions propagate. `else` runs only if the try suite completes normally without an exception. `finally` runs as control leaves the construct under ordinary interpreter execution, whether through a return or an exception. It is useful for cleanup. Exceptions raised inside an except or else are not handled by sibling handlers of the original try. Avoid return in finally, which can suppress another return or error. SystemExit and KeyboardInterrupt are not ordinary recoverable application failures.
+
+```text
+try: parse input
+  | success --> else: use parsed value ----+
+  | known ValueError --> except: report ---+--> finally: cleanup
+  | unexpected error ----------------------+--> propagate
+```
+
+Raise an explicit exception when a function cannot fulfill its documented contract. Bare `raise` inside a handler re-raises the current exception; `raise NewError(...) from error` adds domain context while preserving the cause. Do not use assertions as sole external-input checks; optimized execution may disable them. Avoid `except Exception: return 0` because a programming bug is not a valid zero measurement.
+
+## Worked duration policy
+
+Input is text describing minutes. Whitespace-only text means missing (None). Other text must convert to a finite nonnegative float. Malformed text and negative or nonfinite values are errors. For `'0'`, `''`, `'12.5'`, `'oops'`, `'-2'`, the valid observed durations are 0 and 12.5, one missing, two rejected.
+
+Let V be valid count, M missing count, R rejected count and N input count. For exactly one category per row, N=V+M+R. Here 5=2+1+2. Let S be the sum of valid durations:
+
+$$
+S=0+12.5=12.5,\qquad \bar{x}=S/V=12.5/2=6.25\text{ minutes}.
+$$
+
+If V=0, there is no observed mean. Dividing by all five would silently treat missing and rejected durations as zero; that would not describe observed data.
+
+### Parse with narrow error handling
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+def parse_minutes(text):
+    if text.strip() == "":
+        return None
+    try:
+        value = float(text)
+    except ValueError as error:
+        raise ValueError("invalid numeric duration") from error
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("minutes must be finite and nonnegative")
+    return value
+
+for text in ["0", "", "12.5", "oops", "-2", "nan", "inf"]:
+    try:
+        print(repr(text), "->", parse_minutes(text))
+    except ValueError as error:
+        print(repr(text), "->", str(error))
+```
+
+**Expected stdout:**
+
+```text
+'0' -> 0.0
+'' -> None
+'12.5' -> 12.5
+'oops' -> invalid numeric duration
+'-2' -> minutes must be finite and nonnegative
+'nan' -> minutes must be finite and nonnegative
+'inf' -> minutes must be finite and nonnegative
+```
+
+The blank check happens before conversion. The try scope contains only float parsing, so the conversion error is translated with a causal chain. Range and finite checks are explicit afterward. A caller catches the documented ValueError and reports it per record. The contract assumes text; a wrong object type should not be silently treated as missing.
+
+### Observe else, finally and error chaining
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+events = []
+try:
+    try:
+        int("bad")
+    except ValueError as error:
+        raise ValueError("row 7: invalid count") from error
+    else:
+        events.append("success")
+    finally:
+        events.append("cleanup")
+except ValueError as error:
+    print(error)
+    print(type(error.__cause__).__name__)
+print(events)
+```
+
+**Expected stdout:**
+
+```text
+row 7: invalid count
+ValueError
+['cleanup']
+```
+
+The inner conversion fails; its handler raises a domain-context error with the original cause. The success else block is skipped. Finally records cleanup before the outer handler receives the error. In production use a context manager for resources rather than relying on a manually maintained list.
+
+## Practice and worked solutions
+
+1. What exception does `int("oops")` raise? Solution: ValueError: the object type string is acceptable but its contents are invalid integer syntax. `int(None)` raises TypeError instead. A narrow handler for ValueError does not swallow unrelated TypeError.
+2. Numerical: observed values 2 and 4, one blank, one invalid. Solution: counts V=2,M=1,R=1,N=4, S=6, mean 3. Mean is not 1.5 (division by every input). If all invalid, return a separate status/None, not zero.
+3. Debug `try: result = parse(...) ; save(result)` with one broad ValueError handler. Hint: which operation is intended to fail? Solution: catch parsing errors around parse only, then call save in else or outside. A ValueError raised by save may be a different bug; do not label it as malformed input.
+4. **ML mini-project:** ingest text durations with a row number, count valid, missing and rejected records, and report only safe error categories and IDs (not raw values). A deliberate fail-per-row policy is useful for this exercise; a real dataset may require fail-whole-input or quality thresholds. This complete solution uses bounded illustrative input and includes an all-missing case.
+
+### Worked ingestion report
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+def parse(text):
+    if not text.strip():
+        return None
+    try:
+        value = float(text)
+    except ValueError as error:
+        raise ValueError("conversion") from error
+    if not math.isfinite(value) or not 0 <= value <= 1e6:
+        raise ValueError("domain")
+    return value
+
+def ingest(texts):
+    valid, missing, rejected, total = 0, 0, 0, 0.0
+    errors = []
+    for row_id, text in enumerate(texts, 1):
+        try:
+            value = parse(text)
+        except ValueError as error:
+            rejected += 1
+            errors.append((row_id, str(error)))
+        else:
+            if value is None:
+                missing += 1
+            else:
+                valid += 1
+                total += value
+    return valid, missing, rejected, total / valid if valid else None, errors
+
+print(ingest(["0", "", "12.5", "oops", "-2"]))
+print(ingest([""]))
+```
+
+**Expected stdout:**
+
+```text
+(2, 1, 2, 6.25, [(4, 'conversion'), (5, 'domain')])
+(0, 1, 0, None, [])
+```
+
+Enumerate assigns stable row positions beginning at one. Only conversion/domain errors are handled; wrong input types and other programming failures propagate. The else branch distinguishes missing and accepted values. Every row enters exactly one category. The error report includes only teaching row IDs and controlled categories. A real service should review privacy and rejection policy.
+
+5. **Interview:** why use exception chaining? Solution: a low-level error may not identify the domain operation. A domain exception adds row/operation context and retains the original cause for debugging. Do not expose raw exception messages containing sensitive input to users or logs.
+
+## Revision and references
+
+Exceptions represent failures of a normal contract. Catch narrowly at the correct recovery boundary, validate explicitly, preserve context with chaining, and clean up resources. Separate valid, missing and rejected inputs and test all categories.
+
+- [Python errors and exceptions](https://docs.python.org/3/tutorial/errors.html)
+- [Built-in exceptions](https://docs.python.org/3/library/exceptions.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-exceptions-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+First recognize the declared missing token. Otherwise attempt numeric conversion. Translate conversion failure into a domain-specific message while preserving its cause. Next check finiteness and nonnegativity. Return a number only after these checks succeed. The caller can now count valid, missing and rejected records separately.
+
+### Solved numerical example
+
+Inputs `'0'`, `''`, `'12.5'`, `'oops'` and `'-2'` yield 0.0, None, 12.5, a conversion-related ValueError and a range-related ValueError. The mean of the two observed valid values is 6.25. Dividing by five would treat missing and invalid records as implicit zeros.
+
+### Guided teaching lab
+
+The empty string returns None before conversion. Text 0 becomes 0.0 and remains valid. Text 12.5 becomes 12.5. Text oops fails parsing, whereas nan parses but fails isfinite; both are rejected without pretending to be missing observations.
+
+### Assumptions
+
+The parser accepts strings. A non-string input is a caller contract error and is intentionally not hidden. The domain permits zero and rejects negative/nonfinite durations. Exception messages are teaching examples, not localized user-interface strings.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import math
+def parse_minutes(text):
+    if text.strip() == '':
+        return None
+    try:
+        value = float(text)
+    except ValueError as error:
+        raise ValueError(f'invalid minutes: {text!r}') from error
+    if not math.isfinite(value) or value < 0:
+        raise ValueError('minutes must be finite and nonnegative')
+    return value
+assert parse_minutes('0') == 0.0
+assert parse_minutes('') is None
+assert parse_minutes('12.5') == 12.5
+for text in ['oops', '-2', 'nan', 'inf']:
+    try:
+        parse_minutes(text)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('invalid duration accepted')
+```
+
+```python
+events = []
+try:
+    try:
+        int('bad')
+    except ValueError as error:
+        raise ValueError('row 7: invalid count') from error
+    finally:
+        events.append('cleanup')
+except ValueError as error:
+    assert str(error) == 'row 7: invalid count'
+    assert isinstance(error.__cause__, ValueError)
+assert events == ['cleanup']
+```

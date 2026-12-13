@@ -1,0 +1,260 @@
+---
+id: nlp-generative-chunking-and-retrieval
+title: "Chunking and retrieval"
+status: published
+---
+
+Required lesson IDs: `nlp-generative-bag-of-words-and-tf-idf`.
+
+# Chunking and retrieval
+
+## 1. Why documents need to be divided
+
+Imagine searching a 300-page manual for the exception to a return policy. Returning the whole manual wastes context and makes the exception hard to find. Returning only the words “30 days” removes the condition that makes that number meaningful. A **chunk** is a retrievable unit of a source document. Chunking balances enough local context against limited retrieval and generation budgets. It does not guarantee that chunks are relevant or correct.
+
+You will learn to calculate windows, preserve source offsets, compare coverage and duplication, evaluate evidence fragmentation, and maintain an index through source updates. Recall the vocabulary and similarity foundations from Bag of Words and TF-IDF.
+
+A real pipeline first parses source structure (headings, paragraphs, lists, tables, pages and code), normalizes carefully, and uses the actual encoder tokenizer to enforce its input length. The examples below use whitespace tokens so that their arithmetic can be inspected by hand; whitespace is not a production tokenizer.
+
+## 2. Fixed windows: derive the number of chunks
+
+Let a document have $T$ tokens, maximum chunk width $W$ and overlap $O$, with integer $W>0$ and $0\le O<W$. A window begins at a zero-based start index and contains up to $W$ tokens. Its end is exclusive, so `[0,4)` contains tokens 0, 1, 2, 3. The stride is
+
+$$S=W-O.$$
+
+Successive full windows start $S$ tokens apart. Stop as soon as a window reaches the document end; never emit a redundant tail. Empty documents have no chunks; for $0<T\le W$ one chunk suffices. For $T>W$, the final start $jS$ must satisfy
+
+$$jS+W\ge T.$$
+
+Subtract $W$ and divide by positive $S$:
+
+$$j\ge\frac{T-W}{S}.$$
+
+The smallest integer satisfying this is the ceiling. Include the initial chunk, indexed zero:
+
+$$N=1+\left\lceil\frac{T-W}{S}\right\rceil.$$
+
+For $T=10,W=4,O=1$, $S=3$ and $N=1+\lceil6/3\rceil=3$. The windows are `[0,4)`, `[3,7)`, `[6,10)`. On `a b c d e f g h i j`:
+
+```text
+position   0 1 2 3 4 5 6 7 8 9
+source     a b c d e f g h i j
+chunk 0    a b c d
+chunk 1          d e f g
+chunk 2                g h i j
+coverage   1 1 1 2 1 1 2 1 1 1
+```
+
+There are 12 stored token occurrences for ten original tokens; `d` and `g` occur twice. Storage amplification is $12/10=1.2$, not a 20% improvement in recall. For no overlap, the same document produces `[0,4)`, `[4,8)`, `[8,10)`. For length 11 and the original overlap, a fourth window `[9,11)` is necessary. Each consecutive pair of full windows shares $O$ positions; final windows can be shorter. Larger overlap may increase the number of candidate chunks and duplicate evidence. With long documents, the ratio of stored tokens to original tokens approaches $W/S$ for fixed $W,S$. It is not exact for small documents.
+
+## 3. Choosing boundaries and measuring quality
+
+A window boundary can split a sentence, a code block or a policy exception. Prefer semantically meaningful source structure when it can fit within the model's maximum length. Split oversize sections into bounded windows. Attach the section heading and provenance if needed; duplicated headers cost tokens and must not be mistaken for separate facts. Consider parent-child retrieval: index a focused paragraph, then return the enclosing section to the generator if authorized and within budget. Tables may require preserved row and column labels, not a flat list of values. Multimodal pages may need a layout-aware parser rather than plain extraction.
+
+| Strategy | Strength | Failure mode |
+|---|---|---|
+| Fixed windows | Deterministic sizes and offsets | Broken sentence or condition |
+| Overlap | Repeats nearby context | Duplicate hits and extra index cost |
+| Structure-aware | Preserves meaningful sections | Unequal lengths; oversize sections need splitting |
+| Parent-child | Precise search, richer answer context | Larger parents can overwhelm the budget |
+
+Use a versioned record with source ID, revision, chunker and tokenizer configuration, half-open offsets, text, permission metadata and optional parent ID. A token offset is not a character/byte offset. Preserve a mapping to the original source if normalization changes offsets. Hash a canonical structured identity (not ambiguous delimiter concatenation) to get deterministic IDs; a content hash is useful as a separate integrity check. Two records with identical text at different offsets may still require distinct provenance. Deletion or permission revocation must reach both chunks and parent retrieval, caches and replicas. Compare query-level evidence coverage, returned token count, duplicate evidence and answer quality on a fixed labeled set, not just chunk count.
+
+## 4. Implement, run and inspect
+
+### Standard-library windowing and stable IDs
+
+No package dependency. `width` and `overlap` are positive/in-range integers as stated above. The last chunk is emitted once. An immutable revision and chunking scheme are part of the ID. We preserve offsets and the original token slice and verify reconstructed coverage. A real service would also persist original text offsets and content hash.
+
+```python
+import hashlib, json, math
+def windows(tokens,width,overlap):
+    if type(width) is not int or type(overlap) is not int or not 0<=overlap<width:
+        raise ValueError('require integer 0 <= overlap < width')
+    out=[];start=0
+    while start<len(tokens):
+        end=min(start+width,len(tokens))
+        out.append((start,end,tokens[start:end]))
+        if end==len(tokens):break
+        start+=width-overlap
+    return out
+def stable_id(doc,revision,scheme,start,end):
+    identity=[doc,revision,scheme,'token',start,end]
+    return hashlib.sha256(json.dumps(identity,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+tokens=list('abcdefghij');chunks=windows(tokens,4,1)
+print('windows',chunks)
+print('stored tokens',sum(len(c) for _,_,c in chunks))
+print('no overlap',[(s,e) for s,e,_ in windows(tokens,4,0)])
+for n in range(30):
+    for w in range(1,8):
+        for o in range(w):
+            c=windows(list(range(n)),w,o)
+            expected=0 if n==0 else 1 if n<=w else 1+math.ceil((n-w)/(w-o))
+            assert len(c)==expected
+            assert {x for _,_,xs in c for x in xs}==set(range(n))
+print('window count and coverage checks passed')
+a=stable_id('policy','r1','ws-w4-o1',0,4)
+print('stable same revision',a==stable_id('policy','r1','ws-w4-o1',0,4))
+print('new revision changes ID',a!=stable_id('policy','r2','ws-w4-o1',0,4))
+try:windows(tokens,4,4)
+except ValueError as e:print('caught',e)
+```
+
+**Expected output (verified locally):**
+
+    windows [(0, 4, ['a', 'b', 'c', 'd']), (3, 7, ['d', 'e', 'f', 'g']), (6, 10, ['g', 'h', 'i', 'j'])]
+    stored tokens 12
+    no overlap [(0, 4), (4, 8), (8, 10)]
+    window count and coverage checks passed
+    stable same revision True
+    new revision changes ID True
+    caught require integer 0 &lt;= overlap &lt; width
+
+`start += width-overlap` advances by the positive stride. The explicit break avoids one extra overlapping tail after the last complete chunk. The exhaustive small-grid assertions independently verify the formula and coverage; the deliberate invalid overlap is caught, not an execution failure. Hash identity fields separately and keep the actual metadata; a hash alone is not sufficient provenance or authorization.
+
+### Compare fragmentation, duplication and retrieval
+
+Requires NumPy, Matplotlib and scikit-learn. An authored synthetic note says “returns allowed thirty days only if receipt retained”. The answer requires both `thirty days` and `receipt retained`; gold evidence is the contiguous span including its condition. We use exact term spans for this diagnostic rather than claiming a human relevance dataset. Each chunk is ranked by TF-IDF cosine; retrieval top 2 uses stable position tie-breaking. For each width/overlap, report the actual top 2, whether a single chunk anywhere contains the full span, whether the retrieved union covers the span, and amplification. We intentionally keep a fixed query, not optimize against a hidden evaluation set.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.feature_extraction.text import TfidfVectorizer
+tokens='policy returns allowed thirty days only if receipt retained support opens monday'.split()
+gold=set(range(3,9));query='thirty days receipt retained'
+configs=[(4,0),(4,2),(6,2),(8,2)]
+metrics=[]
+for w,o in configs:
+    spans=[];s=0
+    while s<len(tokens):
+        e=min(s+w,len(tokens));spans.append((s,e))
+        if e==len(tokens):break
+        s+=w-o
+    texts=[' '.join(tokens[s:e]) for s,e in spans]
+    vec=TfidfVectorizer();X=vec.fit_transform(texts)
+    scores=(X@vec.transform([query]).T).toarray().ravel()
+    ranked=sorted(range(len(spans)),key=lambda i:(-scores[i],i))[:2]
+    coverage=np.zeros(len(tokens),int)
+    for s,e in spans:coverage[s:e]+=1
+    delivered={j for i in ranked for j in range(*spans[i])}
+    full=any(gold<=set(range(s,e)) for s,e in spans)
+    recall=len(gold&delivered)/len(gold);amp=coverage.sum()/len(tokens)
+    metrics.append((recall,amp))
+    print((w,o),'top spans',[spans[i] for i in ranked],'one full span',full,'coverage',round(recall,3),'amplification',round(amp,3))
+fig,ax=plt.subplots(1,2,figsize=(9,3.5))
+labels=[f'{w}/{o}' for w,o in configs]
+ax[0].bar(labels,[m[0] for m in metrics]);ax[0].set_ylim(0,1.08);ax[0].set_ylabel('gold token coverage@2');ax[0].set_xlabel('width / overlap')
+ax[1].bar(labels,[m[1] for m in metrics]);ax[1].set_ylabel('stored / original tokens');ax[1].set_xlabel('width / overlap')
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    (4, 0) top spans [(4, 8), (0, 4)] one full span False coverage 0.833 amplification 1.0
+    (4, 2) top spans [(2, 6), (4, 8)] one full span False coverage 0.833 amplification 1.667
+    (6, 2) top spans [(4, 10), (0, 6)] one full span False coverage 1.0 amplification 1.333
+    (8, 2) top spans [(0, 8), (6, 12)] one full span False coverage 1.0 amplification 1.167
+
+The two plots measure different things. Span coverage says how much of the required evidence reaches the retrieved set; even perfect coverage across separate chunks may not convey the relationship clearly. A single intact span helps preserve the qualification. Increasing width can include distracting text. Compare with structure-aware chunking and actual generator answer support before selecting a strategy. Here the tiny fixed document and query demonstrate the mechanism only; no general performance conclusion is warranted.
+
+## 5. Retrieval integration and debugging
+
+Use the same representation, version and permission scope for index build and search. Fit tokenization and feature learning where appropriate; do not refit a frozen encoder at query time. Store chunk configuration and token counts so a retriever can enforce a context budget and diversify near duplicates. When reporting Recall@k, define the unit (chunk ID, source document, or annotated evidence fact). If two overlapping chunks both contain one fact, they are two IDs but one fact; define a many-to-one mapping for evidence-level recall. A query with no gold evidence is not a denominator-zero recall case: evaluate false-positive retrieval and answer abstention separately. Inspect source offsets, truncation and ID changes when results degrade after reindexing. Avoid splitting evaluation duplicates across train and test. For a production RAG app, reserve output tokens and use the actual tokenizer and chat template; never equate word and token count.
+
+## 6. Practice with complete solutions
+
+**1. Count.** Hint: calculate stride then ceiling. For 23 tokens, width 8, overlap 2, stride is 6; $1+\lceil(23-8)/6\rceil=4$. Starts 0,6,12,18; ends 8,14,20,23. Stored count 29; amplification $29/23\approx1.261$.
+
+**2. Edge cases.** Empty input returns no chunks; one token returns one; overlap=width would imply stride zero and an infinite loop. The guard rejects this before looping. For length 11,width 4,overlap 1, starts 0,3,6,9 and last window has two tokens.
+
+**3. Debugging.** An engineer emits `[0,4)`, `[3,7)`, `[6,10)`, `[9,10)` for the ten-token example. The last span is redundant: stop as soon as end equals length. Verify with the first cell.
+
+**4. Evaluation.** Three retrieved chunks contain facts A, A, B; gold facts A,B,C. Unique fact recall $2/3$. Chunk-level precision depends on which IDs were annotated; don't divide by two unique facts and label that chunk precision. The duplicate A uses context capacity that might have retrieved C.
+
+**5. Design task.** Propose chunking for a policy with headings and exceptions. Use section-aware splitting, attach headings and source IDs, bounded windows only for oversize sections, a parent map, permissions checked before expanding parents, and a held-out set with exception spans. Compare exact returned tokens, source-span coverage, duplicate rate, answer support and cost. Replace the previous revision transactionally and test revoked IDs never return.
+
+**Interview:** Why overlap? To preserve boundary context at the expense of duplication. Why keep offsets? To reconstruct source evidence and support reliable citation. Why not one universal chunk length? Source structure, tokenizer and task budget differ. **Revision:** preserve meaning and provenance, derive stride/ceiling, verify coverage and measure retrieval quality against a fixed rubric.
+
+## References
+
+- [Hugging Face tokenizer API](https://huggingface.co/docs/transformers/main_classes/tokenizer)
+- [Python hashlib](https://docs.python.org/3/library/hashlib.html)
+- [Scikit-learn text features](https://scikit-learn.org/stable/modules/feature_extraction.html#text-feature-extraction)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-chunking-and-retrieval-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Emit the first W-token window. If it reaches the end, stop. Otherwise move forward by W-O and emit the next bounded window. Repeat until a window reaches the end. The ceiling counts additional strides needed to cover the remaining T-W tokens. Stopping immediately avoids redundant windows that contain only the already-covered tail.
+
+### Guided mathematical steps
+
+**Step 1.** s is positive stride, W window width and O overlap, with zero at most O less than W.
+
+$$s=W-O=4-1=3$$
+
+**Step 2.** Advance starts by three and stop when the source end ten is reached.
+
+$$[0,4),\ [3,7),\ [6,10)$$
+
+**Step 3.** Count stored token occurrences separately from source token positions.
+
+$$N_{\mathrm{stored}}=4+4+4=12,\quad N_{\mathrm{distinct}}=10$$
+
+### Solved numerical example
+
+For tokens a through j, T=10, W=4 and O=1 give stride three and windows [a,b,c,d], [d,e,f,g], [g,h,i,j]. There are three chunks and twelve total stored token occurrences because overlap duplicates two tokens.
+
+### Guided teaching lab
+
+Ten tokens, width four and overlap one give stride three. Windows [0,4),[3,7),[6,10) contain abcd,defg,ghij. Twelve stored occurrences cover ten distinct source positions because d and g repeat. Width four without overlap gives [0,4),[4,8),[8,10).
+
+### Assumptions
+
+The lab source is an ordered reusable token list. Overlap is smaller than width, guaranteeing progress. Real documents need parsing and layout policies beyond whitespace.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def chunks(tokens, width, overlap):
+    if type(width) is not int or type(overlap) is not int or (not 0 <= overlap < width):
+        raise ValueError('window')
+    out = []
+    start = 0
+    while start < len(tokens):
+        end = min(start + width, len(tokens))
+        out.append((start, end, tokens[start:end]))
+        if end == len(tokens):
+            break
+        start += width - overlap
+    return out
+out = chunks(list('abcdefghij'), 4, 1)
+assert [(a, b) for a, b, _ in out] == [(0, 4), (3, 7), (6, 10)]
+assert chunks([], 4, 1) == [] and len(chunks(list('abcd'), 4, 1)) == 1
+```
+
+```python
+import numpy as np
+covered = np.zeros(10, dtype=int)
+for start, end in [(0, 4), (3, 7), (6, 10)]:
+    covered[start:end] += 1
+assert (covered >= 1).all() and covered.sum() == 12
+assert (covered > 1).sum() == 2
+```
+
+```python
+import hashlib
+def chunk_id(doc,revision,start,end):
+    payload=f"{doc}|{revision}|{start}|{end}".encode()
+    return hashlib.sha256(payload).hexdigest()
+assert chunk_id("policy","v1",0,4)!=chunk_id("policy","v2",0,4)
+assert chunk_id("policy","v1",0,4)==chunk_id("policy","v1",0,4)
+```

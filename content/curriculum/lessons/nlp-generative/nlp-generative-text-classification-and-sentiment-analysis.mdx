@@ -1,69 +1,223 @@
 ---
 id: nlp-generative-text-classification-and-sentiment-analysis
-title: "Text classification and sentiment: an honest lexical baseline"
+title: "Text classification and sentiment analysis"
 status: published
 ---
 
-# Text classification and sentiment: an honest lexical baseline
-
-## Introduction
-Text classification assigns labels to documents or spans. Sentiment is one application, but its labels depend on target, context and annotation policy. A transparent TF-IDF pipeline makes a strong first engineering baseline before neural fine-tuning.
-
-## Learning objectives
-- `nlp-generative-text-classification-and-sentiment-analysis-apply`: fit a leakage-safe text pipeline, calculate macro F1 and inspect negation, source and label-policy failures.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `nlp-generative-bag-of-words-and-tf-idf`, `ml-foundations-supervised-learning`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Text classification and sentiment analysis
 
-## Why the concept exists
-A useful classifier needs more than a representation: a target definition, split strategy, decision rule and evaluation protocol. A simple end-to-end baseline reveals data problems before expensive modeling.
+## 1. Define the target before choosing a classifier
 
-## Real-world motivation
-A product team may route negative feedback for review. Sentiment about one feature can coexist with praise for another; a binary whole-document label may not reflect the actual routing need.
+Text classification assigns a label to a document, span or message. Sentiment classification is one example: a product review may praise the display while criticizing battery life. A whole-document positive/negative label may be unsuitable for aspect-level routing. Specify the target (overall sentiment, aspect, urgency or intent), who labels it, ambiguous examples, available input at prediction time and the decision cost. Annotator disagreement is informative; it is not always a model error.
 
-## Intuitive explanation
-Learn a weighted combination of visible words and phrases, then inspect where that shortcut succeeds or fails. The baseline is a measuring instrument for the task, not a declaration that language is merely a bag of words.
+A lexical baseline combines a sparse text representation with a simple classifier. It is fast to train, inspect and deploy. It also establishes a reference against which contextual encoders can be compared. Its weaknesses on negation, sarcasm and domain shift should be measured rather than hidden. Review TF-IDF and supervised learning first.
 
-## Detailed theory
-Split documents before fitting vectorization and feature selection. Group related authors, duplicates or threads to avoid optimistic leakage. Use a pipeline so cross-validation refits text transformations inside each training fold. Macro F1 averages class-level F1 equally, while micro aggregates decisions and weighted averages emphasize frequent classes. In imbalanced routing, examine precision-recall tradeoffs and validation-based thresholds. Negation, sarcasm, domain shift and target ambiguity require explicit error slices. Synthetic tests are useful invariants but cannot estimate production performance.
+## 2. Linear classifier and probability
 
-## Mathematical formulation
-For a binary class, $P=TP/(TP+FP)$, $R=TP/(TP+FN)$ and $F_1=2TP/(2TP+FP+FN)$ when the denominator is nonzero. Macro F1 is $C^{-1}\sum_{c=1}^{C}F_{1,c}$.
+Let $x\in\mathbb R^V$ be a document's fixed feature vector, $w\in\mathbb R^V$ learned weights, $b$ bias and $y\in\{0,1\}$ label (here 1 means positive sentiment). Binary logistic regression computes $z=w^Tx+b$ and $p=\sigma(z)=1/(1+e^{-z})$. A threshold $\tau$ predicts class one when $p\ge\tau$. Training typically minimizes binary cross entropy plus a regularization penalty, not accuracy directly. For one example the stable loss is $\operatorname{softplus}(z)-yz$. Its gradient w.r.t. $w$ is $(p-y)x$. For $z=0,y=1$ the loss is $\log2$ and logit derivative $-0.5$. A fitted sigmoid score is not automatically well calibrated in a new domain.
 
-## Explanation of every symbol
-TP,FP,FN are true-positive, false-positive and false-negative counts for the selected class. P is precision, R recall, C the number of classes and c a class index. Define zero-division behavior explicitly when a class is never predicted or observed.
+For a toy unigram model with coordinates `(good,not)`, weights $(2,-1)$ and bias $-0.5$, `good` vector $(1,0)$ scores 1.5, probability about 0.8176. `not good` vector $(1,1)$ scores 0.5, probability about 0.6225, still positive at threshold 0.5. Adding a phrase feature `not good` with weight minus two changes that score to -1.5 and probability about 0.1824. The numeric example illustrates why phrase features can help; it is not a learned coefficient estimate or proof all negations are captured.
 
-## Step-by-step derivation
-Precision measures correctness among positive predictions, while recall measures coverage among actual positives. Their harmonic mean simplifies to the count formula after substitution. Compute this separately for each class before averaging for macro F1; averaging precision and recall first is a different calculation.
+## 3. Evaluate a classifier using countable errors
 
-## Solved numerical example
-With TP=3, FP=1 and FN=2, precision=0.75, recall=0.6 and F1=6/9, about 0.6667. A majority-class model can have high accuracy while the minority-class recall is zero, motivating per-class reporting.
+For a chosen positive class, true positive TP is a correct positive prediction, false positive FP an incorrect positive prediction, false negative FN a missed positive, and true negative TN a correct negative prediction. A confusion matrix uses actual labels as rows and predictions as columns under scikit-learn's convention. Precision asks how many predicted positives are correct; recall asks how many actual positives are recovered:
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+$$
+P=\frac{TP}{TP+FP},\qquad R=\frac{TP}{TP+FN}.
+$$
+
+The harmonic mean of precision and recall is
+
+$$
+\begin{aligned}F_1&=\frac{2PR}{P+R}\\&=\frac{2\frac{TP}{TP+FP}\frac{TP}{TP+FN}}{\frac{TP}{TP+FP}+\frac{TP}{TP+FN}}\\&=\frac{2TP}{2TP+FP+FN}.\end{aligned}
+$$
+
+Specify what to return if a denominator is zero; our examples use zero (and record when denominator is zero). Original fixture TP=3, FP=1, FN=2 gives precision 0.75, recall 0.6 and F1 $6/9=0.666667$. If TN=0 (the original six rows), treating class zero as the positive class gives TP=0, FP=2,FN=1,F1=0. Macro F1 for two classes equals $(0.666667+0)/2=0.333333$. In general macro F1 is $C^{-1}\sum_{c=1}^C F_{1,c}$; weighted F1 uses class support proportions and micro F1 aggregates counts before computing F1. In single-label multiclass classification, micro F1 equals accuracy. Do not average precision and recall first and call that macro F1.
+
+### Pure Python count-based metrics
+
+The original labels and predictions are explicit; no ML library is needed. Compute both classes as one-vs-rest so the meaning of positive is clear.
 
 ```python
-tp,fp,fn=3,1,2
-precision=tp/(tp+fp); recall=tp/(tp+fn); f1=2*tp/(2*tp+fp+fn)
-assert precision==.75 and recall==.6
-assert abs(f1-2/3)<1e-12
+y=[1,1,1,1,1,0];pred=[1,1,1,0,0,1]
+def metrics(y,pred,positive):
+    if len(y)!=len(pred):raise ValueError('length mismatch')
+    tp=sum(a==positive and b==positive for a,b in zip(y,pred))
+    fp=sum(a!=positive and b==positive for a,b in zip(y,pred))
+    fn=sum(a==positive and b!=positive for a,b in zip(y,pred))
+    p=tp/(tp+fp) if tp+fp else 0.;r=tp/(tp+fn) if tp+fn else 0.
+    f=2*tp/(2*tp+fp+fn) if 2*tp+fp+fn else 0.
+    return tp,fp,fn,p,r,f
+for c in [0,1]:print('class',c,'TP FP FN P R F1',metrics(y,pred,c))
+print('macro F1',sum(metrics(y,pred,c)[-1] for c in [0,1])/2)
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output (verified locally):**
+
+    class 0 TP FP FN P R F1 (0, 2, 1, 0.0, 0.0, 0.0)
+    class 1 TP FP FN P R F1 (3, 1, 2, 0.75, 0.6, 0.6666666666666666)
+    macro F1 0.3333333333333333
+
+A majority-class model can achieve 95% accuracy on 95 positives and five negatives while negative recall is zero. Macro F1 exposes performance across classes but does not encode every business cost. For escalation, select a threshold using validation trade-offs and report the frozen threshold's test performance separately.
+
+## 4. A complete leakage-safe lexical baseline
+
+The tiny authored data below are synthetic examples, not a real customer dataset. We explicitly separate training, validation and test sentences. Both models fit TF-IDF only on training documents via `Pipeline`. Validation is used to select unigram or unigram-plus-bigram representation; the final test is used once for the chosen model. A majority baseline, class-level metrics and misclassified examples are printed. The confusion matrix is plotted from actual predictions. Requires scikit-learn, NumPy and Matplotlib on CPU.
 
 ```python
 import numpy as np
-y=np.array([1,1,1,1,1,0]); pred=np.array([1,1,1,0,0,1])
-tp=((y==1)&(pred==1)).sum(); fp=((y==0)&(pred==1)).sum(); fn=((y==1)&(pred==0)).sum()
-assert (tp,fp,fn)==(3,1,2)
+import matplotlib.pyplot as plt
+from sklearn.pipeline import make_pipeline
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.dummy import DummyClassifier
+from sklearn.metrics import f1_score,confusion_matrix,classification_report,ConfusionMatrixDisplay
+train=['good useful','great helpful','excellent quality','works well','very happy','good battery','bad broken','awful failure','poor quality','not good','not helpful','very unhappy']
+ytr=np.array([1]*6+[0]*6)
+val=['good helpful','bad quality','not useful','excellent service'];yv=[1,0,0,1]
+test=['great quality','awful battery','not great','works perfectly','unseenword','good but broken'];yt=[1,0,0,1,0,0]
+models=[]
+for n in [(1,1),(1,2)]:
+    m=make_pipeline(TfidfVectorizer(ngram_range=n),LogisticRegression(random_state=3))
+    m.fit(train,ytr);score=f1_score(yv,m.predict(val),average='macro',zero_division=0)
+    models.append((score,n,m));print('validation',n,round(score,4))
+_,choice,model=max(models,key=lambda p:p[0])
+print('selected',choice,'unseen in fitted vocabulary','unseenword' in model[0].vocabulary_)
+p=model.predict(test);base=DummyClassifier(strategy='most_frequent').fit(train,ytr).predict(test)
+print('test predictions',p.tolist(),'macro F1',round(f1_score(yt,p,average='macro',zero_division=0),4))
+print('majority baseline macro F1',round(f1_score(yt,base,average='macro',zero_division=0),4))
+print(classification_report(yt,p,labels=[0,1],target_names=['negative','positive'],zero_division=0,digits=3))
+for text,a,b in zip(test,yt,p):
+    if a!=b:print('error:',repr(text),'actual',a,'predicted',int(b))
+cm=confusion_matrix(yt,p,labels=[0,1]);ConfusionMatrixDisplay(cm,display_labels=['negative','positive']).plot(cmap='Blues');plt.title('Synthetic held-out errors');plt.tight_layout();plt.show()
 ```
 
-## Professional library implementation
-The local corpus below is explicitly synthetic. The test checks a complete fit/predict interface and unseen vocabulary handling, without asserting a generalization score.
+**Expected output (verified locally):**
+
+    validation (1, 1) 1.0
+    validation (1, 2) 1.0
+    selected (1, 1) unseen in fitted vocabulary False
+    test predictions [1, 1, 0, 1, 1, 0] macro F1 0.6667
+    majority baseline macro F1 0.4
+                  precision    recall  f1-score   support
+    
+        negative      1.000     0.500     0.667         4
+        positive      0.500     1.000     0.667         2
+    
+        accuracy                          0.667         6
+       macro avg      0.750     0.750     0.667         6
+    weighted avg      0.833     0.667     0.667         6
+    
+    error: 'awful battery' actual 0 predicted 1
+    error: 'unseenword' actual 0 predicted 1
+
+The chosen representation is selected only from validation macro F1; exact ties retain the first configuration. The test label for `unseenword` is an artificial annotation for the toy fixture, not a claim that unknown text is negative. A zero feature vector receives a prediction based on the classifier bias, suggesting a coverage/reject policy may be needed. The small split and hand-authored labels cannot estimate production accuracy. Train on larger documented data and obtain independent labeled evaluation before deployment.
+
+## 5. Debugging, thresholds and serving
+
+Real documents may be near-duplicates, from the same customer or part of one thread. Group them before splitting; chronological splits may be appropriate for future traffic. A preprocessing pipeline inside cross-validation refits vocabulary and IDF on each training fold. Fit any calibration and threshold on separate validation data or appropriate cross-validation. Evaluate by class, source, language, aspect, negation, sarcasm, input length and distribution shift. Preserve annotation policy and inspect disagreements. For high-impact routing use human escalation/abstention for uncertain or out-of-scope cases.
+
+For a threshold illustration, lowering the positive threshold cannot reduce the number of positive predictions; recall is nondecreasing for a fixed set with positives, but precision need not monotonically decrease. The following fixture computes metrics at three thresholds; it is not calibrated model output. NumPy and scikit-learn are needed.
+
+```python
+import numpy as np
+from sklearn.metrics import precision_score,recall_score,f1_score
+scores=np.array([.9,.7,.55,.4,.2,.1]);y=np.array([1,0,1,1,0,0])
+for t in [.8,.5,.3]:
+    p=(scores>=t).astype(int)
+    print('threshold',t,'positive predictions',int(p.sum()),'P R F1',*[round(f(y,p,zero_division=0),4) for f in [precision_score,recall_score,f1_score]])
+```
+
+**Expected output (verified locally):**
+
+    threshold 0.8 positive predictions 1 P R F1 1.0 0.3333 0.5
+    threshold 0.5 positive predictions 3 P R F1 0.6667 0.6667 0.6667
+    threshold 0.3 positive predictions 4 P R F1 0.75 1.0 0.8571
+
+Choose a metric based on actual consequence: e.g. missed negative feedback may cost more than extra manual review. A logistic baseline may not understand sarcasm, target aspect, long-distance negation or contextual meaning; multinomial Naive Bayes is another sparse count baseline, and contextual neural encoders can improve some cases at higher compute and deployment cost. Save fitted vectorizer, classifier, labels, threshold, versions and input contract together; monitor label shift, source leakage and coverage.
+
+## 6. Exercises with solutions
+
+**1. Original fixture:** TP=3, FP=1, FN=2 gives $P=3/4$, $R=3/5$, F1 $6/(6+1+2)=2/3$. Adding one false positive lowers precision to $3/5$, leaves recall unchanged and gives F1 $6/10=0.6$.
+
+**2. Imbalance:** 95 positives and five negatives, always predict positive. Accuracy 0.95. Positive F1 $190/(190+5)=0.974359$, negative F1 zero, macro F1 approximately 0.487179. The high accuracy conceals total failure on negatives.
+
+**3. Feature leakage:** fitting vectorizer before cross-validation uses validation term frequencies and possibly vocabulary. **Solution:** wrap vectorizer and classifier in pipeline, cross-validate raw texts with group/chronological splits as appropriate. Transform validation and test only with the corresponding fitted training transform.
+
+**4. Annotation:** `Great display, awful battery` has both sentiments. **Solution:** define whether label refers to overall rating or a specified aspect. If aspect-level, use two separate aspect judgments; do not force a single polarity without a documented policy.
+
+**5. Coding/design:** extend the synthetic lab with a negation slice. **Solution:** assign a `has_negation` flag by a frozen word check for `not` or `never`, compute metrics on slice and complement, report sample counts and no-denominator policy, inspect error texts. For a genuine study use independently authored or licensed evaluation with sufficient examples; do not infer performance from one or two rows.
+
+**Interview:** Why macro F1? Equal weight per class. Why group split? Related rows may share shortcuts. Why is lexical classifier a useful baseline? Fast, inspectable and strong on exact surface cues. Why does sigmoid not guarantee calibrated confidence? Model assumptions and domain shifts can distort probabilities. **Revision:** define labels, separate raw data, fit preprocessing only on train, validate thresholds, inspect actual errors and avoid overstating toy results.
+
+## References
+
+- [Scikit-learn text analytics tutorial](https://scikit-learn.org/stable/tutorial/text_analytics/working_with_text_data.html)
+- [F1 score](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.f1_score.html)
+- [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-text-classification-and-sentiment-analysis-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Precision measures correctness among positive predictions, while recall measures coverage among actual positives. Their harmonic mean simplifies to the count formula after substitution. Compute this separately for each class before averaging for macro F1; averaging precision and recall first is a different calculation.
+
+### Guided mathematical steps
+
+**Step 1.** P is precision: three correct positive predictions among four predicted positives.
+
+$$P=\frac{TP}{TP+FP}=3/4=0.75$$
+
+**Step 2.** R is recall: three detected positives among five actual positives.
+
+$$R=\frac{TP}{TP+FN}=3/5=0.6$$
+
+**Step 3.** For these positive denominators, F1 combines precision and recall through their harmonic mean.
+
+$$F_1=\frac{2TP}{2TP+FP+FN}=6/9=2/3$$
+
+### Solved numerical example
+
+With TP=3, FP=1 and FN=2, precision=0.75, recall=0.6 and F1=6/9, about 0.6667. A majority-class model can have high accuracy while the minority-class recall is zero, motivating per-class reporting.
+
+### Guided teaching lab
+
+With TP three, FP one and FN two, precision 3/4=0.75, recall 3/5=0.6 and F1 6/(6+1+2)=2/3. The tiny classifier fixture checks three outputs and fixed-vocabulary handling; it does not assert those outputs estimate real sentiment quality.
+
+### Assumptions
+
+The document-level label is well-defined and available without using future information. Training and evaluation examples are separated at the actual dependence boundary.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+tp, fp, fn = (3, 1, 2)
+precision = tp / (tp + fp)
+recall = tp / (tp + fn)
+f1 = 2 * tp / (2 * tp + fp + fn)
+assert precision == 0.75 and recall == 0.6
+assert abs(f1 - 2 / 3) < 1e-12
+```
+
+```python
+import numpy as np
+y = np.array([1, 1, 1, 1, 1, 0])
+pred = np.array([1, 1, 1, 0, 0, 1])
+tp = ((y == 1) & (pred == 1)).sum()
+fp = ((y == 0) & (pred == 1)).sum()
+fn = ((y == 1) & (pred == 0)).sum()
+assert (tp, fp, fn) == (3, 1, 2)
+```
 
 ```python
 from sklearn.pipeline import make_pipeline
@@ -77,53 +231,3 @@ pred=model.predict(["good helpful","bad failure","unseenword"])
 assert pred.shape==(3,) and set(pred)<={0,1}
 assert "unseenword" not in model[0].vocabulary_
 ```
-
-## Output interpretation
-The count-based F1 is exact. The pipeline produces valid labels, but its four synthetic training rows do not support claims about sentiment quality or confidence calibration.
-
-## Visualization
-```text
-split raw documents -> fit vectorizer + classifier on train -> validation choices -> frozen test report
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Write a label guide, retain document/source IDs and review disagreements. Report class counts, confusion matrix, macro F1 and practical error costs. Save vectorizer and classifier together.
-
-## Assumptions
-The document-level label is well-defined and available without using future information. Training and evaluation examples are separated at the actual dependence boundary.
-
-## Advantages
-Lexical pipelines are fast, inspectable and CPU-friendly. Coefficients and feature names support targeted error analysis.
-
-## Limitations
-Surface patterns may fail on sarcasm, long context or new domains. Probabilities require calibration checks; ambiguous annotation can dominate measured error.
-
-## Common mistakes
-Deduplicating only after splitting, fitting TF-IDF before cross-validation, using accuracy alone and reporting training predictions as test results can inflate apparent performance.
-
-## Comparison with alternatives
-Naive Bayes is an efficient count baseline; linear logistic models use discriminative weights; neural encoders can exploit contextual representations at higher compute and operational cost.
-
-## Coding exercises
-Create two negation examples with opposite labels and inspect unigram versus bigram features. Answer: a not good bigram can preserve local negation, but two examples cannot establish robust language understanding.
-
-## Mathematical exercises
-For TP=0, FP=0 and FN=5, what is recall? Answer: zero. Precision has a zero denominator, so report the chosen policy rather than silently claiming perfect precision.
-
-## Quiz with answer explanations
-Should a vectorizer be refitted inside each cross-validation training fold? A: yes; B: no. Answer A. Vocabulary and IDF are learned transformations and must not use the validation fold.
-
-## Real-world mini-project
-Build a reproducible text-routing baseline on a documented licensed dataset. Deliver a data card, group-aware split, pipeline artifact, measured evaluation, error slices and a README. Keep the tiny synthetic corpus only as a smoke test.
-
-## Interview questions
-Why macro F1? Answer: it exposes performance across classes with equal class weight. Why preserve source IDs? Answer: they support group splits and diagnose source shortcuts.
-
-## Revision summary
-Define labels, split raw text correctly and fit transformations only on training data. Use simple baselines and error slices before increasing model complexity.
-
-## Further reading
-- [Scikit-learn text tutorial](https://scikit-learn.org/stable/tutorial/text_analytics/working_with_text_data.html).
-- [Scikit-learn F1](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.f1_score.html).

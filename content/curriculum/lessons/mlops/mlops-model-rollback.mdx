@@ -1,49 +1,241 @@
 ---
 id: mlops-model-rollback
-title: "Model rollback: restore a compatible decision package"
+title: "Model rollback"
 status: published
 ---
 
-# Model rollback: restore a compatible decision package
-
-## Introduction
-Rollback routes work back to a previously approved version after a release problem. A model package includes preprocessing, schema and configuration as well as weights. Restoring only an old filename can fail when surrounding contracts changed.
-
-## Learning objectives
-- `mlops-model-rollback-apply`: validate rollback compatibility, preserve prior artifacts and test an atomic local release-reference change.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `mlops-model-serialization`, `mlops-ci-cd-and-deployment`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Model rollback
 
-## Why the concept exists
-Even careful evaluation cannot predict every operational or data issue. A tested restoration path can reduce exposure while the cause is investigated.
+## Restore the compatible decision package, not just the old weights
 
-## Real-world motivation
-A new classifier may load correctly but reject a valid client feature schema. Rolling back to a compatible previous package is safer than editing weights or feature order manually during an incident.
+A new model release produces schema errors for requests that worked yesterday. The fastest safe mitigation may be to restore the last approved compatible version. Rollback means switching future work to a previously approved package and verifying recovery. It is not erasing a commit, editing a coefficient in production or assuming the previous model has better statistical quality. A model package includes preprocessing, artifact, code/runtime, feature and output contracts, thresholds/configuration, and sometimes compatible data migrations. A prior model may no longer be usable if the feature source or consumer contract changed.
 
-## Intuitive explanation
-Keep the previous working kit, not just one spare part. A rollback switches the selected kit and verifies that it works with today's inputs and consumers.
+You will plan rollback before release, check compatibility and readiness, perform an atomic local reference replacement, and verify actual restored predictions. Prerequisites: model serialization and CI/CD. The examples are local simulations and do not change an endpoint or registry.
 
-## Detailed theory
-Define rollback triggers and authority before release. Preserve immutable old artifacts, dependencies and schema contracts. Check feature availability, API compatibility, migrations and output semantics before switching. Atomic routing/reference changes reduce mixed-version states but actual deployment systems have their own consistency behavior. Warmup and readiness tests may be needed before traffic. State-changing predictions or downstream actions cannot always be undone by reverting the model; incident response must address those effects separately. Rollback is an operational mitigation, not proof the old model has better current statistical quality. Keep monitoring after restoration and retain evidence for root-cause analysis.
+## Identify what must be restorable
 
-## Mathematical formulation
-The central invariant is compatibility: selected model schema must match the consumer/feature contract, and the referenced artifact must exist and pass readiness checks. No artificial optimization formula is needed for routing-state restoration.
+| Component | Example incompatibility | Required evidence |
+|---|---|---|
+| Artifact and preprocessing | old scaler unavailable | retained immutable package and trusted digest |
+| Runtime/dependencies | old model format unsupported | tested compatible environment |
+| Feature schema | old feature removed | preserved old feature path or verified adapter |
+| Output contract | old class labels reordered | consumers understand restored outputs |
+| Config and routing | endpoint still points to new | scoped routing change and actual replica checks |
+| Data/schema migration | destructive migration removed old columns | reversible/compatible plan or alternative mitigation |
 
-## Explanation of every symbol
-Current and previous refer to release references, not mutable model contents. A digest identifies an immutable artifact. Atomic here means the demonstrated local pointer file is replaced as one filesystem operation under the local filesystem assumptions.
+Record rollback triggers and authority before rollout. A previous version that once passed a test is not necessarily ready now. Verify the intended package is accessible, approved, compatible with present inputs and consumers, and passes fresh readiness/smoke tests. Keep the failed release immutable for root-cause analysis; don't overwrite it with the previous artifact. If no compatible previous package exists, consider an approved safe fallback, traffic reduction/abstention or roll-forward repair instead of blindly switching.
 
-## Step-by-step derivation
+```text
+incident -> identify live version + freeze evidence
+                    |
+          approved predecessor available?
+                    |
+          schema/runtime/output compatible?
+                    |
+          prepare + load + smoke test
+                    |
+          authorized routing/reference switch
+                    |
+          verify actual version + predictions + health
+                    |
+          downstream remediation + root cause + follow-up
+```
+
+## A compatibility invariant and worked scenario
+
+Let $A$ be the set of available approved immutable packages. A rollback target $r$ must belong to $A$, and its required feature/output/runtime contracts must be compatible with the current serving path. Use Boolean conjunction of observed `approved`, `available`, `feature-compatible`, `output-compatible`, `runtime-compatible`, and `ready` checks. All must be true. Unknown is not a pass. For example, current consumers expect `features-v2`; an old model accepts only `features-v1`. Even if its artifact exists and is approved, rollback fails without a verified compatible v1 input route. Conversely, the old and new models can share `features-v1` while differing in target units; matching one string alone is insufficient in a real system. The toy examples use exact equality of simplified feature/output contract names, not a complete compatibility solver.
+
+### Quantify exposure and recovery without confusing prediction with action
+
+Suppose a bad release serves 200 requests per minute for 4 minutes before traffic is stopped. The maximum observed request count at that stated constant rate is $200\cdot4=800$ requests (actual unique affected decisions require reconciliation). If 10% returned invalid output under supplied counts, $0.1\cdot800=80$ invalid responses. A rollback may stop future invalid responses but cannot automatically reverse 80 downstream notifications/actions. Recovery must reconcile IDs, duplicates and affected users and apply an authorized remediation plan. Do not infer unique affected users from request count alone.
+
+## Python: fail-closed target eligibility
+
+Use locally authored records with simplified feature/output/runtime schema identities and an observed readiness flag. The function returns all reasons rather than hiding a failure behind a generic false result. No real service is queried.
+
+```python
+def rollback_reasons(target, current, available):
+    reasons = []
+    if target.get('approved') is not True:
+        reasons.append('not approved')
+    if target.get('artifact') not in available:
+        reasons.append('artifact unavailable')
+    for field in ('feature_schema', 'output_schema', 'runtime'):
+        if not current.get(field) or target.get(field) != current[field]:
+            reasons.append(f'{field} incompatible')
+    if target.get('ready') is not True:
+        reasons.append('readiness not passed')
+    return reasons
+
+current = dict(feature_schema='features-v2', output_schema='score-v1', runtime='cpu-v1')
+old = dict(artifact='old-digest', approved=True, feature_schema='features-v1',
+           output_schema='score-v1', runtime='cpu-v1', ready=True)
+print('Original target:', rollback_reasons(old, current, {'old-digest'}))
+# Hypothetical record for a separately verified compatible package.
+compatible = dict(old, feature_schema='features-v2')
+print('Compatible target:', rollback_reasons(compatible, current, {'old-digest'}))
+print('Missing artifact:', rollback_reasons(compatible, current, set()))
+print('Missing readiness:', rollback_reasons(dict(compatible, ready=None), current, {'old-digest'}))
+```
+
+**Expected output:**
+
+```text
+Original target: ['feature_schema incompatible']
+Compatible target: []
+Missing artifact: ['artifact unavailable']
+Missing readiness: ['readiness not passed']
+```
+
+Approval, availability, three simplified compatibility checks and readiness are independent. Missing readiness fails even if historical approval exists. The compatible record is hypothetical; changing a field in a dictionary does not make an artifact compatible. In real release control, resolve authentic package metadata and validate any adapter with actual tests. Treat authorization and artifact trust separately. Add an output schema mismatch and observe an additional reason.
+
+## Actual local package/reference simulation
+
+Use a native temporary filesystem. Each package is a small non-executable JSON representation of a linear model. For this exercise old version v1 has $y=2x+1$ and new v2 has $y=3x+1$. Both share the same narrow input and output schema; exact digests of the locally created bytes are held in memory as trusted references. Load only locally authored files, verify digest and schema, smoke-test old predictions on query $x=2$ before switching, atomically replace a pointer in the same directory, and load via that pointer to verify behavior. This is a single-writer local file simulation, not distributed routing or durability evidence. In production validate metadata, use immutable approved references, and implement compare-and-swap/transactional concurrency controls.
+
+```python
+import hashlib
+import json
+import tempfile
+from pathlib import Path
+
+
+def write_package(root, version, weight):
+    data = json.dumps({'version': version, 'schema': 'one-finite-x', 'weight': weight, 'bias': 1.},
+                      sort_keys=True, allow_nan=False).encode()
+    (root / f'{version}.json').write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def load_package(root, version, trusted_hashes):
+    data = (root / f'{version}.json').read_bytes()
+    if hashlib.sha256(data).hexdigest() != trusted_hashes[version]:
+        raise ValueError('artifact integrity failure')
+    model = json.loads(data)
+    if model['schema'] != 'one-finite-x' or model['version'] != version:
+        raise ValueError('incompatible artifact')
+    return model
+
+
+def predict(model, x):
+    return model['weight'] * x + model['bias']
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    hashes = {v: write_package(root, v, w) for v, w in [('v1', 2.), ('v2', 3.)]}
+    pointer = root / 'selected.json'
+    pointer.write_text(json.dumps({'version':'v2'}))
+    selected = json.loads(pointer.read_text())['version']
+    print('Before:', selected, predict(load_package(root, selected, hashes), 2.))
+    prior = load_package(root, 'v1', hashes)
+    if predict(prior, 2.) != 5.:
+        raise ValueError('predecessor smoke failed')
+    pending = root / 'selected.next'
+    pending.write_text(json.dumps({'version':'v1'}))
+    pending.replace(pointer)
+    selected = json.loads(pointer.read_text())['version']
+    print('After:', selected, predict(load_package(root, selected, hashes), 2.))
+    print('Both packages retained:', all((root / f'{v}.json').exists() for v in hashes))
+```
+
+**Expected output:**
+
+```text
+Before: v2 7.0
+After: v1 5.0
+Both packages retained: True
+```
+
+The two locally authored package bytes have independent content digests. `load_package` checks byte integrity against a trusted in-memory record and verifies schema/identity. The smoke test observes v1's known output before changing the pointer. `replace` publishes the complete new pointer as one same-filesystem operation; it does not guarantee cross-filesystem, crash-durable or distributed atomicity. After switching, read the pointer and make a new prediction through its selected package. Both artifacts remain. This lab uses fixed trusted version names and inputs; production requires path/number validation, authenticated metadata, concurrency control, runtime/consumer checks and replica propagation. It does not prove real traffic changed.
+
+## NumPy: restored behavior and decision-level checks
+
+A small parity fixture tests actual numerical behavior rather than a version name. Reference predictions are v1's outputs on x=0,1,2. After restoring, compute predictions from the restored formula and compare shapes/finiteness, score tolerance and decisions. A finite fixture is not universal equivalence, but can catch common errors such as wrong coefficients or ordering.
+
+```python
+import numpy as np
+
+x = np.array([0., 1., 2.])
+reference = np.array([1., 3., 5.])
+restored = 2*x + 1
+wrong = 3*x + 1
+print('Restored scores:', restored.tolist())
+print('Parity:', bool(restored.shape == reference.shape and np.isfinite(restored).all()
+                      and np.allclose(restored, reference, rtol=0, atol=1e-12)))
+print('Wrong package passes:', bool(np.allclose(wrong, reference, rtol=0, atol=1e-12)))
+print('Decision parity:', bool(np.array_equal(restored >= 4, reference >= 4)))
+```
+
+**Expected output:**
+
+```text
+Restored scores: [1.0, 3.0, 5.0]
+Parity: True
+Wrong package passes: False
+Decision parity: True
+```
+
+The vectorized formula uses each feature once. Shape and finite checks matter before numerical closeness; tolerances here suit exact small arithmetic. Threshold 4 produces decisions false,false,true for both reference/restored. In a real classifier compare class order, score and decision agreement around threshold, valid edge cases, schema errors, latency and resource use. Do not infer quality on current data solely from parity with a previous version.
+
+## Runbook: recover and continue investigation
+
+1. Identify the actual affected release, scope and signal; stop further rollout or reduce traffic using approved controls. Freeze logs, artifacts, input/schema versions and timestamps without leaking raw personal data.
+2. Resolve the approved predecessor by immutable identity. Verify provenance, feature availability, runtime, output contract, schema migrations and rollback authority. If no compatible target exists, choose an approved fallback or roll-forward; never guess.
+3. Load/warm the target, check readiness and smoke predictions. Apply routing change via the supported mechanism. In a multi-replica system verify actual version/digest across replicas, account for in-flight requests and stale caches, and avoid uncontrolled mixed-version behavior.
+4. Monitor error, latency, validity and task outcomes. Confirm recovery using measured evidence and explicit time windows. Preserve the failed release for diagnosis. Reconcile downstream decisions, duplicate actions, messages or state writes separately with appropriate authorization.
+5. Document trigger, timestamps, exact before/after identities, tests, operator/reviewer, observed scope and follow-up. Root cause and permanent fix are separate from rollback.
+
+Rollback can reduce exposure quickly when prior state is retained and compatible. It may fail after destructive migrations or removal of old feature sources, and previous models can themselves be stale. Roll-forward may be better for an irreversible state transition; abstention or manual review may be necessary for unsafe decisions. Plan compatible migrations, retention, rollback rehearsals and tested fallback before release. A pointer change is an implementation step, not evidence that the incident is resolved.
+
+## Exercises and solutions
+
+**1. Concept.** Previous model expects feature `balance_30d`; the current pipeline no longer computes it. Solution: do not silently substitute zero or route to the old artifact. Restore a verified compatible feature computation/path or reviewed adapter, test known predictions and freshness, or choose a safe alternative. Old weights alone are not a package.
+
+**2. Numerical.** Release served 120 requests/min for 5 minutes with 2% invalid outputs. Supplied arithmetic: 600 requests, 12 invalid responses if exact fraction applies. Unique affected decisions/users require ID reconciliation; rollback cannot reverse already committed effects.
+
+**3. Coding.** Add a Boolean `rollback_authorized` to the eligibility function. Solution: after approval, add `if target.get('rollback_authorized') is not True: reasons.append('rollback not authorized')`. Test missing, false and true flags on an otherwise compatible target; only the true case has no reasons. A dictionary flag does not establish real authorization, which must be verified by the deployment control plane.
+
+**4. Debug.** Registry points to v1, but half of replicas still respond with v2. Solution: confirm actual process/routing/cache identities, drain or refresh incompatible instances using the supported rollout mechanism, perform smoke and readiness checks, and verify convergence. Do not overwrite v2 to force old behavior or claim success from the registry alone.
+
+**5. Interview.** Can rollback undo a model's prior recommendations or payments? Not automatically. It changes future routing; side effects need separate authorized reconciliation, customer/user communication or compensation as appropriate. Retain decision/version audit evidence and review recovery.
+
+## Mini-project and revision
+
+Create two local versioned JSON packages with explicit feature/output metadata, trusted digests and known smoke fixtures. Simulate a release failure, reject an incompatible/missing predecessor, switch a single-writer local reference to a verified compatible old package, and confirm actual post-switch predictions and package retention. Include a negative parity test and a runbook explaining distributed routing and downstream reconciliation not implemented. Rollback restores a compatible decision package; approval, availability, readiness, actual routing and post-switch recovery are distinct checks.
+
+- [Google SRE release engineering](https://sre.google/sre-book/release-engineering/)
+- [Python pathlib.Path.replace](https://docs.python.org/3/library/pathlib.html#pathlib.Path.replace)
+- [scikit-learn model persistence](https://scikit-learn.org/stable/model_persistence.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-model-rollback-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Identify the failing release and freeze its evidence. Select an approved predecessor and validate compatibility and artifact availability. Prepare it, run a smoke test and update routing through the supported mechanism. Verify actual predictions, version reporting and operational recovery. Record downstream effects and continue diagnosis without overwriting either artifact.
 
-## Solved numerical example
+### Solved numerical example
+
 If current schema is features-v2 and the previous model only accepts features-v1, a simple pointer change is not a valid rollback unless a compatible v1 feature path or adapter is available.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Guided teaching lab
+
+Old artifact model-v1 accepts features-v1. It can restore for a v1 consumer only when the artifact exists. A v2 consumer fails the schema check even with the old model file present. The local pointer example selects v1 while retaining the separate v2 artifact record.
+
+### Assumptions
+
+The prior artifact is retained, accessible and compatible. Local filesystem replacement semantics do not automatically generalize to object stores or distributed routers.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def can_restore(previous,consumer_schema,available):
@@ -54,79 +246,25 @@ assert not can_restore(old,'features-v2',{'model-v1'})
 assert not can_restore(old,'features-v1',set())
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
-baseline=np.array([1.,3.,5.]); restored=np.array([1.,3.,5.])
-np.testing.assert_allclose(restored,baseline,rtol=0,atol=1e-12)
-assert restored.shape==baseline.shape
+baseline = np.array([1.0, 3.0, 5.0])
+restored = np.array([1.0, 3.0, 5.0])
+np.testing.assert_allclose(restored, baseline, rtol=0, atol=1e-12)
+assert restored.shape == baseline.shape
 ```
-
-## Professional library implementation
-A temporary-file example tests a local release pointer. Production routing, remote storage and multi-replica propagation require their own observed tests.
 
 ```python
-import json,tempfile
+import json, tempfile
 from pathlib import Path
 with tempfile.TemporaryDirectory() as tmp:
-    root=Path(tmp); pointer=root/"selected.json"
-    artifacts={"v1":"approved-old","v2":"candidate"}
-    pointer.write_text(json.dumps({"version":"v2"}),encoding="utf-8")
-    pending=root/"selected.next"
-    pending.write_text(json.dumps({"version":"v1"}),encoding="utf-8")
+    root = Path(tmp)
+    pointer = root / 'selected.json'
+    artifacts = {'v1': 'approved-old', 'v2': 'candidate'}
+    pointer.write_text(json.dumps({'version': 'v2'}), encoding='utf-8')
+    pending = root / 'selected.next'
+    pending.write_text(json.dumps({'version': 'v1'}), encoding='utf-8')
     pending.replace(pointer)
-    assert json.loads(pointer.read_text())=={"version":"v1"}
-    assert artifacts["v2"]=="candidate"
+    assert json.loads(pointer.read_text()) == {'version': 'v1'}
+    assert artifacts['v2'] == 'candidate'
 ```
-
-## Output interpretation
-The reference switches without deleting or rewriting either artifact in the simulation. The prediction equality fixture checks expected restored behavior on known inputs only.
-
-## Visualization
-```text
-incident -> approved compatible predecessor -> readiness -> routing/reference switch -> observed recovery -> investigation
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Exercise rollback before incidents and include preprocessing/configuration. Record exact versions and verify all replicas report the intended selection.
-
-## Assumptions
-The prior artifact is retained, accessible and compatible. Local filesystem replacement semantics do not automatically generalize to object stores or distributed routers.
-
-## Advantages
-Prepared restoration can limit operational exposure and preserve evidence for diagnosis.
-
-## Limitations
-Prior models may also be stale, incompatible or statistically degraded. External effects and data migrations may not be reversible.
-
-## Common mistakes
-Overwriting the old artifact, rolling back weights without features, assuming a pointer update reached every replica and treating rollback as root-cause repair conceal unresolved problems.
-
-## Comparison with alternatives
-Rollback restores a known package; roll-forward fixes the new package; traffic reduction or abstention may be safer when no compatible predecessor exists.
-
-## Coding exercises
-Add a readiness result to can_restore. Answer: require an explicit observed pass for the chosen predecessor and reject missing evidence, even if its historical release was approved.
-
-## Mathematical exercises
-Can rollback undo already sent customer actions? Answer: generally no. The model selection changes future decisions; downstream side effects need separate remediation.
-
-## Quiz with answer explanations
-Is an old weight file alone always a complete rollback package? A: yes; B: no. Answer B. Feature, schema, environment and configuration compatibility also matter.
-
-## Real-world mini-project
-Build a local two-version release simulation with schema checks, smoke predictions and atomic reference updates. Deliver incompatible/missing-artifact rejection and a runbook distinguishing the simulation from real deployment rollback.
-
-## Interview questions
-Why immutable artifacts? Answer: old evidence must identify the same bytes. Why observe after rollback? Answer: switching references does not prove service or decision recovery.
-
-## Revision summary
-Rollback restores a compatible package through a tested routing path. Preserve artifacts, verify actual recovery and handle downstream effects separately.
-
-## Further reading
-- [Google SRE release engineering](https://sre.google/sre-book/release-engineering/).
-- [Python pathlib replace](https://docs.python.org/3/library/pathlib.html#pathlib.Path.replace).

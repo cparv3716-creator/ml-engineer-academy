@@ -1,0 +1,494 @@
+---
+id: mathematics-entropy-and-cross-entropy
+title: "Entropy and cross entropy"
+status: published
+---
+
+Required lesson IDs: `mathematics-random-variables-and-probability-distributions`, `mathematics-exponents-and-logarithms`.
+
+# Entropy and cross entropy
+
+## 1. Why accuracy is not enough
+
+Imagine two weather services predict rain. One says 51% and the other 99%. Both would issue the same yes/no prediction using a 50% threshold. If rain does not occur, however, the second forecast was much more confident in the wrong outcome. Accuracy cannot tell these forecasts apart. A useful probability model should report appropriate uncertainty, not merely choose a winning class.
+
+Information theory gives us two quantities that solve related problems. Entropy describes uncertainty in the outcome-generating distribution itself. Cross entropy evaluates a second distribution used to predict the outcomes. The latter is the population version of the log loss used to train many classifiers. We will derive both quantities, see how their difference measures mismatch, and implement the evaluation carefully at zero probabilities.
+
+**Learning objectives:** calculate self-information and entropy in bits or nats; derive binary and multiclass log loss from likelihood; show why predicting the true probabilities minimizes expected log loss; implement a support-aware score; interpret log loss in an ML pipeline.
+
+**Prerequisites:** discrete probability distributions, expectations and logarithms. We will use derivatives once to check a minimum; the intuition and calculation do not require calculus.
+
+## 2. Measuring surprise
+
+An event with probability 1 is guaranteed. Observing it should provide no surprise. An event with probability 0.01 is much more surprising than one with probability 0.5. We want independent event probabilities to multiply but their information to add. A convenient function with these properties is the negative logarithm.
+
+Let $p_i=P(X=i)$ denote the probability of outcome $i$ of a finite random variable $X$, with $k$ possible outcomes, $p_i\ge 0$, and $\sum_{i=1}^k p_i=1$. For $p_i>0$, define self-information
+
+$$
+s(i)=-\log_b p_i.
+$$
+
+The base $b>1$ determines units. Base 2 gives bits, base $e$ gives nats. Unless stated otherwise, subsequent logs are natural. Because $p_i\le1$, $\log p_i\le0$, hence $s(i)\ge0$. Certainty yields $-\log 1=0$. Two independent events of probabilities $a,c>0$ occur together with probability $ac$. The log law gives
+
+$$
+-\log_b(ac)=-\log_b a-\log_b c.
+$$
+
+So the information of their joint occurrence is additive. For example, two fair coin tosses produce heads twice with probability $1/4$; their surprise is $-\log_2(1/4)=2$ bits, one bit per toss. An impossible event has formally infinite surprise but is never observed under that exact distribution.
+
+## 3. Entropy: average surprise
+
+A single event may have unusually high or low surprise. Average over the true outcome distribution:
+
+$$
+H_b(p)=E_p[s(X)]
+$$
+
+$$
+\boxed{H_b(p)=-\sum_{i=1}^{k}p_i\log_b p_i.}
+$$
+
+Here $p$ denotes the whole probability vector; $E_p$ is expectation with respect to it. At zero probability use the continuous convention $0\log_b0=0$ because $\lim_{t\downarrow0}t\log_b t=0$. One proof writes $t=e^{-u}$ so the product becomes $-ue^{-u}/\log b$, tending to zero as $u\to\infty$. Do not directly evaluate `0 * log(0)` on a computer.
+
+### 3.1 Fair and biased coin calculations
+
+For a fair coin $p=(0.5,0.5)$:
+
+$$
+H(p)=-0.5\log0.5-0.5\log0.5
+$$
+
+$$
+=-\log0.5=\log2\approx0.693147\ \text{nats}.
+$$
+
+Divide by $\log2$ to convert to bits: exactly one bit. For a coin with $p=(0.9,0.1)$:
+
+$$
+H(p)=-0.9(-0.105361)-0.1(-2.302585)
+$$
+
+$$
+=0.094825+0.230259=0.325084\ \text{nats}.
+$$
+
+Even though the rare outcome is surprising, it happens only 10% of the time. The expected surprise is lower than for the fair coin. A deterministic coin has zero entropy: $-1\log1+0=0$.
+
+### 3.2 Why binary entropy peaks at one half
+
+For a Bernoulli random variable with success probability $r$, write
+
+$$
+h(r)=-r\log r-(1-r)\log(1-r),\qquad 0<r<1.
+$$
+
+By the product and chain rules,
+
+$$
+h'(r)=-(\log r+1)+\log(1-r)+1
+$$
+
+$$
+=\log\frac{1-r}{r}.
+$$
+
+The derivative vanishes if $1-r=r$, so $r=1/2$. The second derivative is
+
+$$
+h''(r)=-\frac1{1-r}-\frac1r<0.
+$$
+
+It is strictly concave in the interior. Both endpoints have zero entropy, so the unique maximum is $h(1/2)=\log2$. More generally, a uniform distribution over $k$ outcomes has entropy $-k(1/k)\log(1/k)=\log k$, which is the maximum for those outcomes (proved via KL in the next lesson). This bound depends on the number of classes; do not compare raw entropies across different label spaces without acknowledging that.
+
+## 4. Cross entropy: evaluate a forecast
+
+Keep the true probability vector $p$ fixed. A model predicts probabilities $q=(q_1,\ldots,q_k)$ over the same ordered classes. Cross entropy is
+
+$$
+\boxed{H(p,q)=-\sum_{i=1}^k p_i\log q_i.}
+$$
+
+The outside weights are the true frequencies; the logarithms use the model probabilities. If $p_i=0$, that term contributes zero even if $q_i=0$. If $p_i>0$ and $q_i=0$, cross entropy is infinite: the model ruled out an event that can actually happen. Both vectors must be nonnegative and sum to one. Cross entropy is not symmetric, and it is not a distance.
+
+Consider the same fair coin, but forecast $q=(0.9,0.1)$:
+
+$$
+H(p,q)=-0.5\log0.9-0.5\log0.1
+$$
+
+$$
+=0.052680+1.151293=1.203973\ \text{nats}.
+$$
+
+The true entropy was $0.693147$, so the excess is $0.510826$ nats. The excess is nonnegative and equals KL divergence, discussed next. Do not interpret it as accuracy loss or a fraction of errors.
+
+### 4.1 Why the best binary forecast matches reality
+
+Let $p=(r,1-r)$ and $q=(a,1-a)$ with $r,a$ success probabilities, $0<r<1$, $0<a<1$. The expected loss as a function of the forecast is
+
+$$
+C(a)=-r\log a-(1-r)\log(1-a).
+$$
+
+Differentiate with respect to $a$, holding $r$ fixed:
+
+$$
+C'(a)=-\frac r a+\frac{1-r}{1-a}
+$$
+
+$$
+=\frac{-r(1-a)+(1-r)a}{a(1-a)}
+$$
+
+$$
+=\frac{a-r}{a(1-a)}.
+$$
+
+The denominator is positive, so loss decreases for $a<r$ and increases for $a>r$. Thus its unique minimum is $a=r$. Alternatively,
+
+$$
+C''(a)=\frac{r}{a^2}+\frac{1-r}{(1-a)^2}>0.
+$$
+
+At $r=0$ the loss is $-\log(1-a)$ and is minimized at $a=0$; at $r=1$ it is $-\log a$ and is minimized at $a=1$. This is a population property of the log score, not a guarantee that finite-data training produces calibrated predictions. Regularization, limited data, misspecification and distribution shift can all affect calibration.
+
+## 5. Derive the training objective from likelihood
+
+A binary label $y\in\{0,1\}$ is either success or failure. A model with parameter vector $\theta$ outputs a probability $a_\theta(x)$ of success given feature vector $x$. Abbreviate the probability to $a$ for a single observation. For an observed $y$, the Bernoulli probability is
+
+$$
+P_\theta(Y=y\mid x)=a^y(1-a)^{1-y}.
+$$
+
+If $y=1$ the probability is $a$; if $y=0$ it is $1-a$. Take the negative logarithm:
+
+$$
+\ell(y,a)=-\log[a^y(1-a)^{1-y}]
+$$
+
+$$
+\boxed{\ell(y,a)=-y\log a-(1-y)\log(1-a).}
+$$
+
+We assume $0<a<1$ here to avoid ambiguous endpoint expressions; apply the support convention otherwise. For conditionally independent observations $(x_j,y_j)$, $j=1,\ldots,n$, the likelihood is the product of these label probabilities. A log of a product becomes a sum; maximizing likelihood is equivalent to minimizing the negative log likelihood, or its mean:
+
+$$
+J(\theta)=\frac1n\sum_{j=1}^{n}\ell(y_j,a_\theta(x_j)).
+$$
+
+If each observation has one of $k$ classes, encode its label as a one-hot vector $y_j$, with $y_{ji}=1$ for the observed class and zero otherwise. The model supplies $q_{ji}$, the class probability. Then
+
+$$
+\ell_j=-\sum_{i=1}^{k}y_{ji}\log q_{ji}=-\log q_{j,c_j},
+$$
+
+where $c_j$ is the observed class. This loss is dimensionless, in nats, and is the empirical average of predictive surprise. When predictions depend on features it estimates an expectation over pairs $(X,Y)$, not necessarily a single marginal class distribution.
+
+### 5.1 Stable binary log loss from logits
+
+Neural networks often output a logit $z\in\mathbb R$, not a probability. The sigmoid gives $a=1/(1+e^{-z})$. Then
+
+$$
+\log a=z-\log(1+e^z),\qquad \log(1-a)=-\log(1+e^z).
+$$
+
+Substitute in binary log loss:
+
+$$
+\ell(y,z)=-y[z-\log(1+e^z)]+(1-y)\log(1+e^z)
+$$
+
+$$
+=\log(1+e^z)-yz.
+$$
+
+For large positive $z$, computing $e^z$ directly can overflow. Factor $e^z$ for $z\ge0$, and leave the original expression for negative $z$; the two cases combine as
+
+$$
+\boxed{\ell(y,z)=\max(z,0)-yz+\log(1+e^{-|z|}).}
+$$
+
+Here $|z|$ is absolute value. `log1p` computes the small logarithmic correction accurately. This is an algebraically equivalent stable form, not clipping of probabilities. For $z=1000,y=0$, the loss is approximately 1000; for $z=1000,y=1$, approximately zero. If the model rounded its sigmoid to 1 first, direct probability evaluation might produce infinity or an indeterminate product instead.
+
+## 6. Native Python: support-aware exact definitions
+
+**Purpose and requirements.** Native Python; calculate exact finite-distribution scores with explicit support checks.
+
+```python
+from math import log, isclose, inf
+
+def validate(p):
+    if not p or any(not 0 <= x <= 1 for x in p):
+        raise ValueError("Invalid probabilities")
+    if not isclose(sum(p), 1.0, rel_tol=1e-12, abs_tol=1e-12):
+        raise ValueError("Probabilities must sum to one")
+
+def cross_entropy(p, q):
+    validate(p)
+    validate(q)
+    if len(p) != len(q):
+        raise ValueError("Different class counts")
+    total = 0.0
+    for a, b in zip(p, q):
+        if a == 0:
+            continue
+        if b == 0:
+            return inf
+        total -= a * log(b)
+    return total
+
+p = [.5, .5]
+print(f"Entropy: {cross_entropy(p,p):.6f}")
+print(f"Cross entropy: {cross_entropy(p,[.9,.1]):.6f}")
+print(f"Certain entropy: {cross_entropy([1,0],[1,0]):.1f}")
+print("Impossible forecast:", cross_entropy([1,0],[0,1]))
+```
+
+**Expected printed output**
+
+```text
+Entropy: 0.693147
+Cross entropy: 1.203973
+Certain entropy: 0.0
+Impossible forecast: inf
+```
+
+The validator checks probability range and normalization with a small floating-point tolerance. Skip zero true mass before attempting a log. A zero forecast on positive true mass returns positive infinity. Reversing the two input vectors changes the expectation.
+
+## 7. Visual laboratory: intrinsic uncertainty versus mismatch
+
+The left plot will show binary entropy as the true success probability changes. The right plot fixes the true probability at 0.3 while varying the forecast. These are not the same curve: entropy changes the generating distribution, cross entropy changes the prediction only.
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; evaluate the two functions on an interior grid and show entropy endpoints separately.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+r = np.linspace(.001, .999, 999)
+h = -r*np.log(r)-(1-r)*np.log1p(-r)
+c = -.3*np.log(r)-.7*np.log1p(-r)
+fig, ax = plt.subplots(1, 2, figsize=(9, 3.8))
+ax[0].plot(r,h)
+ax[0].scatter([0,.5,1],[0,np.log(2),0],zorder=3)
+ax[0].set(xlabel="True probability", ylabel="Entropy (nats)", title="Intrinsic uncertainty")
+ax[1].plot(r,c)
+ax[1].axvline(.3,linestyle="--",label="True p = 0.3")
+ax[1].set(xlabel="Forecast probability",ylabel="Cross entropy (nats)",title="Predictive mismatch")
+ax[1].legend()
+fig.tight_layout()
+print(f"Minimum forecast on grid: {r[np.argmin(c)]:.3f}")
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Minimum forecast on grid: 0.300
+```
+
+The interior grid avoids taking logs of zero. Entropy peaks at 0.5, while the cross-entropy minimum is at the fixed true probability 0.3. The plot is not a fit; its points are exact formula evaluations up to floating-point rounding. Try setting the true probability to 0.8.
+
+Use the registered entropy experiment. Predict what happens when one of the classes dominates and compare with the balanced case. The widget reports its own units; compare with the same logarithm base when checking your calculation. A split of a dataset into smaller groups does not automatically reduce population uncertainty unless the grouping is informative.
+
+## 8. NumPy: logits without overflow
+
+**Purpose and requirements.** Optional NumPy; compute the stable loss for logits far outside the range of a direct exponential.
+
+```python
+import numpy as np
+z = np.array([-1000., 0., 1000., 1000.])
+y = np.array([1., 1., 0., 1.])
+loss = np.maximum(z,0)-y*z+np.log1p(np.exp(-np.abs(z)))
+print("Stable losses:", np.round(loss,6).tolist())
+print("All finite:", bool(np.isfinite(loss).all()))
+```
+
+**Expected printed output**
+
+```text
+Stable losses: [1000.0, 0.693147, 1000.0, 0.0]
+All finite: True
+```
+
+`np.maximum` and `np.abs` act elementwise; every exponential receives a nonpositive argument. The logit-zero prediction is a fair coin. The very confident correct example rounds to zero, not an exact positive probability of one in real arithmetic. Inputs must be aligned and labels binary.
+
+This example treats every logit-label pair independently. A multiclass implementation should use a stable log-softmax, subtracting a log-sum-exp rather than exponentiating arbitrarily large scores. Keep logits and probabilities distinct when choosing a professional loss API.
+
+## 9. Professional scoring on three classes
+
+**Purpose and requirements.** Optional scikit-learn and NumPy; use bundled Iris class labels to construct probability-scoring demonstrations.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.metrics import log_loss, accuracy_score
+y = load_iris().target
+uniform = np.full((len(y),3),1/3)
+a = np.full_like(uniform,.2)
+b = np.full_like(uniform,.025)
+a[np.arange(len(y)),y] = .6
+b[np.arange(len(y)),y] = .95
+for name, q in [("uniform",uniform),("0.60 true",a),("0.95 true",b)]:
+    print(f"{name}: loss={log_loss(y,q,labels=[0,1,2]):.6f}, accuracy={accuracy_score(y,q.argmax(axis=1)):.3f}")
+```
+
+**Expected printed output**
+
+```text
+uniform: loss=1.098612, accuracy=0.333
+0.60 true: loss=0.510826, accuracy=1.000
+0.95 true: loss=0.051293, accuracy=1.000
+```
+
+The dataset contains 150 measured flowers, 50 per species. The uniform baseline has loss log 3 and ties resolve to the first index. The other two arrays assign larger probability to the known class, deliberately using the answer only for a scoring illustration. Both have perfect illustrative accuracy; the sharper correct forecast scores better. Never use this construction to report a model result.
+
+These are intentionally constructed predictions based on labels, not trained classifiers and not valid estimates of deployment performance. The experiment isolates the effect of probability confidence. To evaluate a real classifier, generate probabilities from features on a held-out set, in the class order expected by the scoring function. Uniform probabilities provide a useful non-learned baseline. Unlike accuracy, log loss distinguishes between forecasts with the same winning classes.
+
+## 10. Engineering decisions and pitfalls
+
+| Issue | Consequence | Better practice |
+| --- | --- | --- |
+| Swapped class columns | A plausible-looking loss for the wrong labels | Use estimator class order explicitly |
+| One-hot labels treated as predicted probabilities | Perfect artificial score | Predictions must come from the model without using test labels |
+| Zero probability on possible label | Infinite theoretical penalty | Train with stable logits; disclose finite evaluation clipping |
+| Class imbalance | A uniform or majority baseline may be misleading | Compare a training-only class-prior baseline and relevant subgroup results |
+| Annotation errors | Confident contradictions can dominate mean loss | Inspect outliers and data quality without silently dropping them |
+| Different log bases | Numerically different values for same forecast | State units and convert by division by $\log 2$ for bits |
+
+Cross entropy is a proper probability score: in expectation its optimum is truthful reporting. It is computationally linear in the number of supplied class probabilities. Brier score (mean squared probability error for binary labels) is another proper score, with bounded penalties for extreme errors. Accuracy answers a decision question. Calibration curves or reliability diagrams assess whether predicted probabilities match observed frequencies across groups. A low entropy model may be confidently wrong; low predicted entropy is not a quality guarantee.
+
+## 11. Practice with worked solutions
+
+### A. Convert units
+
+A four-outcome uniform distribution has what entropy in bits and nats? **Hint:** every outcome has probability $1/4$.
+
+**Solution:** $H_2=-4(1/4)\log_2(1/4)=2$ bits. $H_e=\log4=2\log2\approx1.386294$ nats. The numbers differ, the information is the same.
+
+### B. Determine the effect of confidence
+
+Two forecasts give the observed class probability 0.6 and 0.99 respectively. Calculate their observed log losses. What if the opposite class occurred instead in a binary task? **Hint:** for one observed label, take the negative log of that label probability.
+
+**Solution:** for the original label, $-\log0.6=0.510826$ and $-\log0.99=0.010050$. For the opposite label, use probabilities 0.4 and 0.01: losses $0.916291$ and $4.605170$. Strong confidence rewards correct outcomes and heavily punishes wrong ones.
+
+### C. A certain true outcome
+
+Calculate entropy for $p=(1,0)$ and cross entropy for $q=(0.8,0.2)$. What if $q=(0,1)$?
+
+**Solution:** $H(p)=-1\log1=0$. $H(p,q)=-\log0.8\approx0.223144$. For the second forecast $p_1=1,q_1=0$, the cross entropy is infinite. Zero true mass on the second class contributes no term.
+
+### D. Debug probability arithmetic
+
+A learner uses `sum(q_i * log(p_i))` and calls it cross entropy. Identify both errors.
+
+**Solution:** the expectation must use $p_i$ weights and the surprise must be negative log of $q_i$. Change to `-sum(p_i * log(q_i))` over positive $p_i$, with a separate infinite case when $q_i=0$. Check normalization before scoring.
+
+### E. Coding exercise: score one-hot rows without one-hot arithmetic
+
+Given labels `[0, 2, 1]` and probability rows `[[.7,.2,.1],[.1,.2,.7],[.2,.5,.3]]`, compute mean log loss in native Python. **Hint:** index each row by the corresponding observed label.
+
+**Purpose and requirements.** Native Python solution; index the observed class in each probability row.
+
+```python
+from math import log
+labels = [0,2,1]
+rows = [[.7,.2,.1],[.1,.2,.7],[.2,.5,.3]]
+losses = [-log(row[y]) for row,y in zip(rows,labels)]
+print(f"Mean log loss: {sum(losses)/len(losses):.6f}")
+```
+
+**Expected printed output**
+
+```text
+Mean log loss: 0.468832
+```
+
+The list comprehension selects exactly one probability per observation; validate row sums and nonempty inputs in production. This avoids evaluating log on irrelevant zero-probability columns.
+
+Hand check: correct-label probabilities are 0.7, 0.7, 0.5. Sum negative logs $0.356675+0.356675+0.693147=1.406497$ and divide by three: $0.468832$ nats.
+
+### F. Interview problem: calibration
+
+A classifier is 90% accurate, always reports 99.9% confidence, and has a stationary evaluation distribution. Can you conclude it is calibrated?
+
+**Solution:** no. For the examples given 99.9% predicted confidence, approximately 99.9% should be correct under calibration of confidence; the observed 90% differs substantially if enough independent observations support the comparison. Accuracy alone ignores probabilities. Assess conditional calibration with suitable held-out data and sampling uncertainty; recalibration requires a separate fitting set.
+
+## 12. Revision and reading
+
+Remember the three objects: $p$ describes reality, $q$ describes forecast, and a realized label supplies one observed surprise. Entropy is expected surprise under the same distribution; cross entropy evaluates forecast surprise under reality; empirical log loss averages observed surprises. Use the correct log base, support rules and class order. Train with stable logits rather than accidental rounded probabilities.
+
+- [Stanford information theory lecture notes](https://web.stanford.edu/class/ee376a/)
+- [scikit-learn log loss reference](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.log_loss.html)
+- [NumPy logaddexp reference](https://numpy.org/doc/stable/reference/generated/numpy.logaddexp.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mathematics-entropy-and-cross-entropy-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+For one Bernoulli observation the likelihood is q raised to y times one minus q raised to one minus y. Taking a negative logarithm gives binary cross entropy. Average this expression under a Bernoulli population with success probability p to obtain $-p\log q-(1-p)\log(1-q)$. Differentiating with respect to q gives $-p/q+(1-p)/(1-q)$; zero occurs at q equal to p. The second derivative is positive in the interior, proving a minimum there.
+
+### Guided mathematical steps
+
+**Step 1.** p_i are true outcome probabilities; H is entropy in nats when log is natural.
+
+$$H(p)=-\sum_ip_i\log p_i$$
+
+**Step 2.** Evaluate the fair binary source.
+
+$$H(p)=-2(0.5\log0.5)=\log2\approx0.693147$$
+
+**Step 3.** q_i are forecast probabilities with positive mass on true support; only the log argument changes.
+
+$$H(p,q)=-\sum_ip_i\log q_i$$
+
+**Step 4.** Compute cross entropy for the asymmetric forecast on the fair source.
+
+$$H(p,q)=-0.5\log0.9-0.5\log0.1\approx1.203973$$
+
+**Step 5.** Convert nats to bits using the change-of-base identity.
+
+$$H_{\mathrm{bits}}(p)=H(p)/\log2=1$$
+
+### Solved numerical example
+
+For a fair binary distribution, entropy is $-2(0.5\log0.5)=\log2$, approximately 0.6931 nats or one bit. Predicting q equal to 0.9 instead yields $-0.5\log0.9-0.5\log0.1$, approximately 1.2040 nats. The higher loss reflects overconfidence in the wrong distribution, even though both possible labels are equally common.
+
+### Guided teaching lab
+
+For a fair binary source, each outcome contributes -0.5*log(0.5), totaling log two, about 0.6931 nats. Predicting [0.9,0.1] instead gives about 1.2040 nats. Its common negative outcome is assigned too little probability; overconfidence increases expected loss.
+
+### Assumptions
+
+Probabilities must be nonnegative and normalized. Finite cross entropy requires positive predicted probability wherever the true distribution has positive mass.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+p = np.array([.5, .5])
+q = np.array([.9, .1])
+entropy = -np.sum(p*np.log(p))
+cross_entropy = -np.sum(p*np.log(q))
+np.testing.assert_allclose(entropy, np.log(2.))
+assert cross_entropy > entropy
+np.testing.assert_allclose(cross_entropy, -.5*np.log(.09))
+assert -np.log(.01) > -np.log(.5)
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.metrics import log_loss
+y = load_iris().target
+probabilities = np.full((len(y), 3), 1/3)
+np.testing.assert_allclose(log_loss(y, probabilities), np.log(3.))
+assert probabilities.shape == (150, 3)
+```

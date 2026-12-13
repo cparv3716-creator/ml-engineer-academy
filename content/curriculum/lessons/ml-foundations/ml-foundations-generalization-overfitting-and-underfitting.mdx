@@ -4,57 +4,370 @@ title: "Generalization, overfitting and underfitting"
 status: published
 ---
 
-# Generalization, overfitting and underfitting
-
-## Introduction
-
-Generalization concerns predictions beyond the fitted observations. Underfitting reflects an inadequate learned relationship; overfitting reflects sensitivity to training-specific details that does not transfer.
-
-## Learning objectives
-
-- `ml-foundations-generalization-overfitting-and-underfitting-apply`: construct predictors with equal training fit but different unseen behavior and interpret learning curves
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `ml-foundations-training-validation-and-testing`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Generalization, overfitting and underfitting
 
-## Why the concept exists
+## 1. Learning the rule rather than memorizing the answers
 
-Training error alone cannot determine which function will work on new inputs. Model family, data, fitting and evaluation must be considered together.
+A model predicting delivery duration is trained on past orders. It may predict every past order perfectly if it remembers order IDs and their durations. But tomorrow's order IDs will be new. A useful model must infer relationships that continue to hold for future orders, such as distance, congestion and time of day. Generalization is performance on unseen examples drawn from the population and operating conditions of interest, not merely reproduction of training answers.
 
-## Real-world motivation
+**Learning objectives:** distinguish empirical and population risk; explain how identical training predictions can hide different unseen behavior; interpret training and validation curves; diagnose underfitting, overfitting and distribution change; choose defensible remedies without repeatedly selecting on the test set.
 
-A flexible measurement regression can interpolate a small set of flowers while making implausible predictions between or beyond them. More capacity does not identify which interpolation is biologically useful.
+## 2. Training error and expected unseen error
 
-## Intuitive explanation
+Let $D=\{(x_i,y_i)\}_{i=1}^n$ be training observations, $x_i$ the available features, $y_i$ the target, $f_D$ the model learned from $D$, and $\ell(y,\hat y)$ a nonnegative loss measuring prediction quality. The training risk is
 
-Several curves can pass through the same points. The observations constrain those locations, not every possible location. Assumptions and additional data determine how to extend the curve.
+$$
+\hat R_D(f_D)=\frac1n\sum_{i=1}^n\ell(y_i,f_D(x_i)).
+$$
 
-## Detailed theory
+For a fixed trained model, define population risk under the intended future joint distribution $P$ of $(X,Y)$:
 
-A large train-validation gap can indicate overfitting, but distribution shift or leakage can produce other patterns. High error on both can indicate underfitting, poor optimization, label noise or unsuitable features. Diagnose rather than treating a curve pattern as a proof. Interpolation is not universally bad; its consequences depend on the estimator and data-generating setting.
+$$
+R(f_D)=\mathbb E_{(X,Y)\sim P}[\ell(Y,f_D(X))].
+$$
 
-## Mathematical formulation
+A validation sample $V$ with $m>0$ independent observations from $P$ estimates this quantity via
 
-For training locations $-1,0,1$, let $f(x)=x^2$ and $g(x)=x^2+10x(x^2-1)$. They agree on every training location because the added factor is zero there. Generalization depends on $E[(Y-f(X))^2]$, not just the training sum.
+$$
+\hat R_V(f_D)=\frac1m\sum_{j=1}^m\ell(y_j^{(v)},f_D(x_j^{(v)})).
+$$
 
-## Explanation of every symbol
+If the model is fixed independently of $V$, expectation over validation samples yields
 
-$x$ is a scalar input, f and g candidate functions, X a new random input, Y its target and E the target-distribution expectation. The constant 10 controls an added flexible component invisible at the chosen training points.
+$$
+\mathbb E_V[\hat R_V(f_D)]=\frac1m\sum_{j=1}^m R(f_D)=R(f_D).
+$$
 
-## Step-by-step derivation
+Linearity of expectation justifies the sum. Independence is especially important for ensuring the model did not adapt to the validation labels; independence between observations also matters for uncertainty estimates. Selecting the best among many models on this same validation set can make its score optimistic. An untouched test set is used only after selection is complete. If observations from the same patient, device or time series cross splits, the estimator may instead measure interpolation within a known group rather than deployment to new groups.
+
+The generalization gap is $R(f_D)-\hat R_D(f_D)$; its validation estimate replaces $R$ with $\hat R_V$. Usually a flexible fitted model has an optimistic training score, but the observed gap need not be positive for every finite sample. A small gap with large losses is also not a success.
+
+## 3. Why zero training error is insufficient: a fully worked counterexample
+
+Suppose the true relationship is $f(x)=x^2$. Three training inputs are $-1,0,1$, with targets $1,0,1$. Consider another candidate
+
+$$
+g(x)=x^2+10x(x^2-1).
+$$
+
+At each training input the extra factor $x(x^2-1)$ is zero. Hence both predictors have training squared error zero. At an unseen input $x=1/2$, however,
+
+$$
+f(1/2)=1/4,
+$$
+
+$$
+g(1/2)=1/4+10(1/2)(1/4-1)
+=1/4-15/4=-7/2.
+$$
+
+The error of $g$ is $-7/2-1/4=-15/4$, and its squared loss is
+
+$$
+\boxed{(-15/4)^2=225/16=14.0625}.
+$$
+
+There are infinitely many rules $g_a(x)=x^2+a x(x^2-1)$, indexed by real $a$, with the same training predictions. At $x=1/2$, their squared errors are $(-3a/8)^2$. The data at these three points alone cannot identify $a$. Preference for a simpler or smoother rule is an inductive bias, an assumption introduced by the learning algorithm. It can be useful but is not a proof that the true relationship is smooth or polynomial.
+
+### Native Python calculation
+
+**Purpose and requirements.** Use only native Python; compute the two deterministic rules at training and unseen inputs.
+
+```python
+xs = [-1, 0, 1]
+def f(x):
+    return x*x
+
+def g(x, a=10):
+    return x*x + a*x*(x*x-1)
+
+print('training f:', [f(x) for x in xs])
+print('training g:', [g(x) for x in xs])
+x = 0.5
+print('unseen:', f(x), g(x))
+print('squared loss:', (g(x)-f(x))**2)
+```
+
+**Expected printed output**
+
+```text
+training f: [1, 0, 1]
+training g: [1, 0, 1]
+unseen: 0.25 -3.5
+squared loss: 14.0625
+```
+
+The function `g` has an adjustable coefficient; the extra term vanishes at the training coordinates. The last line squares the unseen error rather than the raw predicted value. Try `a=-4` and compare to Exercise A.
+
+### Visualizing the unseen region
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; plot both rules over the training region and beyond.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+x = np.linspace(-1.2, 1.2, 301)
+z = np.array([-1., 0., 1.])
+plt.figure(figsize=(7, 4))
+plt.plot(x, x**2, label='f(x) = x squared')
+plt.plot(x, x**2 + 10*x*(x**2-1), label='g(x)')
+plt.scatter(z, z**2, c='black', zorder=5, label='Training points')
+plt.axvline(.5, linestyle=':', color='gray', label='Unseen x = 0.5')
+plt.xlabel('Input x')
+plt.ylabel('Prediction')
+plt.legend()
+plt.tight_layout()
+print('At x=0.5: f=0.25, g=-3.5')
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+At x=0.5: f=0.25, g=-3.5
+```
+
+The grid creates coordinates at which the curves are evaluated, not new training data. Black markers show the shared observations. Change 10 to 1 or -4 and predict the difference before rerunning. Do not interpret the y-axis as probability.
+
+The curves coincide at the black training markers and diverge between and beyond them. Extrapolation outside the observed range is particularly uncertain. The plot is a constructed demonstration, not a guarantee that all cubic models overfit.
+
+## 4. Capacity, underfitting and overfitting
+
+Model capacity is the range of relationships a model can express, not simply parameter count. Polynomial degree, tree depth, neural architecture, feature construction, regularization and optimization all affect effective capacity. An extremely restricted model may fail to fit meaningful structure (underfitting). A highly flexible model may adapt to sampling noise or spurious shortcuts (overfitting). More capacity can help with enough representative data, suitable regularization and good optimization; complexity alone is not a diagnosis.
+
+| Typical observation (loss: smaller is better) | Possible interpretation | Next investigation |
+| --- | --- | --- |
+| Training and validation both high | Underfit, optimizer failure, noisy labels or bad features | Compare to baseline; inspect training optimization and data quality |
+| Training low, validation substantially higher | Overfitting or split/distribution mismatch | Verify split, leakage, regularization, training set size |
+| Both low | Promising development result | Check uncertainty, subgroup failures and final untouched test |
+| Validation lower than training | Easier validation sample, regularization/training augmentation, randomness | Compare like-for-like evaluation, inspect distributions |
+
+Underfitting example: the best constant prediction for the three targets above is $\bar y=(1+0+1)/3=2/3$. For squared loss, this follows from minimizing $J(c)=\sum_i(y_i-c)^2/3$: $J'(c)=2(c-2/3)$ and $J''(c)=2>0$. Its MSE is
+
+$$
+\frac{(1-2/3)^2+(0-2/3)^2+(1-2/3)^2}{3}
+=\frac{1/9+4/9+1/9}{3}=\frac29.
+$$
+
+The constant model cannot represent the quadratic relationship even on the training points. Yet a constant predictor is a useful baseline against which to measure improvements.
+
+## 5. Validation curves and learning curves answer different questions
+
+A validation curve changes a hyperparameter at approximately fixed training size. A learning curve changes training size with a fixed training procedure. Neither uses the final test set. In development, average the loss across several folds or representative splits. Each training subset, including preprocessing, must be fitted separately within its fold. When comparing subset sizes, avoid using validation rows for feature scaling or target-dependent preprocessing.
+
+```text
+Validation curve:                    Learning curve:
+loss                                 loss
+  |\          validation              |\       validation
+  | \__     /                         | \___
+  |    \___/                          |     --------
+  |  \_____ training                  |  __/--- training
+  +---------- capacity                +----------- training count
+```
+
+These are schematic patterns rather than universal curve shapes. In practice noisy measurements can be nonmonotonic. A validation gap that shrinks with more examples suggests extra data could help. If both curves plateau at an unacceptable loss, try improved features, hypothesis class or labels. If training loss remains high and optimization is unfinished, improve the optimizer before inferring model bias.
+
+### Controlled polynomial comparison and a genuine learning curve
+
+**Purpose and requirements.** Optional NumPy, Matplotlib and scikit-learn; generate noisy observations and fit each model within development folds.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.model_selection import KFold, cross_validate, learning_curve
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import PolynomialFeatures, StandardScaler
+from sklearn.linear_model import LinearRegression
+rng = np.random.default_rng(12)
+X = rng.uniform(-1, 1, size=(100, 1))
+y = X[:, 0]**2 + rng.normal(0, .15, size=100)
+cv = KFold(n_splits=5, shuffle=True, random_state=7)
+def model(d):
+    if d == 0:
+        from sklearn.dummy import DummyRegressor
+        return DummyRegressor(strategy='mean')
+    return make_pipeline(PolynomialFeatures(d, include_bias=False),
+                         StandardScaler(), LinearRegression())
+degrees = [0, 1, 2, 5, 9]
+train, val = [], []
+for d in degrees:
+    result = cross_validate(model(d), X, y, cv=cv,
+                            scoring='neg_mean_squared_error', return_train_score=True)
+    train.append(-result['train_score'].mean())
+    val.append(-result['test_score'].mean())
+fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+axes[0].plot(degrees, train, 'o-', label='Training')
+axes[0].plot(degrees, val, 'o-', label='Validation')
+axes[0].set(xlabel='Polynomial degree', ylabel='Mean squared error', title='Validation curve')
+for d in [2, 9]:
+    sizes, tr, va = learning_curve(model(d), X, y, cv=cv,
+        train_sizes=[.25, .5, .75, 1.], scoring='neg_mean_squared_error',
+        shuffle=True, random_state=9)
+    axes[1].plot(sizes, -tr.mean(axis=1), 'o--', label=f'Degree {d}: train')
+    axes[1].plot(sizes, -va.mean(axis=1), 'o-', label=f'Degree {d}: val')
+axes[1].set(xlabel='Training count per fold', ylabel='Mean squared error', title='Learning curve')
+axes[1].set_yscale('log')
+for ax in axes:
+    ax.legend(fontsize=8)
+fig.tight_layout()
+print('Degrees:', degrees)
+print('Training counts:', sizes.tolist())
+print('Degree 2 improves on constant:', bool(val[2] < val[0]))
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Degrees: [0, 1, 2, 5, 9]
+Training counts: [20, 40, 60, 80]
+Degree 2 improves on constant: True
+```
+
+`DummyRegressor` is the constant baseline. Polynomial features and scaling are refitted inside each fold. scikit-learn returns negative MSE so we negate it for plotting. `test_score` here is the score of a held-out development fold, not the final test. The right panel uses a log scale to make differences visible; each training size contains enough points for the degree-nine design in this example. Change the noise or repeat seeds; avoid drawing conclusions from tiny samples.
+
+This development-only experiment has known nonlinear signal and independently generated noise. The degree-zero predictor cannot follow the signal. A high-degree polynomial can fit accidental variation; at small sample sizes numerical instability can worsen the problem. The plotted validation curves are noisy estimates, not population error. The learning curve uses independent training subsets within each fold and shows both degree 2 and degree 9. The fixed random seeds make the example reproducible, not representative of every possible draw. Repeat with other seeds and inspect variability; do not repeatedly consult a final test set.
+
+## 6. Real data, real uncertainty
+
+**Purpose and requirements.** Optional scikit-learn; compare constant and polynomial regression models on measured Iris data using identical development folds.
+
+```python
+from sklearn.datasets import load_iris
+from sklearn.model_selection import KFold, cross_val_score
+from sklearn.preprocessing import PolynomialFeatures, StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import LinearRegression
+from sklearn.dummy import DummyRegressor
+X, _ = load_iris(return_X_y=True)
+y = X[:, 1].copy()
+x = X[:, [0]]
+cv = KFold(n_splits=5, shuffle=True, random_state=8)
+models = [('constant', DummyRegressor(strategy='mean'))]
+for d in (1, 5):
+    models.append((f'degree {d}', make_pipeline(
+        PolynomialFeatures(d, include_bias=False), StandardScaler(), LinearRegression())))
+for name, estimator in models:
+    mse = -cross_val_score(estimator, x, y, cv=cv, scoring='neg_mean_squared_error')
+    print(f'{name}: {mse.mean():.3f}')
+```
+
+**Expected printed output**
+
+```text
+constant: 0.190
+degree 1: 0.195
+degree 5: 0.207
+```
+
+The target is sepal width and input is sepal length. The species labels are not used. Each call clones and fits the estimator within each fold; losses are in square centimeters. The example makes no final test-performance claim. Try using petal length as a different feature, but treat that as another development decision.
+
+In these folds the constant baseline wins (0.190 versus 0.195 and 0.207). A degree-5 curve is not inherently bad. The measurement relationship, limited sample size, measurement noise and sampling scheme determine its usefulness. Species information might improve prediction if legitimately available, but then the task changes. These results estimate a measured association, not a causal effect of sepal length on width. Since the same development folds are used to compare degrees, report the selected degree's final performance on separate untouched data in a real evaluation.
+
+## 7. Diagnose the failure before choosing a remedy
+
+When both losses are high, establish whether the training algorithm minimized its stated objective: inspect learning rate, epochs, convergence, scaling and implementation. If optimization is sound, add relevant features, relax excessive regularization or try a more expressive class; noisy or ambiguous labels limit achievable accuracy regardless of capacity. When the training score is excellent but development performance poor, first verify the splitting protocol. A duplicate or group leak often makes the apparent score too good; a changed population may make validation genuinely harder. If the split is sound, use simpler features, stronger appropriate regularization, more representative data, early stopping or augmentation that preserves label semantics.
+
+Distribution change is a separate challenge. Covariate shift means the input distribution changes while the conditional target relationship may stay stable; concept drift changes the target relationship itself. A model can generalize well to IID observations and still fail under concept drift. Monitor data quality, feature coverage and target-based metrics when labels arrive. Compare subgroup and time-specific performance, not only a global mean. A model with good aggregate MSE may still have systematically biased predictions for a rare product category.
+
+## 8. Practice with complete solutions
+
+### Exercise A — Numerical counterexample
+
+**Task.** Find $g_a(1/2)$ and squared error for $a=-4$. Is it possible to distinguish this rule from $f$ using the three original training points?
+
+**Hint.** Substitute $a$ into the extra polynomial factor.
+
+**Solution.** $x(x^2-1)=(1/2)(-3/4)=-3/8$. Thus $g_{-4}(1/2)=1/4+(-4)(-3/8)=7/4$. The error is $7/4-1/4=3/2$ and squared error $9/4=2.25$. All three original training factors vanish, so those targets give no evidence to distinguish these candidates. Collect informative additional inputs or introduce a justified inductive bias.
+
+### Exercise B — Diagnose a curve
+
+**Task.** Model A has training/validation MSE 8/9, B has 2/3, C has 0.1/12. All are evaluated on the same representative development split. What do you choose and investigate?
+
+**Hint.** Compare validation loss first, then the gap and baseline.
+
+**Solution.** B is the best among these on validation (3). A may underfit or optimize poorly; compare to a baseline and verify convergence. C's gap is 11.9, a warning of overfitting or a split mismatch. Inspect high-leverage cases, complexity and feature availability. No one split proves the true performance order; assess fold variability and then finalize one configuration before testing.
+
+### Exercise C — Coding and debugging
+
+**Task.** Modify the controlled comparison to increase sample size from 100 to 200 without changing the validation split design. A colleague instead fits `StandardScaler` on all observations and calls cross-validation on its transformed output. Correct the leakage.
+
+**Hint.** Regenerate a larger independent sample and fit preprocessing in each fold.
+
+**Solution.** Change both sample counts in the data construction consistently (use `size=200` for features and noise). Set `KFold` to the same strategy and compute new learning curves; the larger sample is not the same held-out data, so use independent repeated simulations if estimating the effect of size. Put the scaler inside `make_pipeline(PolynomialFeatures(...), StandardScaler(), LinearRegression())` and pass the entire estimator to `cross_validate`/`learning_curve`. Never fit on the full data before splitting. There is no universal required numeric improvement; low-noise stable estimation usually benefits, but compare the actual new scores.
+
+### Exercise D — Real-world evaluation
+
+**Task.** A churn predictor memorizes customer ID and has good random-row validation performance, but many rows belong to the same customer. How would you evaluate deployment to previously unseen customers?
+
+**Solution.** Remove ID as an arbitrary categorical shortcut unless a justified deployable identity feature is intended; group rows by customer and keep each customer in one fold (`GroupKFold` or a group holdout). Build features only from information available at prediction time; retain a separate future or customer-level test appropriate to the deployment. Evaluate both aggregate and relevant subgroup metrics. If deployment is instead to existing customers at future dates, a time-ordered design with history available at the prediction timestamp is more relevant. The correct split depends on the intended population.
+
+## 9. Interview and revision
+
+- Why doesn't zero training loss prove good learning? Many incompatible functions interpolate the same finite data.
+- Is a train-validation gap always overfitting? No: sample variability, distribution changes and evaluation differences can cause a gap.
+- Why can't one use the test set for early stopping? Its labels would influence the selected model, losing independence for final evaluation.
+- When can a bigger model generalize better? When the data and inductive biases permit learning real signal, possibly with regularization or beneficial implicit optimization bias.
+
+**Key idea:** decide what future distribution matters, use representative development data to tune model capacity, compare with baselines, and protect the test set. Generalization concerns unseen performance; underfitting and overfitting are evidence-based diagnoses, not synonyms for small and large models.
+
+## Further reading
+
+- [scikit-learn: Validation curves and learning curves](https://scikit-learn.org/stable/modules/learning_curve.html)
+- [An Introduction to Statistical Learning](https://www.statlearning.com/) — statistical learning and model assessment.
+- [Understanding Machine Learning: From Theory to Algorithms](https://www.cs.huji.ac.il/~shais/UnderstandingMachineLearning/) — inductive bias and generalization.
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `ml-foundations-generalization-overfitting-and-underfitting-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
 
 At each training location, one factor of $x(x-1)(x+1)$ is zero. Therefore adding any multiple of this product leaves the training predictions unchanged. At an unseen location the product need not vanish. If the true noiseless relationship is the square, the added term becomes prediction error. Squaring it gives a positive loss away from its roots. This constructive counterexample proves that equal training loss cannot identify equal out-of-sample behavior.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** a controls an additional term beyond the declared noiseless target f(x)=x squared.
+
+$$g_a(x)=x^2+ax(x^2-1)$$
+
+**Step 2.** At every training coordinate one factor vanishes, preserving all training predictions.
+
+$$x\in\{-1,0,1\}\Longrightarrow ax(x^2-1)=0$$
+
+**Step 3.** Evaluate the extra term on an unseen coordinate.
+
+$$g_a(1/2)-f(1/2)=a(1/2)(-3/4)=-3a/8$$
+
+**Step 4.** Squared unseen error can grow arbitrarily even though training predictions stay identical.
+
+$$(g_a(1/2)-f(1/2))^2=9a^2/64$$
+
+**Step 5.** Insert the original example’s coefficient.
+
+$$a=10\Longrightarrow9(100)/64=14.0625$$
+
+### Solved numerical example
 
 At x equal to 0.5, f is 0.25. The extra term is $10(0.5)(-0.75)=-3.75$, so g is -3.5. Under the stated noiseless target, squared error of g is $(-3.75)^2=14.0625$, while f has zero. These are exact constructed values, not empirical performance benchmarks.
 
-## Python implementation from scratch
+### Guided teaching lab
 
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+At x=0.5, the base square is 0.25. Extra term 10*0.5*(0.25-1) is minus 3.75, yielding g=-3.5. Against the declared noiseless square target, squared error is 14.0625. All three training predictions still match exactly.
+
+### Assumptions
+
+The exact example declares the noiseless target to be a square. Real-world generalization requires a sampling model, relevant evaluation data and a fixed development procedure.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -68,14 +381,6 @@ np.testing.assert_allclose(f(train), g(train))
 assert f(.5) == .25 and g(.5) == -3.5
 assert (g(.5)-f(.5))**2 == 14.0625
 ```
-
-## NumPy implementation
-
-The NumPy scratch block makes the objective or update explicit. Check shapes before reducing across observations, preserve a separate feature axis, and compare a small hand-computed result before using a larger dataset. Vectorization is an implementation technique, not a different learning principle.
-
-## Professional library implementation
-
-The professional example uses the bundled, measured Iris dataset with fixed choices and no network download. It checks an implementation property rather than promising a predictive score. Dataset availability and deterministic computation do not establish representativeness or causal validity.
 
 ```python
 import numpy as np
@@ -92,69 +397,3 @@ for degree in [1, 5]:
     loss = np.mean((model.predict(X[te, :1])-X[te, 3])**2)
     assert np.isfinite(loss) and loss >= 0
 ```
-
-## Output interpretation
-
-The first block verifies a mathematical non-identifiability example. The second computes real held-out errors without assuming which degree wins or promising a score. Repeated use of that test split for degree selection would change its evaluation role.
-
-## Visualization
-
-Draw the three training points and both candidate curves between them. Mark x equal to one half, where predictions diverge. Learning-curve sketches should show both sample count and error axes, not just an unlabeled train-test gap.
-
-## Practical implications
-
-Inspect learning curves, feature availability, optimizer convergence and data shifts together. Compare simpler baselines and obtain new data when uncertainty comes from insufficient coverage rather than only changing algorithms.
-
-## Assumptions
-
-The exact example declares the noiseless target to be a square. Real-world generalization requires a sampling model, relevant evaluation data and a fixed development procedure.
-
-## Advantages
-
-Constructive counterexamples clarify why independent evaluation is needed. The toy polynomial costs constant arithmetic per scalar; general polynomial feature count can grow combinatorially with feature dimension.
-
-## Limitations
-
-A single split is noisy and may not represent deployment. More regularization can worsen an already biased model. Error gaps alone do not identify a unique cause.
-
-## Common mistakes
-
-Do not call every low training error overfitting. Do not diagnose underfitting without checking optimization and target quality. Do not repeatedly choose complexity using final test outcomes.
-
-## Comparison with alternatives
-
-Regularization constrains solutions; early stopping constrains optimization trajectory; more representative data constrain the function through observations. They address related but distinct causes of poor generalization.
-
-## Coding exercises
-
-Replace coefficient 10 by a parameter a. Answer: unseen error at one half is $(-3a/8)^2$, while all training predictions remain identical for every a.
-
-## Mathematical exercises
-
-What does the constant baseline predict for square targets $(1,0,1)$? Answer: $2/3$, with empirical squared loss $2/9$. It cannot reproduce all three targets because its family is too restrictive.
-
-## Quiz with answer explanations
-
-Do equal training errors imply equal test errors?
-
-A: Yes
-
-B: No
-
-Answer: B. The constructed functions agree at training points but differ elsewhere.
-
-## Real-world mini-project
-
-Plot real training and held-out error against polynomial degree on a fixed Iris measurement task. Document this as development data, then design a fresh final evaluation rather than claiming the best observed degree is unbiased.
-
-## Interview questions
-
-Can more data fix model bias? Answer: it may reveal the bias but a restrictive family may still fail. Why can train-validation gaps mislead? Answer: sampling mismatch and evaluation noise can change them independently of fitting sensitivity.
-
-## Revision summary
-
-Training fit constrains observed locations. Evaluate unseen behavior under explicit assumptions and diagnose capacity, optimization and data issues separately.
-
-## Further reading
-
-- [Scikit-learn user guide](https://scikit-learn.org/stable/user_guide.html)

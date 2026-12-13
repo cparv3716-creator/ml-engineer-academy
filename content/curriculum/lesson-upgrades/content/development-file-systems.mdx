@@ -1,0 +1,293 @@
+---
+id: development-file-systems
+title: "File systems"
+status: published
+---
+
+Required lesson IDs: `development-operating-system-basics`.
+
+# File systems
+
+## Files and directories in an ML workflow
+
+A dataset may live on disk, a configuration may be stored as text, and a trained model may be written as a binary artifact. A filesystem organizes named objects in a hierarchy and exposes operations for reading, creating, and updating them. A good ML project makes input and output locations explicit, preserves raw data, and avoids accidental writes to other projects.
+
+You will learn the difference between a path and its target, relative and absolute paths, text and binary I/O, file discovery, safe overwrite policy and the limits of path containment checks. This lesson builds on operating-system basics.
+
+## Think in paths, not string fragments
+
+```text
+project/
+  data/
+    raw/
+      train.csv
+    processed/
+      features.csv
+  src/
+    prepare.py
+  artifacts/
+    run-01/
+      summary.json
+```
+
+Directories contain names that refer to files or other objects. The path identifies a location; it does not guarantee that the location exists or that you have permission to use it. A file extension is a naming convention, not proof of its contents. A directory named `notes.csv` is still a directory. A file with that extension might contain malformed CSV or unrelated bytes.
+
+An absolute path includes the platform's root; a relative path requires a base, ordinarily the process cwd. POSIX systems use slash-separated paths from `/`. Windows has drive-qualified and UNC forms, and path conventions differ. Use `pathlib.Path` for local native filesystem paths rather than concatenating separators by hand. `Path` objects support the `/` operator to join components; an absolute component can replace the preceding base, so do not blindly join untrusted path components.
+
+Use `exists()` to check existence, `is_file()` to check a regular-file target, and `is_dir()` to check a directory target. These checks usually follow symlinks; results can change before you open the file. A robust program handles the actual I/O exception. Permissions, mounts and case sensitivity depend on the environment.
+
+## Text and binary file operations
+
+Text mode decodes or encodes bytes using a character encoding. Specify UTF-8 for portable controlled text formats; binary mode preserves byte sequences. A CSV parser must still interpret the text structure. A model artifact may be binary and must be loaded with a trusted format and version. Never unpickle an untrusted model file.
+
+The following native program uses a temporary directory so it does not modify your own dataset.
+
+### Create a controlled hierarchy and read text
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython with writable temporary filesystem. Browser virtual files are not equivalent to local disk.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    folder = root / "data"
+    folder.mkdir()
+    target = folder / "notes.txt"
+    target.write_text("café", encoding="utf-8")
+    print("folder:", folder.is_dir())
+    print("file:", target.is_file())
+    print("text:", target.read_text(encoding="utf-8"))
+    print("bytes:", len(target.read_bytes()))
+    print("relative:", target.relative_to(root).as_posix())
+```
+
+**Expected stdout:**
+
+```text
+folder: True
+file: True
+text: café
+bytes: 5
+relative: data/notes.txt
+```
+
+Path joining creates a location; mkdir creates the directory. write_text encodes four code points into five UTF-8 bytes. read_text decodes them. relative_to reports the path within the known root; as_posix normalizes separators for the displayed example. The temporary directory is cleaned after use.
+
+## Overwrite policies and resource lifetime
+
+`Path.write_text` replaces an existing file's content by default. So does opening a text file with mode `w`. Use `x` when you intend to create a new file and reject an existing name. Use `a` only when append behavior is appropriate. A context manager (`with`) closes the handle when the block exits, including on an ordinary exception. This is especially important before moving or deleting files on systems that restrict operations on open handles.
+
+For a production artifact, write to a controlled staging location, validate content, then publish according to a documented replacement policy. Atomic replacement and crash durability are distinct concerns and depend on filesystem behavior and syncing. This lesson does not promise atomic multi-file updates.
+
+### Refuse accidental replacement
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython temporary filesystem.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    target = Path(directory) / "report.txt"
+    with target.open("x", encoding="utf-8") as handle:
+        handle.write("original")
+    try:
+        with target.open("x", encoding="utf-8") as handle:
+            handle.write("replacement")
+    except FileExistsError:
+        print("overwrite refused")
+    print(target.read_text(encoding="utf-8"))
+```
+
+**Expected stdout:**
+
+```text
+overwrite refused
+original
+```
+
+Exclusive creation requests a new file. When the name already exists, it raises FileExistsError; the old content is preserved. The handler does not hide unrelated permission or I/O errors. A production application should report the conflict and choose a new run ID or explicit replacement policy.
+
+## Containment and symlinks: understand the boundary
+
+Suppose a user supplies a relative path for a file within a known input root. Rejecting absolute paths or the literal `..` alone is not always enough. Symbolic links may redirect traversal, and string prefix checks confuse siblings such as `project` and `project-other`. For trusted local teaching inputs, normalize with `resolve()` (which follows existing symlinks) and compare path ancestry with `is_relative_to()`.
+
+```text
+root/                      accepted: root/data/train.csv
+  data/train.csv
+root-other/                not a child of root
+outside.txt                root/../outside.txt escapes root
+```
+
+The example does not open or write the outside candidates. Path checking before opening is not a race-resistant security boundary: another actor can change directories or links between check and use. Untrusted multi-user storage needs a stronger reviewed design, OS access controls and secure file-open semantics. Do not claim this simple check is sufficient to sandbox arbitrary paths.
+
+### Compare normalized path ancestry
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython filesystem; no adversarial symlink or concurrent-race test performed.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    parent = Path(directory).resolve()
+    root = parent / "project"
+    root.mkdir()
+    inside = (root / "data" / "train.csv").resolve()
+    outside = (root / ".." / "outside.txt").resolve()
+    sibling = (parent / "project-other" / "file.csv").resolve()
+    print(inside.is_relative_to(root))
+    print(outside.is_relative_to(root))
+    print(sibling.is_relative_to(root))
+```
+
+**Expected stdout:**
+
+```text
+True
+False
+False
+```
+
+resolve normalizes the paths even when these target files do not exist (the default strict=False permits missing components). The sibling begins with similar text but is not a descendant. Neither outside path is written. Containment checks are about a particular resolved path at a particular moment.
+
+## Discover input files reproducibly
+
+Directory iteration order is not a stable input ordering contract. Use an explicit naming pattern, test that the target is a file, sort by an agreed key, and record the resulting inventory for a run. `glob("*.csv")` searches matching names directly inside one directory; recursive discovery has a different scope. If symlinks are not permitted, reject them explicitly. Parsing is still required to ensure a file actually contains the expected format.
+
+## Practice with full solutions
+
+### 1. Paths and current directory
+
+A script contains `Path("data/train.csv")`. It is launched from `/tmp`, while the file lives in `/home/project/data`. What happens?
+
+**Solution.** The relative path is ordinarily interpreted from `/tmp`, not the script directory. Unless the corresponding file exists there, reading fails. Accept a declared base directory or explicit path argument; validate access when opening. A project-relative convention is useful only when the launcher follows it.
+
+### 2. Discover CSV files, not CSV-named directories
+
+Create a synthetic directory with `a.csv`, `b.txt`, and a directory `folder.csv`. Return sorted names of regular CSV files. For this lab exclude symbolic links.
+
+### Worked deterministic discovery
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython temporary filesystem.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / "a.csv").write_text("x\n1\n", encoding="utf-8")
+    (root / "b.txt").write_text("note", encoding="utf-8")
+    (root / "folder.csv").mkdir()
+    names = sorted(p.name for p in root.glob("*.csv")
+                   if p.is_file() and not p.is_symlink())
+    print(names)
+```
+
+**Expected stdout:**
+
+```text
+['a.csv']
+```
+
+The pattern selects candidate names, while the predicates exclude directories and symbolic links. Sorting establishes a reproducible order. The contents must still be parsed and validated separately.
+
+### 3. Preserve raw input
+
+A preprocessing script overwrites `raw/train.csv` with transformed features. Why is this risky?
+
+**Solution.** It destroys or obscures the original input and may make future runs use already transformed data. Keep raw data immutable according to project policy; write derived features to a separate processed directory or versioned run output. Record input identities, transformation version and output schema. Use safe creation/replacement policy and access permissions rather than trusting only a directory name.
+
+### 4. ML design exercise
+
+Design a file layout for two training runs with the same data but different configuration.
+
+**Solution.** Put controlled inputs in a read-only raw location, code and non-secret config in source control, and each run's derived outputs in its own `artifacts/run-01` and `artifacts/run-02` directories. Record the dataset version, configuration hash or identity, package versions and expected artifact names. Validate output paths and use exclusive creation where accidental overwrite is unacceptable. File existence does not prove valid content; reopen and check schema. Keep actual private datasets and credentials out of Git.
+
+## Interview and revision
+
+- A path names a location; existence, type, permission and valid content are separate checks.
+- Relative paths depend on a base. pathlib joins components using native conventions.
+- Text I/O needs an encoding; binary I/O preserves bytes.
+- Exclusive creation protects against accidental replacement. Context managers close handles.
+- Path ancestry is not a string-prefix relation. A simple resolved check is not an adversarial sandbox.
+- Sort discovered inputs and preserve raw data separately from derived artifacts.
+
+References: [pathlib](https://docs.python.org/3/library/pathlib.html), [open](https://docs.python.org/3/library/functions.html#open), [Python tempfile](https://docs.python.org/3/library/tempfile.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `development-file-systems-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+The path root/data/notes.txt is contained by root, but root/../outside.txt resolves to a sibling location. Counting textual prefix characters cannot establish containment. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+The path root/data/notes.txt is contained by root, but root/../outside.txt resolves to a sibling location. Counting textual prefix characters cannot establish containment.
+
+### Guided teaching lab
+
+The temporary root contains data/notes.txt with explicit UTF-8 content café. Resolving root/../outside.txt reaches a sibling, failing containment. Listing *.csv alone can include a directory named folder.csv, so the exercise also tests is_file and sorts names.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    folder = root / 'data'
+    folder.mkdir()
+    target = folder / 'notes.txt'
+    target.write_text('café', encoding='utf-8')
+    assert target.is_file() and folder.is_dir()
+    assert target.read_text(encoding='utf-8') == 'café'
+    assert target.resolve().is_relative_to(root.resolve())
+```
+
+```python
+# Neither candidate is written; these are path checks only.
+from pathlib import Path
+from tempfile import TemporaryDirectory
+with TemporaryDirectory() as directory:
+    root = Path(directory).resolve()
+    candidate = (root / '..' / 'outside.txt').resolve()
+    assert not candidate.is_relative_to(root)
+    inside = (root / 'input.csv').resolve()
+    assert inside.is_relative_to(root)
+```
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root/"a.csv").write_text("x",encoding="utf-8")
+    (root/"b.txt").write_text("x",encoding="utf-8")
+    (root/"folder.csv").mkdir()
+    names = sorted(p.name for p in root.glob("*.csv") if p.is_file())
+    assert names == ["a.csv"]
+```

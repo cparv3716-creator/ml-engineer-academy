@@ -1,0 +1,270 @@
+---
+id: data-tools-memory-optimization
+title: "Memory optimization"
+status: published
+---
+
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+
+# Memory optimization
+
+A feature table may fit comfortably in a small notebook and fail when it grows to millions of rows. Memory optimization starts by asking where the bytes are spent, then changes representation or processing strategy without silently changing the data's meaning. A smaller table that loses identifiers, missingness or numerical precision is not a successful optimization.
+
+## Learning objectives
+
+- Estimate numeric buffer sizes and distinguish managed DataFrame memory from total process memory.
+- Measure per-column memory before and after representation changes.
+- Select safe integer, nullable, floating and categorical dtypes.
+- Use projection, chunking and database aggregation to reduce working-set size.
+- Verify that an optimization preserves values, missingness and downstream numerical behavior.
+
+Prerequisites: DataFrames, dtype, array sizes and basic aggregation. Pandas and NumPy are required. The examples use synthetic data and no external files or services.
+
+## 1. Count bytes before allocating
+
+Let $n$ be the number of rows, $d$ the number of dense numeric columns with a common dtype and $b$ the bytes per value. The data buffer estimate is
+
+$$
+M=ndb.
+$$
+
+For one million rows and five float64 columns, $M=1000000\cdot5\cdot8=40000000$ bytes (about 38.15 MiB). Replacing them with float32 halves these numeric buffers to 20,000,000 bytes, but the total process does not necessarily halve. Indexes, Python objects, categories, extension masks, intermediate arrays, allocator overhead and other live objects also consume memory.
+
+```text
+process memory
+  data buffers + index + category dictionaries + null masks
+  + temporary arrays + interpreter / library state + other objects
+```
+
+`ndarray.nbytes` measures the data size described by the array, not all process memory. A view can share underlying storage. `DataFrame.memory_usage(deep=True)` estimates pandas-managed memory including deeper object/string information where supported. It is not a peak resident-set measurement and can double-count shared objects in some situations. For production capacity planning measure peak process memory separately under realistic workloads.
+
+## 2. Integer downcasting: verify range and nulls
+
+A signed $w$-bit integer has range $-2^{w-1}$ through $2^{w-1}-1$. For signed int8, that is -128 through 127. Unsigned 8-bit values range from 0 through 255. The sign choice must match the domain. Do not choose int8 merely because most values are small; every accepted value and future value allowed by the schema must fit.
+
+```python
+import numpy as np
+values = np.array([-128,127,200],dtype=np.int64)
+limits = np.iinfo(np.int8)
+fits = (values >= limits.min) & (values <= limits.max)
+print(limits.min, limits.max)
+print(fits.tolist())
+print(values[fits].astype(np.int8).tolist())
+print(values.astype(np.int8).tolist())
+```
+
+Expected output:
+
+```text
+-128 127
+[True, True, False]
+[-128, 127]
+[-128, 127, -56]
+```
+
+The final cast is a deliberately unsafe comparison: 200 wraps to $200-256=-56$. The safe code checks the range before casting and would reject the whole input if all rows must be preserved. `pd.to_numeric(...,downcast='integer')` attempts a smaller suitable integer representation, but still validate domain constraints and test values. Arithmetic after downcasting can overflow too, so choose a safe accumulation dtype.
+
+```python
+import pandas as pd
+values = pd.Series([1,None,3],dtype='Int16')
+print(values.to_string())
+print(str(values.dtype), values.isna().tolist())
+print(values.dropna().tolist())
+```
+
+Expected output:
+
+```text
+0       1
+1    <NA>
+2       3
+Int16 [False, True, False]
+[1, 3]
+```
+
+Nullable pandas integer types use an extension representation supporting missingness. Their overhead differs from plain NumPy int16. A plain integer dtype cannot encode NaN without a separate representation. Never substitute a sentinel such as zero for missing merely to fit a narrower dtype.
+
+## 3. Floating-point precision trade-offs
+
+```python
+import numpy as np
+x = np.array([1.00000001],dtype=np.float64)
+y = x.astype(np.float32)
+print(x.nbytes, y.nbytes)
+print(float(x[0]), float(y[0]))
+print(x[0] == float(y[0]))
+```
+
+Expected output:
+
+```text
+8 4
+1.00000001 1.0
+False
+```
+
+Float32 has fewer significant binary digits, so the tiny increment is rounded away. An acceptable conversion depends on application tolerance. For monetary values requiring exact decimal arithmetic, fixed integer smallest units or a suitable decimal representation can be more appropriate than arbitrary float downcasting. For ML, evaluate numerical error and model outputs before accepting a smaller dtype. Compare both absolute and relative error with meaningful tolerances; a small absolute error near a decision threshold can still change classification.
+
+## 4. Categorical encoding and actual memory measurements
+
+If a string column repeats a small vocabulary, pandas category stores integer codes and a category dictionary. Conceptually, the original sequence `A,B,A,B` can be represented as codes `[0,1,0,1]` plus dictionary `{0:A,1:B}`. Missing categories use a special missing code. This can save memory when distinct values are few relative to rows, but high-cardinality or almost unique strings can make the dictionary expensive.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'label':['cohort-A','cohort-B']*1000,'count':[1,2]*1000})
+before = int(df.memory_usage(deep=True).sum())
+optimized = df.copy()
+optimized['label'] = optimized.label.astype('category')
+optimized['count'] = pd.to_numeric(optimized['count'],downcast='integer')
+after = int(optimized.memory_usage(deep=True).sum())
+print('before bytes:', before)
+print('after bytes:', after)
+print('smaller:', after < before)
+print('dtypes:', str(optimized.label.dtype), str(optimized['count'].dtype))
+print('same values:', optimized.label.astype(str).tolist()==df.label.tolist(),
+      optimized['count'].tolist()==df['count'].tolist())
+print(optimized.head(3).to_string(index=False))
+```
+
+Expected output format: two integer byte estimates, `smaller: True`, dtypes `category int8`, `same values: True True`, then the three-row table below. Exact byte counts depend on pandas, Python and storage implementation. On other implementations re-evaluate the measured `smaller` result rather than assuming a universal saving.
+
+```text
+   label  count
+cohort-A      1
+cohort-B      2
+cohort-A      1
+```
+
+`deep=True` includes deeper string/object estimates. The example checks the original and optimized values before considering the change acceptable. `astype('category')` does not imply a numerical ordering; category codes are internal representations and should not be fed directly to a linear or distance-based model as if arbitrary category numbers were quantitative. If categories are ordered, define the order explicitly. In deployment, unseen categories need a policy and a consistent dictionary; independently inferring categories on train and test may produce different codes.
+
+For illustrative estimates $M_0=100000$ and $M_1=25000$ bytes, the reduction is $(M_0-M_1)/M_0\cdot100=75\%$, and the ratio is $M_0/M_1=4$. These are arithmetic examples, not the measured values above.
+
+## 5. Avoid loading unnecessary data
+
+Projection selects required columns at read time (`read_csv(usecols=...)` or a SQL column list). Predicate pushdown filters rows near the storage engine. Chunking reads a bounded number of rows and processes each chunk instead of retaining the full table. For a global mean, combine chunk sums and counts, not unweighted chunk means.
+
+Suppose a first chunk has 1,3 (sum 4,count 2) and a second has 10 (sum 10,count 1). The global mean is $(4+10)/(2+1)=14/3\approx4.6667$. Averaging chunk means $(2+10)/2=6$ is wrong for unequal chunk sizes.
+
+```python
+from io import StringIO
+import pandas as pd
+source = StringIO('id,x,unused\na,1,q\nb,3,r\nc,10,s\nd,,t\n')
+total = 0.0
+count = 0
+for chunk in pd.read_csv(source,usecols=['x'],chunksize=2):
+    print('chunk:',len(chunk),'known:',int(chunk.x.count()))
+    total += chunk.x.sum()
+    count += int(chunk.x.count())
+print('sum:',total,'count:',count,'mean:',round(total/count,6))
+```
+
+Expected output:
+
+```text
+chunk: 2 known: 2
+chunk: 2 known: 1
+sum: 14.0 count: 3 mean: 4.666667
+```
+
+Only x is loaded; each chunk contributes observed sum and count. An all-missing overall column needs an undefined-mean policy, rather than dividing by zero. Not every statistic combines this easily: exact median or arbitrary joins may require retaining more state, using a database, or an approximate algorithm with documented error. Avoid repeatedly concatenating a growing DataFrame in a loop; collect a manageable set of batches then concatenate once, or process and write incrementally instead of retaining all results.
+
+## 6. Practice and worked solutions
+
+**Conceptual.** Does a 50% reduction in numeric data bytes guarantee 50% less process RAM? No. Other buffers, indexes, masks, temporaries and runtime overhead remain. Measure actual peak memory separately.
+
+**Numerical.** A two-million-row table has three dense int64 columns. Estimate bytes and the same columns as int16. Solution: $2000000\cdot3\cdot8=48000000$ bytes versus $2000000\cdot3\cdot2=12000000$ bytes; 75% reduction for these buffers only. Accept int16 only if values and future contract fit its range.
+
+**Coding.** Select a safe integer dtype for values 0,100,200. Hint: signed int8 is too narrow, unsigned int8 fits if nonnegative is guaranteed. Solution:
+
+```python
+import numpy as np
+values = np.array([0,100,200],dtype=np.int64)
+limits = np.iinfo(np.uint8)
+if not np.all((values>=limits.min)&(values<=limits.max)):
+    raise ValueError('out of range')
+compact = values.astype(np.uint8)
+print(compact.tolist(), compact.nbytes, values.nbytes)
+```
+
+Expected output:
+
+```text
+[0, 100, 200] 3 24
+```
+
+The range check prevents negative or too-large values from wrapping. The three-value buffer shrinks from 24 to 3 bytes. The future schema must also constrain values or the conversion must be checked on every batch.
+
+**Debugging.** Converting a nearly unique customer ID column to category increases memory. Solution: measure the category dictionary plus codes and compare against the original string representation. High cardinality can eliminate expected savings. Preserve exact IDs rather than discarding them to reduce size.
+
+**Applied mini-project.** Run the repeated-label fixture, record actual before/after managed memory, test equality of values and dtypes, then repeat with nearly unique labels. Use the chunking example to compute an observed mean without loading unused columns. Record environment versions and distinguish managed memory from peak memory; don't claim the toy saving proves production capacity.
+
+**Interview.** Why can two equivalent array computations have different peak memory? One may materialize intermediates or copies while another fuses or reduces operations in blocks. Equal final output size does not imply equal live memory throughout execution.
+
+## Revision and references
+
+Estimate data size, measure actual managed memory, check ranges and tolerances, and preserve semantics. Use categories for genuinely repeated labels, projection to avoid unused columns, chunking for bounded working sets, and separate peak-memory profiling for deployment.
+
+- [Pandas memory usage](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.memory_usage.html)
+- [Pandas categorical data](https://pandas.pydata.org/docs/user_guide/categorical.html)
+- [Pandas scaling to large datasets](https://pandas.pydata.org/docs/user_guide/scale.html)
+- [NumPy data types](https://numpy.org/doc/stable/user/basics.types.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-memory-optimization-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+A float64 element uses 8 data bytes; float32 uses 4. Halving element storage does not mean halving process memory, and losing precision can invalidate the desired result. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+A float64 element uses 8 data bytes; float32 uses 4. Halving element storage does not mean halving process memory, and losing precision can invalidate the desired result.
+
+### Guided teaching lab
+
+The label fixture repeats only two category names across two thousand rows. Count values remain one and two after integer downcasting. Signed int8 accepts -128 through 127; the boundary fixture therefore marks [-128,127,200] as [True,True,False]. The small float fixture loses the original 1.00000001 distinction when converted to float32.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+data = pd.DataFrame({"label":["cohort-A","cohort-B"]*1000,"count":[1,2]*1000})
+before = int(data.memory_usage(deep=True).sum())
+optimized = data.copy()
+optimized["label"] = optimized["label"].astype("category")
+optimized["count"] = pd.to_numeric(optimized["count"], downcast="integer")
+after = int(optimized.memory_usage(deep=True).sum())
+assert optimized["label"].astype(str).tolist() == data["label"].tolist()
+assert optimized["count"].tolist() == data["count"].tolist()
+assert after < before
+```
+
+```python
+import pandas as pd, numpy as np
+values = pd.Series([1, None, 3], dtype="Int16")
+assert values.isna().sum() == 1 and values.dropna().tolist() == [1,3]
+x = np.array([1.00000001], dtype=np.float64)
+small = x.astype(np.float32)
+assert small.nbytes < x.nbytes
+assert float(small[0]) != float(x[0])
+```
+
+```python
+import numpy as np
+values = np.array([-128, 127, 200], dtype=np.int64)
+limits = np.iinfo(np.int8)
+fits = (values >= limits.min) & (values <= limits.max)
+assert fits.tolist() == [True,True,False]
+assert values[fits].astype(np.int8).tolist() == [-128,127]
+```

@@ -1,0 +1,278 @@
+---
+id: mlops-ci-cd-and-deployment
+title: "CI/CD and deployment"
+status: published
+---
+
+Required lesson IDs: `mlops-docker-and-containers`, `software-engineering-unit-tests-and-integration-tests`.
+
+# CI/CD and deployment
+
+## A green test is not a deployed model
+
+A developer fixes an input validation bug. At the same time a data scientist trains a new classifier. Both changes could affect production even if the application's API looks identical. Manual deployment makes it easy to skip a compatibility check, accidentally use an older artifact, or declare success before the service can answer requests. Continuous integration (CI) repeatedly integrates proposed code changes and runs defined checks. Continuous delivery produces a tested, releasable package; continuous deployment additionally automates an authorized production release under explicit policies. Continuous training creates fitted candidates from new data; it does not automatically authorize serving them.
+
+Learn to attach evidence to immutable artifacts, design release gates and test failure states, distinguish rollout techniques, and reason quantitatively about canary results. You should understand containers, unit and integration tests, and fitted model packages. All examples simulate local release decisions; nothing modifies a CI provider or a real service.
+
+## A reproducible release sequence
+
+| Stage | Example checks | Output |
+|---|---|---|
+| CI on proposed changes | Lint, unit tests, schema tests, dependency review | Source and test evidence |
+| Build | Approved base/dependencies, trusted model package | Immutable image/package digest |
+| Validate candidate | Data/split provenance, held-out task evaluation, parity | Evidence attached to the exact digest |
+| Staging | Start process, load model, integration/smoke requests | Compatibility and runtime evidence |
+| Authorize | Policy gates, required review, rollback readiness | Explicit release decision |
+| Rollout | Route bounded traffic, observe SLOs and slices | Actual deployment identity and telemetry |
+| Verify/recover | Observe outcomes and stop rules | Continue, pause or roll back |
+
+A unit test checks a small behavior, such as rejecting missing features. An integration test exercises interactions, such as loading a pipeline and serializing a response. A smoke test probes a small set of critical paths in a real target environment. A quality evaluation estimates model behavior on an appropriate evaluation population. These tests are not interchangeable. Liveness means the process is functioning; readiness means it can currently handle traffic; correctness means it produces acceptable decisions. A process can be alive and not ready because its model has not loaded, or ready but predict poorly.
+
+```text
+source + data + config -> build immutable digest D
+                             |
+              unit/schema/reload/eval/staging evidence for D
+                             |
+                       policy + approval
+                             |
+                same D -> small rollout -> observe
+                    |           |             |
+              previous P    stop if failed  expand if approved
+                    +----------- rollback ----+
+```
+
+Build once and promote the same content identity across environments. If you rebuild after approval, even the same Dockerfile/tag can resolve different dependency or base-image bytes. New content requires fresh evidence. Keep production credentials out of untrusted pull-request jobs; validation usually needs read-only access to approved test resources, not production write authority. Scope deployment permissions to a reviewed workflow and protected environment. Do not print secrets or train on unapproved data in CI. Bound training/compute costs and preserve failure diagnostics.
+
+## Mathematics of fail-closed promotion
+
+Let $G$ be the set of mandatory gates, $D$ the digest of the intended artifact, and $p_g(D)$ the observed pass result of gate $g$ for that exact digest. The policy is a conjunction:
+
+$$
+P(D)=\bigwedge_{g\in G}p_g(D).
+$$
+
+A conjunction is true only when every required operand is true. Suppose there are five gates: unit, schema, reload, evaluation and smoke. Results are true, true, unknown, true, true. Represent an unknown mandatory gate as not passed for promotion, so $P(D)=1\land1\land0\land1\land1=0$. Four of five passing is not 80% permission to release. If reload passed against digest A while the intended package is digest B, B's reload evidence is still missing. Boolean gate logic cannot establish that the chosen tests are sufficient; it just enforces the policy consistently.
+
+## Native Python: execute a toy gate and verify evidence identity
+
+The records below are hypothetical observed results, not real CI job results. Each has a gate name, digest and Boolean status. Reject missing, skipped, mixed-identity and duplicate evidence. A real system must authenticate gate results, record timestamp/protocol/producer, and implement authorization; this is the decision logic only.
+
+```python
+REQUIRED = ('unit', 'schema', 'reload', 'evaluation', 'smoke')
+
+
+def gate_decision(digest, records):
+    results = {}
+    for row in records:
+        if row['digest'] != digest:
+            return 'BLOCK: mixed artifact identity'
+        if row['gate'] in results:
+            return 'BLOCK: duplicate gate'
+        results[row['gate']] = row['passed']
+    for gate in REQUIRED:
+        if results.get(gate) is not True:
+            return f'BLOCK: {gate} not passed'
+    return 'ELIGIBLE'
+
+D = 'toy-digest-A'  # symbolic identity for local simulation
+complete = [{'gate': g, 'digest': D, 'passed': True} for g in REQUIRED]
+print(gate_decision(D, complete))
+print(gate_decision(D, [r for r in complete if r['gate'] != 'reload']))
+print(gate_decision(D, complete[:-1] + [dict(complete[-1], passed='skipped')]))
+print(gate_decision(D, complete[:-1] + [dict(complete[-1], digest='toy-digest-B')]))
+```
+
+**Expected output:**
+
+```text
+ELIGIBLE
+BLOCK: reload not passed
+BLOCK: smoke not passed
+BLOCK: mixed artifact identity
+```
+
+The first loop refuses to combine records for different artifact identities or two versions of the same gate. The second checks every required Boolean, rather than checking only values that happen to be present. A string such as `skipped` is not true. The labels are symbolic fixture identities, not actual image digests. Real evidence includes immutable references, freshness/expiry, reviewer identity and a trusted producer. Add a duplicate record to the list; the policy should block.
+
+## Actual local tests: a small but real evidence source
+
+Rather than marking every gate true by hand, run deterministic tests against a narrow prediction contract. The model is a teaching fixture $2x+1$. Use standard-library `unittest` to execute unit checks and capture the result. This creates real local unit evidence for the exact source of the fixture, not image/serving/quality evidence. In a CI process a failing test must cause a nonzero exit status; the final conditional below implements that behavior.
+
+```python
+from math import isfinite
+import unittest
+
+
+def predict(row):
+    if set(row) != {'x'} or type(row['x']) not in (int, float) or not isfinite(row['x']):
+        raise ValueError('invalid schema')
+    score = 2 * row['x'] + 1
+    if not isfinite(score):
+        raise ValueError('invalid score')
+    return score
+
+
+class PredictionTests(unittest.TestCase):
+    def test_score(self):
+        self.assertEqual(predict({'x': 2.}), 5.)
+
+    def test_missing(self):
+        with self.assertRaises(ValueError):
+            predict({})
+
+    def test_nan(self):
+        with self.assertRaises(ValueError):
+            predict({'x': float('nan')})
+
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(PredictionTests)
+result = unittest.TestResult()
+suite.run(result)
+print('Tests run:', result.testsRun)
+print('Unit gate:', result.wasSuccessful())
+print('Deployment evidence: absent')
+if not result.wasSuccessful():
+    raise SystemExit(1)
+```
+
+**Expected output:**
+
+```text
+Tests run: 3
+Unit gate: True
+Deployment evidence: absent
+```
+
+`assertEqual` verifies a known arithmetic output; `assertRaises` verifies intentional error handling. The suite runs actual test methods and records failures/errors. A real test runner such as `python -m unittest discover` or `python -m pytest` reports details; this compact example prints the count and pass state. Change expected score to 6 and rerun: the unit gate is false and process exit status is 1. This deliberate mutation is a learner experiment, not part of the passing cell. Test success still does not establish data, artifact reload, representative evaluation or deployed service readiness.
+
+## Rollout strategies and what they prove
+
+| Strategy | Traffic behavior | Evidence and risks |
+|---|---|---|
+| Shadow | Candidate sees permitted copied requests; incumbent decisions used | Compare outputs/latency, resource/privacy overhead; does not prove impact of acting on candidate |
+| Canary | Route a bounded portion to candidate | Real exposure and outcomes; require safe stop criteria, assignment protocol and comparable groups |
+| Blue-green | Maintain old and new environments, switch routing | Fast routing reversal if both compatible; duplicate resources and migration issues |
+| Rolling update | Gradually replace instances | Mixed-version compatibility, capacity/readiness during replacement |
+
+Define a pre-release stop rule with error, latency and compatibility signals, minimum observation counts and appropriate task-quality follow-up. If labels mature in 30 days, a five-minute canary cannot establish long-term task quality. Decide how to handle incomplete/biased outcome collection and user-impact constraints. Rollback restores compatible code, model, feature/schema/config and routing, not necessarily only weights; side effects may need separate mitigation.
+
+### Worked canary calculation
+
+Suppose 200 valid requests reach the candidate and 1,800 reach the incumbent during a comparable window. Candidate has 8 service failures, incumbent 18. Let $e_c=f_c/n_c$ and $e_b=f_b/n_b$ be failure rates (counts divided by eligible attempts). Then
+
+$$
+e_c=8/200=0.04,\qquad e_b=18/1800=0.01.
+$$
+
+Absolute difference is $0.04-0.01=0.03$, or 3 percentage points. The ratio is 4, but a ratio is undefined if the baseline rate is zero. If policy requires candidate error rate at most 2% with at least 100 observed attempts, the candidate fails. These are supplied teaching counts, not a real benchmark or statistical proof of causality. Assignment, sample sizes, correlated traffic and uncertainty matter. For example, 1 failure in 4 requests gives 25%, but the denominator is too small for the same policy. A missing telemetry window cannot be treated as zero failures.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+attempts = np.array([1800, 200])
+failures = np.array([18, 8])
+rates = failures / attempts
+print('Incumbent/candidate failure rates:', [round(float(x), 2) for x in rates])
+print('Candidate minus incumbent (percentage points):', round(float(100 * (rates[1] - rates[0])), 1))
+print('Candidate passes illustrative gate:', bool(attempts[1] >= 100 and rates[1] <= .02))
+fig, ax = plt.subplots(figsize=(5.8, 3.8))
+bars = ax.bar(['Incumbent (n=1800)', 'Candidate (n=200)'], 100 * rates)
+ax.bar_label(bars, fmt='%.1f%%')
+ax.axhline(2, linestyle='--', label='Illustrative 2% limit')
+ax.set(ylabel='Service failure rate (%)', ylim=(0, 5), title='Supplied canary observations')
+ax.legend()
+plt.tight_layout()
+plt.show()
+```
+
+**Expected output:**
+
+```text
+Incumbent/candidate failure rates: [0.01, 0.04]
+Candidate minus incumbent (percentage points): 3.0
+Candidate passes illustrative gate: False
+```
+
+NumPy divides corresponding counts, not raw failure totals. The baseline had more failures in absolute count because it had nine times as many requests; rate is the relevant metric here. The figure labels both denominators and the threshold. In production, account for traffic composition, uncertainty and repeated looks; a chart does not guarantee fair randomized assignment. Replace attempts with zeros only after adding explicit denominator validation; do not interpret zero division as health.
+
+## Design a CI/CD workflow without changing the repository
+
+For a learner-owned project, use a pipeline provider to run the same reviewed source checks you can reproduce locally. A typical job first checks out an exact commit, installs a reviewed lock, runs unit tests, then builds an immutable package and records its digest. A protected job loads that package in a target-like environment, runs schema, parity and smoke checks, and evaluates a frozen evaluation snapshot. An approval step verifies complete evidence; only a separately authorized job with scoped deployment permission can change routing. After release, record actual live version and monitor. Do not add a real workflow to this curriculum repository.
+
+Store test logs, package identity, code/data/config/environment versions, metrics with protocol and denominators, check statuses, approval and actual rollout results. Distinguish failed/skipped/not run. Avoid repeating a costly training job in every PR; use small deterministic fixtures for source checks and separately scheduled/approved model evaluation. Pin trusted build inputs, scan and review dependencies, and maintain rollback-compatible schema changes (expand/contract migration patterns where appropriate).
+
+## Exercises and solutions
+
+**1. Concept.** Five tests pass on package A, then a new build produces B from the same tag. Solution: approval evidence applies to A's bytes, not B. Promote A unchanged or test B again. Record the immutable digest, platform and model/schema versions.
+
+**2. Numerical.** Canary 3/150 failures, incumbent 4/400. Rates are 2% and 1%, difference 1 percentage point, ratio 2. A policy of at most 2% and at least 100 attempts passes numerically exactly at the boundary, but other mandatory gates and valid sampling remain required.
+
+**3. Debug.** A process health check returns HTTP 200 before loading weights. Solution: use readiness that checks compatible model initialization and required dependencies, a separate liveness check, and a smoke prediction with known schema/output. Prevent traffic until ready; verify actual routing.
+
+**4. Coding.** Add a mandatory `rollback_ready` gate. Solution: extend `REQUIRED` with that string and attach actual rollback readiness evidence for the same release package. The old five-element list returns `BLOCK: rollback_ready not passed`. A skipped or false rollback record still blocks. Only an explicit true recorded after a compatibility/recovery test makes this gate pass.
+
+**5. Interview.** Why not automatically deploy a model after successful retraining? Training only creates fitted state. Quality comparison, data provenance, schema compatibility, serving tests, rollout and rollback evidence are separate. New data may be biased or degraded. CI/CD should enforce a reviewed policy instead of treating job success as model approval.
+
+## Mini-project: a release evidence simulator
+
+Use the unit lab and gate function to create a local evidence file for a synthetic version. Compute a digest of the actual source or model package, attach executed unit results to it, and leave unexecuted gates absent. Confirm the simulator blocks. Create a second explicitly hypothetical complete record and demonstrate eligibility without deployment. Add a canary report with actual denominator arithmetic from supplied synthetic counts, a stop rule and previous compatible package reference. Provide a README explaining what tests still need an actual CI/serving environment. A reviewer should not be able to accidentally interpret a simulated gate as a measured deployment result.
+
+## Revision and references
+
+Continuous integration validates changes; delivery prepares immutable packages; deployment changes real routing. Missing or mismatched gate evidence fails closed. Rollout strategies differ by user exposure and operational cost; verify post-release state and preserve recovery.
+
+- [GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+- [Docker build practices](https://docs.docker.com/build/building/best-practices/)
+- [Google SRE canarying releases](https://sre.google/workbook/canarying-releases/)
+- [Python unittest](https://docs.python.org/3/library/unittest.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-ci-cd-and-deployment-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Define the package identity and required evidence. Execute checks in dependency order, store results against that identity and reject missing/skipped results. Only after all required results are true should the release policy permit routing changes. Observe rollout metrics and use predeclared rollback triggers. Record who or what performed the actual deployment.
+
+### Solved numerical example
+
+Five required checks with four passes and one missing result must not promote. A new artifact digest requires fresh evidence even if its human-readable version name matches a previously approved package.
+
+### Guided teaching lab
+
+The required set contains unit,schema,reload,evaluation,smoke. Five literal True values pass. Removing reload fails the key check. Replacing smoke with the nonempty string skipped still fails because the rule requires is True, not generic truthiness.
+
+### Assumptions
+
+Gate definitions reflect actual risks and test results are attached to the same artifact. Rollout observation windows are long enough for the relevant signals.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+required = {'unit', 'schema', 'reload', 'evaluation', 'smoke'}
+
+def promote(results):
+    return required <= results.keys() and all((results[k] is True for k in required))
+good = {key: True for key in required}
+assert promote(good)
+bad = dict(good)
+bad.pop('reload')
+assert not promote(bad)
+bad = dict(good)
+bad['smoke'] = 'skipped'
+assert not promote(bad)
+```
+
+```python
+# Supplied toy observations illustrate a comparison, not a release benchmark.
+import numpy as np
+canary_errors = np.array([0, 0, 1, 0])
+baseline_errors = np.array([0, 0, 0, 0])
+assert canary_errors.mean() == 0.25 and baseline_errors.mean() == 0.0
+assert len(canary_errors) == len(baseline_errors)
+```

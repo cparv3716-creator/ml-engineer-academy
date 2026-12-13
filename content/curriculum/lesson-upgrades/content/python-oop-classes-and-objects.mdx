@@ -1,0 +1,264 @@
+---
+id: python-oop-classes-and-objects
+title: "OOP, classes and objects"
+status: published
+---
+
+Required lesson IDs: `python-functions`.
+
+# OOP, classes and objects
+
+## Introduction and goals
+
+A streaming statistic has both data and operations: the running sum, the number of observations, an update operation and a way to obtain the current mean. Passing a separate dictionary to every function can work, but if state and behavior belong together, a class can express that relationship. Object-oriented programming (OOP) is a way to organize state, behavior and contracts—not a requirement to turn every operation into a class.
+
+You know functions. Learn classes, instances, `__init__`, `self`, attributes, methods, shared versus instance state, identity and invariants. We implement a running mean and an experiment record without training a model or relying on external packages.
+
+## Classes and instances
+
+A class defines behavior and attribute lookup for objects created from it. Calling `RunningMean()` constructs an instance, then initializes it with `__init__`. The first conventional parameter of an instance method is `self`: accessing `instance.add` produces a bound method, so Python supplies the instance automatically when calling `instance.add(2)`. It is analogous to calling the class's function with the instance as the first argument. `self` is a normal parameter name by convention, not a special keyword.
+
+An instance attribute such as `self.count` belongs to that object. A class attribute belongs to the class and is found through instance lookup when no instance attribute shadows it. Mutable class attributes are a common trap: if a history list is defined in the class body, instances may share it. Initialize per-instance mutable state inside `__init__`. Objects are referenced just like other Python values; assigning `alias = instance` does not copy it. A method can change internal state, so clients should know which methods mutate and which only inspect.
+
+```text
+class RunningMean (methods shared)
+        |                              |
+instance a                          instance b
+ total=8, count=2                   total=0, count=0
+ mean() -> 4                        mean() -> error
+ alias --> a (not a copy)
+```
+
+## State invariant and arithmetic
+
+An invariant is a property that should hold after every public operation. Let S be the sum of accepted observations and c their nonnegative count. Start with S=0,c=0. For a valid new value x:
+
+$$
+S'=S+x,\qquad c'=c+1.
+$$
+
+When c>0, return mean = S/c. If no observations exist, the mean is undefined. For observations 2 and 6, S=8,c=2, so mean 4. Adding 4 produces S'=12,c'=3, mean 4 again. The state uses constant-size fields rather than storing all observations (under a fixed-size numerical model). Floating-point arithmetic introduces rounding, and very large sums may overflow; a production streaming statistic needs an appropriate numerical policy.
+
+Validate input before changing state so a rejected operation leaves the object unchanged. In multithreaded use, the pair of updates also requires synchronization; this simple class is single-threaded.
+
+### Build two independent running means
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+class RunningMean:
+    def __init__(self):
+        self.total = 0.0
+        self.count = 0
+
+    def add(self, value):
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError("finite numeric value required")
+        new_total = self.total + value
+        if not math.isfinite(new_total):
+            raise ValueError("total would overflow")
+        self.total = new_total
+        self.count += 1
+
+    def mean(self):
+        if self.count == 0:
+            raise ValueError("no observations")
+        return self.total / self.count
+
+a, b = RunningMean(), RunningMean()
+a.add(2)
+a.add(6)
+print(a.total, a.count, a.mean(), b.count)
+alias = a
+alias.add(4)
+print(a.count, a.mean())
+try:
+    a.add(float("nan"))
+except ValueError as error:
+    print(error)
+print(a.count, a.mean())
+```
+
+**Expected stdout:**
+
+```text
+8.0 2 4.0 0
+3 4.0
+finite numeric value required
+3 4.0
+```
+
+`__init__` initializes each object separately. `add` checks the input and prospective sum before either state field changes. `mean` checks count before division. a and b are different instances; alias refers to a. The invalid value raises an exception and leaves count/mean unchanged. The numeric contract assumes ordinary finite numbers, not arbitrarily huge Python integers that fail float conversion.
+
+## Standard library: lightweight records with dataclasses
+
+A dataclass reduces boilerplate for named data fields. It generates initialization and useful representation/equality behavior unless configured otherwise. `field(default_factory=list)` calls the factory for every instance; it avoids shared mutable defaults. A dataclass is not a runtime type validator. Use explicit validation or a suitable schema when receiving external input.
+
+### Experiment records with separate histories
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from dataclasses import dataclass, field
+
+@dataclass
+class Experiment:
+    name: str
+    losses: list[float] = field(default_factory=list)
+
+a = Experiment("a")
+b = Experiment("b")
+a.losses.append(0.2)
+print(a)
+print(b)
+print(a.losses is b.losses)
+```
+
+**Expected stdout:**
+
+```text
+Experiment(name='a', losses=[0.2])
+Experiment(name='b', losses=[])
+False
+```
+
+The decorator creates an initializer using the annotated fields. Each call to the default factory creates a fresh list, which is why b remains empty. Type annotations describe intended types but do not automatically reject wrong values. A plain function and dictionary may be simpler for stateless operations.
+
+## Practice and worked solutions
+
+1. If a and b refer to one object and a method changes it, what does b observe? Solution: the changed state, because both names reference the same instance. To get independence, construct a new instance and define a state-copy policy.
+2. Numerical: a running mean observes 3,9,0. Solution: S=12,c=3, mean=4. Zero is accepted and increases count; skipping it would give 6. No observations should raise a clear error, not return zero.
+3. Debug `class Run: history=[]`. Solution: this defines one shared class list. Replace it with `def __init__(self): self.history=[]`. Create two instances and append only to the first; inspect both.
+4. **ML mini-project:** a bounded progress counter must never go below zero or above its capacity. A rejected increment must leave state unchanged. Define accepted values as positive integer capacity and nonnegative integer increments (zero allowed). Hint: calculate candidate first.
+
+### Worked bounded counter
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+class Progress:
+    def __init__(self, capacity):
+        if type(capacity) is not int or capacity <= 0:
+            raise ValueError("positive capacity required")
+        self.capacity = capacity
+        self.count = 0
+
+    def add(self, amount):
+        if type(amount) is not int or amount < 0 or self.count + amount > self.capacity:
+            raise ValueError("increment outside capacity")
+        self.count += amount
+
+p = Progress(4)
+p.add(3)
+p.add(0)
+try:
+    p.add(2)
+except ValueError as error:
+    print(error)
+print(p.count, p.capacity)
+p.add(1)
+print(p.count)
+```
+
+**Expected stdout:**
+
+```text
+increment outside capacity
+3 4
+4
+```
+
+The invariant is `0 <= count <= capacity`. The candidate check prevents over-capacity changes; a rejected call leaves 3 untouched, and adding 1 reaches the inclusive bound. In this introductory class clients can still assign public attributes directly; encapsulation in the next lesson addresses accidental bypasses.
+
+5. **Interview:** when should you use a function rather than a class? Solution: when the operation depends only on explicit arguments and has no coherent lifetime/state, a function is often simpler. Use classes for meaningful stateful behavior or stable interfaces, not merely to wrap a single calculation.
+
+## Revision and references
+
+Classes define behavior, instances carry their own state, and bound methods receive self. Initialize mutable state per instance, preserve invariants before mutation, distinguish aliases from copies, and use dataclasses for simple named records. OOP does not automatically provide validation, persistence or thread safety.
+
+- [Python classes](https://docs.python.org/3/tutorial/classes.html)
+- [dataclasses](https://docs.python.org/3/library/dataclasses.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-oop-classes-and-objects-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+The total of 2 and 6 is 8; with count 2, the mean is 8/2 = 4. Adding 4 changes total to 12 and count to 3, preserving mean 4. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+The total of 2 and 6 is 8; with count 2, the mean is 8/2 = 4. Adding 4 changes total to 12 and count to 3, preserving mean 4.
+
+### Guided teaching lab
+
+After construction a has (total=0,count=0), as does b. Adding two then six changes a to (2,1), then (8,2), giving mean four. alias.add(4) changes the same a to (12,3), still mean four. b remains at count zero and cannot yet compute a mean.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+class RunningMean:
+
+    def __init__(self):
+        self.total = 0.0
+        self.count = 0
+
+    def add(self, value):
+        self.total += value
+        self.count += 1
+
+    def mean(self):
+        if self.count == 0:
+            raise ValueError('no observations')
+        return self.total / self.count
+a, b = (RunningMean(), RunningMean())
+a.add(2)
+a.add(6)
+assert a.mean() == 4 and b.count == 0
+alias = a
+alias.add(4)
+assert a.count == 3 and a.mean() == 4
+```
+
+```python
+from dataclasses import dataclass, field
+@dataclass
+class Experiment:
+    name: str
+    losses: list[float] = field(default_factory=list)
+a, b = Experiment("a"), Experiment("b")
+a.losses.append(0.2)
+assert a.losses == [0.2] and b.losses == []
+```
+
+```python
+class Counter:
+
+    def __init__(self):
+        self.value = 0
+
+    def add(self, amount):
+        if amount < 0:
+            raise ValueError('nonnegative amount required')
+        self.value += amount
+c = Counter()
+c.add(3)
+try:
+    c.add(-2)
+except ValueError:
+    pass
+assert c.value == 3
+```

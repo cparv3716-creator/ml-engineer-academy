@@ -1,0 +1,240 @@
+---
+id: eda-data-types-and-dataset-understanding
+title: "Data types and dataset understanding"
+status: published
+---
+
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+
+# Data types and dataset understanding
+
+Exploratory data analysis (EDA) begins before calculating a mean or drawing a chart. First ask what a row represents, where the measurements came from, and what each field means. A correct-looking calculation on the wrong unit of observation can mislead an entire model. This lesson builds an auditable dataset profile using small synthetic session records.
+
+## Learning objectives
+
+- Identify the observational grain, entity keys, event keys and target.
+- Distinguish storage dtype from semantic type: nominal, ordinal, discrete, continuous, timestamp and identifier.
+- Inspect shape, ranges, categories and key multiplicity with pandas.
+- Create a data dictionary and document sampling and prediction-time availability.
+
+Prerequisites: DataFrames and basic arithmetic. Examples require pandas. Every example uses a self-contained synthetic fixture.
+
+## 1. What does one row represent?
+
+| session | learner | minutes |
+|---|---|---:|
+| s1 | 001 | 10 |
+| s2 | 001 | 20 |
+| s3 | 002 | 15 |
+
+The grain is one session per row. Session IDs should be unique; learner IDs can repeat because one learner can have several sessions. The total duration is 45 minutes. If there are N=3 sessions and U=2 unique learners, average sessions per observed learner is $N/U=3/2=1.5$. The mean duration per session is $45/3=15$ minutes. Total duration per observed learner averages $45/2=22.5$ minutes. These answer different questions. Neither describes all learners in a population if unobserved learners are absent.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'session':['s1','s2','s3'],'learner':['001','001','002'],'minutes':[10,20,15]})
+print('Shape:',df.shape)
+print('Unique sessions:',df.session.nunique())
+print('Unique learners:',df.learner.nunique())
+print('Total minutes:',df.minutes.sum())
+print('Minutes/session:',df.minutes.mean())
+print('Minutes/learner:',df.groupby('learner').minutes.sum().mean())
+print(df.groupby('learner').minutes.agg(['size','sum']).to_string())
+```
+
+Expected output:
+
+```text
+Shape: (3, 3)
+Unique sessions: 3
+Unique learners: 2
+Total minutes: 45
+Minutes/session: 15.0
+Minutes/learner: 22.5
+         size  sum
+learner           
+001         2   30
+002         1   15
+```
+
+Grouping first changes the grain from sessions to learners. A row-level average weights prolific learners more heavily. To estimate an average of individual learner-level mean session durations, first calculate the mean per learner, then average those means; that is yet another estimand. Repeated entities also matter for validation: a random row split might put sessions of one learner in train and test.
+
+## 2. Semantic type is not storage type
+
+| Semantic type | Example | Meaningful operation |
+|---|---|---|
+| Identifier | student 001 | equality, joins, uniqueness |
+| Nominal category | region A/B | frequency, distinct values |
+| Ordinal category | low, medium, high | order, rank, median if meaningful |
+| Discrete quantitative | count of attempts | sum, counts, mean with units |
+| Continuous quantitative | duration in minutes | distances, means, quantiles |
+| Timestamp | event time UTC | temporal order, intervals |
+| Boolean | submitted? | counts, fractions |
+
+Integer storage does not prove quantitative meaning. Averaging student IDs is meaningless. An ordinal variable has an order but the gap low-to-medium need not equal medium-to-high. Even a numeric measurement can be an integer-rounded observation of a continuous quantity. Document units: a value of 60 can mean seconds or minutes. A date may be stored as a string; parse it only under a declared timezone and date-format policy.
+
+```python
+import pandas as pd
+levels = ['low','high','medium']
+frame = pd.DataFrame({'level':pd.Categorical(levels,categories=['low','medium','high'],ordered=True)})
+print('Lexical:',sorted(levels))
+print('Declared order:',frame.sort_values('level').level.tolist())
+print('Ordered category:',frame.level.cat.ordered)
+```
+
+Expected output:
+
+```text
+Lexical: ['high', 'low', 'medium']
+Declared order: ['low', 'medium', 'high']
+Ordered category: True
+```
+
+Declaring the order allows appropriate sorting. Category codes are internal labels; their integer spacing does not establish equal intervals. For a predictive model, choose an encoding consistent with the variable and model. Never silently impose ordinal order on arbitrary labels.
+
+## 3. Build a preliminary profile
+
+Inspect `shape`, `head`, `dtypes`, `isna().sum()`, `nunique`, range or frequency tables and key checks together. Dtypes can reveal parsing issues but not semantic correctness. Sample values can uncover leading-zero IDs, invalid sentinel codes and unexpected categories. Include the count of missing values separately; by default `nunique` excludes missing values.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'event':['e1','e2','e3'],'entity':['001','001','002'],'minutes':[10,None,15],'region':['A','A','B']})
+for column in df:
+    print(column,'known distinct',df[column].nunique(),'missing',int(df[column].isna().sum()))
+print('Event unique:',df.event.is_unique)
+print('Entity multiplicity:',df.groupby('entity').size().to_dict())
+print('Duration range:',df.minutes.min(),df.minutes.max())
+```
+
+Expected output:
+
+```text
+event known distinct 3 missing 0
+entity known distinct 2 missing 0
+minutes known distinct 2 missing 1
+region known distinct 2 missing 0
+Event unique: True
+Entity multiplicity: {'001': 2, '002': 1}
+Duration range: 10.0 15.0
+```
+
+The observed range excludes the unknown duration. It does not prove the true range is [10,15] or that a missing duration was zero. An automated profile can flag high cardinality or missingness but cannot decide whether those patterns are valid. Compare with source documentation, collection process and domain owner expectations.
+
+## 4. Time, targets and availability
+
+A timestamp can describe when an event happened, when it was recorded, when it became available, or when a label was updated. Distinguish those fields explicitly. A variable that describes the future target may be valid in a retrospective report but unavailable at prediction time.
+
+```text
+Event occurs ---- record ingested ---- prediction cutoff ---- future outcome
+                  available?           use only eligible        label later
+```
+
+If predicting whether a learner completes the next session, total completed sessions through the prediction cutoff could be valid; completion status of the next session is the target, not a feature. The final outcome timestamp may be available only after prediction. Time-zone conversion does not change which instant occurred, but it may change calendar-day reporting. Document the prediction task and data availability before feature selection.
+
+A data dictionary for the fixture might be:
+
+| Field | Semantic type and unit | Required? | Rule/availability |
+|---|---|---|---|
+| session | event identifier | yes | unique, assigned at recording |
+| learner | entity identifier | yes | repeatable, pseudonymous text |
+| minutes | numeric minutes | optional | nonnegative; null=unobserved |
+| event_time | UTC instant | yes | when session occurred |
+| recorded_time | UTC instant | yes | when record became available |
+| completed_next | binary target | after follow-up | never a prediction input |
+
+These are example rules, not claims about a real dataset. Add source system, encoding, accepted values, update frequency, inclusion/exclusion criteria, sampling window, missing codes, owner and privacy classification for important fields. Explicitly distinguish what you know from assumptions requiring confirmation.
+
+## 5. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Write the unit next to each denominator: sessions, learners, or learner-level averages. In the key exercise, test event identifiers for uniqueness but count repeated entity identifiers separately.
+
+**Conceptual.** Is learner ID 001 necessarily an integer quantity? No; it is a label. Arithmetic on identifiers is meaningless and leading zeros may matter. Keep it as a string unless the domain says otherwise.
+
+**Numerical.** Four sessions have durations 5,15,20 for learner A and 40 for B. Mean per session $(5+15+20+40)/4=20$. Average learner total is $(40+40)/2=40$. Mean of each learner's mean session duration is $(40/3+40)/2=80/3\approx26.67$. All three differ in unit/weighting.
+
+**Coding.** Validate event uniqueness but report entity repetition without rejecting it.
+
+```python
+import pandas as pd
+f = pd.DataFrame({'event':['e1','e2'],'entity':['u1','u1']})
+print('Valid unique event key:',f.event.notna().all() and f.event.is_unique)
+print('Rows per entity:',f.groupby('entity').size().to_dict())
+```
+
+Expected output:
+
+```text
+Valid unique event key: True
+Rows per entity: {'u1': 2}
+```
+
+**Debugging.** A dataset stores a region code as integer and a correlation report ranks it against a target. The numerical ordering is arbitrary. Instead analyze counts and target summaries per category, and choose a nominal encoding for modeling. Verify sample sizes and leakage separately.
+
+**Applied.** Before modeling from an approved event table, prepare a one-page provenance and grain summary, data dictionary, shape and key checks, missingness profile, range/category checks and availability timeline. Ask the source owner to confirm ambiguous units and sentinel codes. Report sampling limitations; no amount of profiling proves a dataset represents the intended population.
+
+**Interview.** What is the difference between event grain and entity grain? Event grain describes each measurement/action; entity grain describes one row per person/device/account. Aggregating or joining changes the grain and can change weighting, independence assumptions and valid split strategy.
+
+## References
+
+[Pandas basic functionality](https://pandas.pydata.org/docs/user_guide/basics.html), [categorical data](https://pandas.pydata.org/docs/user_guide/categorical.html), [NIST EDA handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `eda-data-types-and-dataset-understanding-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Three sessions and two distinct learners imply 1.5 sessions per observed learner on average. Dividing total 45 minutes by sessions gives 15; dividing by learners gives 22.5, a different question. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Guided mathematical steps
+
+**Step 1.** m denotes minutes; three event rows define the per-session denominator.
+
+$$\bar m_{\mathrm{session}}=(10+20+15)/3=15$$
+
+**Step 2.** Two distinct learners define a different denominator and interpretation.
+
+$$m_{\mathrm{per\ learner}}=45/2=22.5$$
+
+### Solved numerical example
+
+Three sessions and two distinct learners imply 1.5 sessions per observed learner on average. Dividing total 45 minutes by sessions gives 15; dividing by learners gives 22.5, a different question.
+
+### Guided teaching lab
+
+Rows s1,s2,s3 belong to learners 001,001,002 and contain ten, twenty and fifteen minutes. That is three sessions, two learners and forty-five minutes. Mean duration per session is fifteen; total minutes per observed learner is 22.5. Dropping repeated learners would erase a valid session.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+data = pd.DataFrame({"session":["s1","s2","s3"],"learner":["001","001","002"],"minutes":[10,20,15]})
+assert data.shape == (3,3)
+assert data["session"].is_unique
+assert data["learner"].nunique() == 2
+assert data["learner"].duplicated().sum() == 1
+assert data["minutes"].sum() == 45
+```
+
+```python
+import pandas as pd
+frame = pd.DataFrame({"level":pd.Categorical(["low","high","medium"], categories=["low","medium","high"], ordered=True)})
+assert frame.sort_values("level")["level"].tolist() == ["low","medium","high"]
+assert frame["level"].cat.ordered
+```
+
+```python
+import pandas as pd
+frame = pd.DataFrame({"event":["e1","e2"],"entity":["u1","u1"]})
+assert frame["event"].is_unique
+assert frame.groupby("entity").size().to_dict() == {"u1":2}
+```

@@ -1,0 +1,297 @@
+---
+id: preprocessing-log-box-cox-and-yeo-johnson-transformations
+title: "Log, Box-Cox and Yeo-Johnson transformations"
+status: published
+---
+
+Required lesson IDs: `mathematics-exponents-and-logarithms`, `evaluation-train-validation-test-splitting`.
+
+# Log, Box-Cox and Yeo-Johnson transformations
+
+Some features grow multiplicatively rather than additively: revenue, response latency, population, or concentration. A few large values can dominate a linear scale. A nonlinear power transformation can compress large values or change the shape of a marginal distribution. It is not the same as standardization, which shifts and rescales without changing shape. The appropriate transform depends on domain, model and validation evidence.
+
+## Learning objectives
+
+- Explain logarithms as multiplicative-to-additive transformations and check domains.
+- Derive Box-Cox's continuous limit at power zero and use both Yeo-Johnson branches.
+- Fit and invert power transforms using training data only.
+- Explain why inverse-transforming a target prediction can fail to recover the original-scale mean.
+
+**Prerequisites:** Exponents and logarithms; train, validation and test splitting. We use natural logarithms $\log=\ln$ and power parameter $\lambda$. All code is independent. Domain and units are part of the feature specification.
+
+## Logarithmic transformations
+
+For $x>0$, $z=\log x$ and $x=e^z$. The logarithm satisfies $\log(ab)=\log a+\log b$ for positive $a,b$, so equal multiplicative ratios become equal differences. For example, $\log4-\log2=\log(4/2)=\log2$ and $\log8-\log4=\log2$. Large positive values are compressed relative to small ones. For nonnegative counts, $\log(1+x)$ is often useful because zero maps to zero; its inverse is $e^z-1$. Mathematically `log1p` is defined for $x>-1$, but that domain alone does not justify applying it to arbitrary signed measurements. Near zero, `log1p` and `expm1` avoid cancellation from computing `log(1+x)` or `exp(z)-1` directly. A shift such as adding 1 is unit-dependent and must be meaningful for the measurement; do not add a test-dependent constant merely to satisfy positivity.
+
+```python
+from math import log, log1p, expm1
+print('Equal log differences:', round(log(4) - log(2), 6), round(log(8) - log(4), 6))
+print('Count transform:', [round(log1p(v), 6) for v in [0, 1, 3]])
+print('Inverse:', round(expm1(log1p(3)), 6))
+try:
+    log(0)
+except ValueError:
+    print('Log of zero is outside its real domain')
+```
+
+Expected output:
+
+```text
+Equal log differences: 0.693147 0.693147
+Count transform: [0.0, 0.693147, 1.386294]
+Inverse: 3.0
+Log of zero is outside its real domain
+```
+
+The last exception is intentionally caught. With NumPy, invalid real logs can instead yield `nan` or `-inf` with warnings, so validate domain explicitly before transforming.
+
+## Box-Cox transformation and its zero-power limit
+
+Box-Cox is defined for strictly positive $x$:
+
+$$B_\lambda(x)=\begin{cases}(x^\lambda-1)/\lambda,&\lambda\ne0,\\\log x,&\lambda=0.\end{cases}$$
+
+To justify the zero-power branch, use $x^\lambda=e^{\lambda\log x}$. For a fixed positive $x$, set $t=\lambda\log x$. Taylor expansion $e^t=1+t+O(t^2)$ gives
+
+$$\frac{e^{\lambda\log x}-1}{\lambda}=\frac{\lambda\log x+O(\lambda^2)}{\lambda}$$
+
+$$=\log x+O(\lambda)\longrightarrow\log x.$$
+
+This is continuity in the power parameter, not a numerical instruction to divide by zero. At $\lambda=1$, $B_1(x)=x-1$. Its derivative with respect to $x$ is $x^{\lambda-1}>0$ (at zero power $1/x>0$), so the transform is strictly increasing over its domain. For nonzero power, the inverse is $(1+\lambda z)^{1/\lambda}$ when $1+\lambda z>0$; at zero use $e^z$. Arbitrary transformed-space predictions outside that image may not have a real valid inverse.
+
+### Estimate the power
+
+A common Box-Cox fitting criterion assumes transformed observations are independent normal draws with an estimated mean and variance. With $n$ positive observations and $v_\lambda=n^{-1}\sum_i(B_\lambda(x_i)-\overline B_\lambda)^2$, the profile log likelihood up to constants is
+
+$$\ell(\lambda)=-\frac n2\log v_\lambda+(\lambda-1)\sum_i\log x_i.$$
+
+The second term is the change-of-variables Jacobian: $\log|dB_\lambda/dx|=(\lambda-1)\log x$. Optimizing only transformed variance would ignore the volume change. The criterion is a model-based choice, not proof of Gaussian marginals or normal regression residuals. Fit power inside each training fold; constant or nearly constant columns can make optimization ill-defined.
+
+### NumPy and SciPy: stable Box-Cox computation
+
+```python
+import numpy as np
+from scipy.special import boxcox
+from scipy.special import inv_boxcox
+def manual_boxcox(x, power):
+    x = np.asarray(x, dtype=float)
+    if not np.isfinite(x).all() or np.any(x <= 0):
+        raise ValueError('Positive finite inputs required')
+    return np.log(x) if power == 0 else np.expm1(power * np.log(x)) / power
+x = [1., 2., 4.]
+for power in [1., 0., 1e-7]:
+    z = manual_boxcox(x, power)
+    print(power, np.round(z, 6).tolist(), bool(np.allclose(z, boxcox(x, power))))
+print('Inverse:', np.round(inv_boxcox(manual_boxcox(x, .5), .5), 6).tolist())
+```
+
+Expected output:
+
+```text
+1.0 [0.0, 1.0, 3.0] True
+0.0 [0.0, 0.693147, 1.386294] True
+1e-07 [0.0, 0.693147, 1.386294] True
+Inverse: [1.0, 2.0, 4.0]
+```
+
+The branch at exactly zero uses log, and `expm1` improves numerical precision at small nonzero power. The library comparison checks the independent implementation. For positive inputs [1,2,4], power 0 gives [0, log 2, 2 log 2]. Power 0.5 gives $2(\sqrt x-1)$, so at 4 it equals 2; inverse $(1+0.5\cdot2)^2=4$.
+
+## Yeo-Johnson: extend to signed values
+
+Yeo-Johnson handles real-valued inputs by separate branches:
+
+$$Y_\lambda(x)=\begin{cases}((x+1)^\lambda-1)/\lambda,&x\ge0,\lambda\ne0,\\\log(1+x),&x\ge0,\lambda=0,\\-((1-x)^{2-\lambda}-1)/(2-\lambda),&x<0,\lambda\ne2,\\-\log(1-x),&x<0,\lambda=2.\end{cases}$$
+
+For the nonnegative branch, $x+1>0$; for the negative branch, $1-x>0$. The limits at powers 0 and 2 follow from the same Box-Cox exponential argument, applied with exponents $\lambda$ and $2-\lambda$. At $x=0$, the nonnegative branch gives zero and the negative branch approaches zero. Derivatives with respect to $x$ are $(1+x)^{\lambda-1}$ for nonnegative values and $(1-x)^{1-\lambda}$ for negative values; both are positive, both approach 1 at zero. At $\lambda=1$ both branches reduce to $x$. At $x=-2,\lambda=0$, negative branch $-(3^2-1)/2=-4$; at $x=2,\lambda=0$, positive branch $\log3\approx1.099$. Yeo-Johnson permits signs but still changes distribution and potentially relative distances.
+
+```python
+from math import log1p, expm1
+from scipy.stats import yeojohnson
+def yj(x, power):
+    if x >= 0:
+        return log1p(x) if power == 0 else expm1(power * log1p(x)) / power
+    q = 2 - power
+    return -log1p(-x) if q == 0 else -expm1(q * log1p(-x)) / q
+values = [-2., 0., 2.]
+for power in [0, 1, 2]:
+    ours = [yj(x, power) for x in values]
+    import numpy as np
+    print(power, np.round(ours, 3).tolist(), bool(np.allclose(ours, yeojohnson(values, lmbda=power))))
+```
+
+Expected output:
+
+```text
+0 [-4.0, 0.0, 1.099] True
+1 [-2.0, 0.0, 2.0] True
+2 [-1.099, 0.0, 4.0] True
+```
+
+Note that the sign of the negative branch is essential: dropping it would reverse the intended order and create a discontinuous interpretation.
+
+## Fit a professional transformer on measured training data
+
+All four Iris measurements are positive, permitting either transform in this fixture. Some applications include zeros or negatives; Box-Cox would then be invalid. Scikit-learn's `PowerTransformer` defaults to an additional standardization of transformed columns; set `standardize=False` if you need the unstandardized power outputs. Both the fitted powers and any scaling state must be reused in inference.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import PowerTransformer
+X, y = load_iris(return_X_y=True)
+train, test = train_test_split(X, test_size=0.2, random_state=7, stratify=y)
+for method in ['box-cox', 'yeo-johnson']:
+    t = PowerTransformer(method=method, standardize=True).fit(train)
+    z = t.transform(test)
+    recovered = t.inverse_transform(z)
+    print(method, 'powers:', t.lambdas_.shape, 'test:', z.shape,
+          'round trip:', bool(np.allclose(test, recovered, atol=1e-8)))
+```
+
+Expected output:
+
+```text
+box-cox powers: (4,) test: (30, 4) round trip: True
+yeo-johnson powers: (4,) test: (30, 4) round trip: True
+```
+
+`fit` optimizes a power for each training column. The round-trip verifies this fixture's implementation and valid inverse, not whether the transform improves predictions. Inspect histograms and residuals, and compare pipeline performance with the untransformed baseline. When using one-hot features or constant columns, select appropriate continuous features rather than blindly applying the transform to every column.
+
+### Visualize how the logarithm compresses a right tail
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import matplotlib.pyplot as plt
+rng = np.random.default_rng(7)
+x = rng.lognormal(mean=1, sigma=1, size=500)
+z = np.log(x)
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.4))
+axes[0].hist(x, bins=25); axes[0].set(xlabel='Original value', ylabel='Count', title='Positive skew')
+axes[1].hist(z, bins=25); axes[1].set(xlabel='Natural log value', ylabel='Count', title='Log-transformed')
+fig.tight_layout()
+print('Counts:', len(x), len(z), 'finite:', bool(np.isfinite(z).all()))
+plt.show()
+```
+
+Expected output:
+
+```text
+Counts: 500 500 finite: True
+```
+
+This synthetic lognormal sample is specifically generated by exponentiating normal draws, so a log makes the underlying normal sample visible. Real data need not behave this way. Axis units change; histogram counts remain counts and the bin widths are different.
+
+## When the transformed variable is the target
+
+For a model predicting $\log Y$ under squared loss, its population-optimal prediction is $m(x)=E[\log Y\mid X=x]$. Exponentiating gives $e^{m(x)}$, a conditional geometric mean, not generally $E[Y\mid X=x]$. By Jensen's inequality, for positive $Y$ and finite expectations, $E[e^{\log Y}\mid X]\ge e^{E[\log Y\mid X]}$. Equality requires no conditional variation (under strict convexity). Example: equally likely outcomes 1 and 9. The log mean is $(\log1+\log9)/2=\log3$; inverse gives 3. Original mean is 5. If conditional log errors are Gaussian with variance $\sigma^2$, original conditional mean is $e^{m+\sigma^2/2}$ under that assumption. Heteroskedasticity or nonnormal errors need other corrections, e.g. estimated smearing from suitable training residuals. Evaluate predictions in the units and loss relevant to the task. `TransformedTargetRegressor` handles the inverse transformation, not automatic bias correction.
+
+## Exercises and solutions
+
+**Hints before checking the worked solutions:** Choose the correct transform branch using the sign and power parameter. In the log-difference task, compare ratios of successive values, not their additive differences; check positivity before taking a logarithm.
+
+**Calculation.** Box-Cox $\lambda=1/2,x=9$: $2(3-1)=4$. Inverse $(1+4/2)^2=9$. Yeo-Johnson $\lambda=1,x=-5$ gives −5.
+
+**Coding.** Compare log differences for a doubling at two scales.
+
+```python
+import numpy as np
+pairs = np.array([[2., 4.], [4., 8.]])
+print(np.round(np.diff(np.log(pairs), axis=1).ravel(), 6).tolist())
+```
+
+Expected output:
+
+```text
+[0.693147, 0.693147]
+```
+
+**Debugging.** A Box-Cox model fits after adding `-test.min()+1` to test features. This both leaks and changes the training definition. Use the same justified training-domain transform for all rows, reject invalid inputs or choose a suitable signed transform.
+
+**Application.** For a latency prediction task, compare original and transformed feature pipelines under a time-aware split; monitor zeros, measurement units and tail errors. A power transform that helps central prediction may degrade the rare slow requests that matter most.
+
+**Interview.** Can a normal-looking feature distribution establish normally distributed regression residuals? No; conditional residual distribution depends on the model and relationships among variables, not marginal shape alone.
+
+## Revision and references
+
+Log compresses multiplicative scales; Box-Cox requires positive values and has a log limit at zero power. Yeo-Johnson handles real inputs with signed branches. Fit power and any standardization on training only; check inverse domains and target-scale bias.
+
+- [SciPy Box-Cox](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.boxcox.html).
+- [SciPy Yeo-Johnson](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.yeojohnson.html).
+- [Scikit-learn PowerTransformer](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.PowerTransformer.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `preprocessing-log-box-cox-and-yeo-johnson-transformations-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Write $x^\lambda=\exp(\lambda\log x)$. Near zero power, exponential expansion gives $1+\lambda\log x+O(\lambda^2)$. Subtract one and divide by lambda, leaving log x plus a vanishing term. This justifies the zero-power Box-Cox branch. Yeo-Johnson applies a shifted positive-base construction on either side of zero so the domain extends to all real x; substituting lambda one gives x on both branches.
+
+### Guided mathematical steps
+
+**Step 1.** T is the Box-Cox transform and lambda its power; positive input is required.
+
+$$T_\lambda(x)=(x^\lambda-1)/\lambda,\quad x>0,\ \lambda\ne0$$
+
+**Step 2.** Express the power through an exponential to inspect small lambda.
+
+$$x^\lambda=e^{\lambda\log x}$$
+
+**Step 3.** For fixed positive x, use the first-order exponential expansion as lambda tends to zero.
+
+$$e^{\lambda\log x}=1+\lambda\log x+O(\lambda^2)$$
+
+**Step 4.** Cancel lambda in the expansion and take the limit, justifying the log branch.
+
+$$\lim_{\lambda\to0}T_\lambda(x)=\log x$$
+
+**Step 5.** Evaluate the power-one branch componentwise on the positive fixture.
+
+$$T_1(1,2,4)=(0,1,3)$$
+
+### Solved numerical example
+
+For positive values $(1,2,4)$, Box-Cox at power one gives $(0,1,3)$, while power zero gives $(0,\log2,2\log2)$. At power one, Yeo-Johnson returns the original value for both -2 and 2. Different branches must agree with these sanity checks.
+
+### Guided teaching lab
+
+For [1,2,4], power one Box-Cox gives [0,1,3]; power zero gives [0,log2,2log2]. Log gaps from two to four and four to eight are both log two. At power one Yeo-Johnson is identity for both negative and positive values.
+
+### Assumptions
+
+Box-Cox inputs must be positive; arbitrary shifting changes the transformation and interpretation. A fitted likelihood-based power choice makes distributional assumptions that need not match downstream prediction goals.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+def box_cox(x, power):
+    x = np.asarray(x, dtype=float)
+    if np.any(x <= 0):
+        raise ValueError('Box-Cox requires positive values')
+    return np.log(x) if power == 0 else np.expm1(power*np.log(x))/power
+x = np.array([1., 2., 4.])
+np.testing.assert_allclose(box_cox(x, 1.), [0., 1., 3.])
+np.testing.assert_allclose(box_cox(x, 0.), [0., np.log(2), 2*np.log(2)])
+np.testing.assert_allclose(box_cox(x, 1e-7), np.log(x), atol=1e-6)
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import PowerTransformer
+X = load_iris().data
+for method in ['box-cox', 'yeo-johnson']:
+    transformer = PowerTransformer(method=method).fit(X[:100])
+    transformed = transformer.transform(X[100:])
+    np.testing.assert_allclose(transformer.inverse_transform(transformed), X[100:], atol=1e-8)
+    assert transformer.lambdas_.shape == (4,)
+```

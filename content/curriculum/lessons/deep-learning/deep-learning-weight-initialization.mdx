@@ -1,49 +1,252 @@
 ---
 id: deep-learning-weight-initialization
-title: "Weight initialization: symmetry and variance propagation"
+title: "Weight initialization"
 status: published
 ---
 
-# Weight initialization: symmetry and variance propagation
-
-## Introduction
-Initial weights determine the starting signal and gradient scales. Identical hidden units can remain indistinguishable, while poorly scaled random weights can make activations explode or vanish before learning begins.
-
-## Learning objectives
-- `deep-learning-weight-initialization-apply`: derive a fan-in variance rule, distinguish Xavier and He initialization and test layerwise signal scale.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `deep-learning-backpropagation-and-chain-rule`, `deep-learning-loss-functions`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Weight initialization
 
-## Why the concept exists
-An optimizer cannot reliably learn useful representations if every layer erases the signal or produces enormous values. Initialization aims to keep information and derivatives at workable scales while breaking symmetry between units.
+## 1. Why learning depends on the starting point
 
-## Real-world motivation
-When a deep classifier produces identical outputs for every input, examine its activations before changing the optimizer. An initialization check can identify a scaling problem before spending hours on training.
+Imagine a ten-layer neural network whose first layer produces useful values but whose next nine layers multiply them into numbers close to zero. Its final prediction barely depends on the input. Backpropagation may likewise carry tiny gradients. At the opposite extreme, enormous intermediate values can cause overflow or unstable updates. Weight initialization chooses the starting parameters so neurons can begin learning distinct features at manageable numerical scales.
 
-## Intuitive explanation
-Each neuron adds many contributions. Increasing the number of inputs increases the variability of that sum, so each individual weight should usually become smaller as fan-in grows. ReLU then removes about half of a symmetric signal, motivating an extra variance factor.
+You will explain hidden-unit symmetry, derive fan-in and fan-out rules, compare Xavier and He initialization, and measure forward and backward signal scales across depth. Review backpropagation, activation functions, expectation and variance. The experiment below has randomly initialized, untrained layers; it does not claim any accuracy result.
 
-## Detailed theory
-The derivation uses approximately independent, zero-mean weights and input components with common second moments. It is a design heuristic, not a guarantee for correlated real activations. Xavier balances input and output widths; He targets rectified layers using fan-in. Zero biases do not make random hidden weights symmetric. Initializing every hidden weight to zero does: units see the same values and receive matching gradients. A final output layer may have different task-specific initialization requirements. Normalization and residual paths modify signal propagation and must be considered together.
+## 2. Symmetry: why not initialize every hidden weight to zero?
 
-## Mathematical formulation
-For $z=\sum_{j=1}^{d}w_jx_j$, the variance is approximately $d\operatorname{Var}(w)\operatorname{Var}(x)$ under the stated independence and zero-mean assumptions. Xavier normal uses $\operatorname{Var}(w)=2/(d+h)$; He normal uses $2/d$ for ReLU fan-in scaling.
+Let hidden unit $j$ receive input $x$ and compute $h_j=f(w_j^Tx+b_j)$, where $f$ is an activation. Suppose two hidden units have identical incoming weights and biases, and identical corresponding outgoing weights. They produce equal activations for every input. Since their outgoing contributions are interchangeable, their corresponding gradients are also equal. A deterministic gradient update preserves this equality. More formally, the model and loss are invariant to exchanging the two units; at a symmetric parameter point, their derivatives are equal wherever differentiable. Training cannot make the two units specialize under identical deterministic updates unless another source breaks the symmetry.
 
-## Explanation of every symbol
-d is fan-in, h fan-out, w a random weight, x an input component and z a preactivation. Var denotes variance. The He argument tracks the second moment after rectification; the ReLU output is not itself zero-mean, so variance and second moment must not be casually interchanged.
+With all-zero weights and ReLU, using derivative zero at the origin may even prevent gradients from reaching earlier layers. Random independent weights break equality between units. Zero biases alongside distinct random weights do not create that symmetry. Some special architectures deliberately initialize an output or residual branch to zero while other paths already break symmetry; this is not a recommendation to initialize every layer identically.
 
-## Step-by-step derivation
+## 3. Derive a scale rule from second moments
+
+Consider a neuron with $d$ input features (fan-in):
+
+$$
+z=\sum_{j=1}^{d}w_jx_j.
+$$
+
+Assume zero bias, independent zero-mean weights $w_j$ with common variance $s^2$, independent of input components $x_j$, and common input second moment $q=E[x_j^2]$. The inputs need not be centered for this second-moment calculation. We consider an ensemble of random initial weights and inputs. Since weights have mean zero, $E[z]=0$. Expand the square:
+
+$$
+E[z^2]=\sum_j E[w_j^2x_j^2]+2\sum_{j<k}E[w_jw_kx_jx_k].
+$$
+
+The cross terms vanish under the independent zero-mean weight assumptions, even if input coordinates themselves are correlated. Independence of each weight and input gives $E[w_j^2x_j^2]=s^2q$. Thus
+
+$$
+E[z^2]=ds^2q.
+$$
+
+Because $E[z]=0$, this equals the variance of $z$ under the ensemble assumptions. Choosing $s^2=1/d$ preserves input second moment through a linear layer. For example with $d=100$, $q=1$, variance-one weights give preactivation second moment 100, whereas variance 0.01 weights give moment 1. Standard deviation is the square root of variance; passing 0.01 as a standard deviation would make variance 0.0001 instead.
+
+### ReLU changes the moment
+
+If the preactivation distribution is symmetric around zero, ReLU keeps only its positive part. The squared mass on each side is equal. For $h=\max(0,z)$,
+
+$$
+\begin{aligned}E[h^2]&=E[z^2\mathbf{1}_{z>0}]\\&=\tfrac12E[z^2]\\&=\tfrac12ds^2q.\end{aligned}
+$$
+
+The indicator $\mathbf{1}_{z>0}$ equals one for positive $z$ and zero otherwise. To preserve $E[h^2]=q$ choose the He (Kaiming) fan-in variance
+
+$$
+s^2=\frac2d,\qquad s=\sqrt{2/d}.
+$$
+
+For the original worked example $d=100,q=1$, standard deviation $\sqrt{0.02}\approx0.141421$ gives preactivation moment 2 and post-ReLU moment 1. ReLU output is generally not centered. For normal preactivation with variance 2, its mean is $1/\sqrt\pi\approx0.5642$, hence its variance is $1-1/\pi\approx0.6817$, not one. This follows by integrating the positive half of a Gaussian; the half-square argument only determines the second moment. For a Leaky ReLU negative slope $\alpha$, the symmetric positive and negative halves contribute $1$ and $\alpha^2$ times their squared mass, giving moment factor $(1+\alpha^2)/2$ and fan-in variance $2/[(1+\alpha^2)d]$.
+
+### Xavier/Glorot: balance input and output widths
+
+Let $h$ denote fan-out (number of output units). In a linear backward step with independent approximately equal-scale gradient coordinates, summing over $h$ outgoing weights gives a backward second-moment factor $hs^2$. Forward preservation suggests $ds^2=1$, backward preservation $hs^2=1$. If the widths differ, a single variance cannot satisfy both simultaneously. Glorot's compromise sets their average factor to one:
+
+$$
+\frac{d+h}{2}s^2=1\quad\Longrightarrow\quad s^2=\frac2{d+h}.
+$$
+
+Xavier normal samples zero-mean weights with this variance (gain one). Xavier uniform uses bounds $[-a,a]$ and variance $a^2/3$, so setting $a=\sqrt{6/(d+h)}$ gives the same variance. For $d=100,h=200$, Xavier normal standard deviation is $\sqrt{2/300}\approx0.08165$, and uniform bound is $\sqrt{6/300}\approx0.14142$. This compromise is most natural for roughly linear, nonsaturating symmetric activations; use an appropriate gain for other activations. He fan-in focuses on ReLU forward preservation, and fan-out mode targets backward scaling instead. Neither rule is an exact theorem for every fixed realized deep network.
+
+### Pure Python: compute initialization scales
+
+No external dependencies. The inputs are the fan counts from the worked examples. `math.sqrt` converts variance to standard deviation. Distinguish the uniform bound from the normal standard deviation even when their numeric values happen to coincide.
+
+```python
+import math
+def scales(d,h):
+    if d<=0 or h<=0:
+        raise ValueError("fan counts must be positive")
+    he=math.sqrt(2/d)
+    xn=math.sqrt(2/(d+h))
+    xu=math.sqrt(6/(d+h))
+    print(f"fan-in={d}, fan-out={h}: He std={he:.6f}, Xavier std={xn:.6f}, Xavier bound={xu:.6f}")
+    print(f"  predicted ReLU second moment for unit input: {d*he**2/2:.6f}")
+scales(100,200)
+scales(400,200)
+```
+
+**Expected output (verified locally):**
+
+    fan-in=100, fan-out=200: He std=0.141421, Xavier std=0.081650, Xavier bound=0.141421
+      predicted ReLU second moment for unit input: 1.000000
+    fan-in=400, fan-out=200: He std=0.070711, Xavier std=0.057735, Xavier bound=0.100000
+      predicted ReLU second moment for unit input: 1.000000
+
+Increasing fan-in from 100 to 400 halves He standard deviation, not quarters it. Predicted second moment remains one under the model assumptions. The calculation does not sample weights or measure a trained network.
+
+## 4. NumPy experiment: what happens across ten layers?
+
+Construct width-64 dense ReLU layers, use a fixed random seed per trial, and propagate a synthetic batch of Gaussian inputs. Compare three weight scales: variance one (intentionally poor), Xavier with equal widths, and He. We track the mean of squared values, not the variance. We also propagate a synthetic unit-scale upstream gradient backward using the actual masks and matrices. This is a controlled linearization at random initialization, not a gradient from a particular training loss. NumPy and Matplotlib run on CPU.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+def experiment(mode,seed,depth=10,width=64):
+    rng=np.random.default_rng(seed)
+    X=rng.normal(size=(128,width)); H=X.copy()
+    forward=[float(np.mean(H*H))]; weights=[]; masks=[]
+    std={"unit":1.,"Xavier":np.sqrt(1/width),"He":np.sqrt(2/width)}[mode]
+    for _ in range(depth):
+        W=rng.normal(0,std,size=(width,width))
+        A=H@W; masks.append(A>0); weights.append(W)
+        H=np.maximum(A,0); forward.append(float(np.mean(H*H)))
+    G=rng.normal(size=H.shape); backward=[float(np.mean(G*G))]
+    for W,mask in zip(reversed(weights),reversed(masks)):
+        G=(G*mask)@W.T; backward.append(float(np.mean(G*G)))
+    return forward,backward[::-1]
+fig,axes=plt.subplots(1,2,figsize=(10,4))
+for name in ["unit","Xavier","He"]:
+    trials=[experiment(name,s) for s in [7,11,19]]
+    f=np.array([t[0] for t in trials]); b=np.array([t[1] for t in trials])
+    print(name,"final forward median",f"{np.median(f[:,-1]):.4e}",
+          "input gradient median",f"{np.median(b[:,0]):.4e}")
+    for ax,vals in zip(axes,[f,b]):
+        ax.semilogy(np.median(vals,axis=0),marker=".",label=name)
+        ax.fill_between(range(vals.shape[1]),vals.min(axis=0),vals.max(axis=0),alpha=.15)
+for ax,title in zip(axes,["Forward second moment","Backward second moment"]):
+    ax.set(xlabel="layer (0 = input)",ylabel="mean squared value",title=title)
+    ax.legend();ax.grid(alpha=.2)
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    unit final forward median 7.0636e+14 input gradient median 8.8560e+14
+    Xavier final forward median 6.1267e-04 input gradient median 7.6814e-04
+    He final forward median 6.2738e-01 input gradient median 7.8657e-01
+
+The bands show minimum and maximum across three seeds; they are not confidence intervals. On this fixture, unit-scale weights amplify signals enormously, Xavier with ReLU tends to attenuate them, and He keeps them nearer order one. The actual numbers vary with seed and width. Forward layer zero is the original batch; backward layer ten is the synthetic upstream gradient. The first backward step multiplies by the corresponding ReLU derivative mask and transposed weights. The backward assumptions are approximate: masks depend on weights, and layer correlations and finite widths matter. Do not generalize three synthetic seeds to guaranteed gradient behavior.
+
+## 5. Native PyTorch: use the correct fan convention
+
+PyTorch Linear stores weight shape `(out_features,in_features)`. Native CPU PyTorch is optional; the framework's Kaiming initializer calculates fan-in using this orientation. We seed before creating parameters, overwrite with He weights, and explicitly zero the bias. A separate Xavier layer demonstrates the compromise. No datasets or pretrained weights are loaded.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+torch.manual_seed(7)
+he=nn.Linear(100,200); xa=nn.Linear(100,200)
+with torch.no_grad():
+    nn.init.kaiming_normal_(he.weight,mode="fan_in",nonlinearity="relu")
+    nn.init.zeros_(he.bias)
+    nn.init.xavier_normal_(xa.weight)
+    nn.init.zeros_(xa.bias)
+    X=torch.randn(512,100)
+    H=torch.relu(he(X))
+print("weight shape:",tuple(he.weight.shape))
+print("He empirical variance:",round(he.weight.var(unbiased=False).item(),5))
+print("Xavier empirical variance:",round(xa.weight.var(unbiased=False).item(),5))
+print("post-ReLU second moment:",round(H.square().mean().item(),5))
+print("different rows:",not torch.equal(he.weight[0],he.weight[1]))
+print("all biases zero:",bool(torch.count_nonzero(he.bias)==0))
+```
+
+**Expected output (verified locally):**
+
+    weight shape: (200, 100)
+    He empirical variance: 0.02003
+    Xavier empirical variance: 0.00658
+    post-ReLU second moment: 1.00228
+    different rows: True
+    all biases zero: True
+
+The empirical variances are estimates from finite sampled matrices, not exact assigned constants. The expected He variance is 0.02; Xavier is about 0.006667. Zero bias does not make weight rows identical. If using a custom matrix with shape `(fan_in,fan_out)` multiplied as `X @ W`, check the initializer's assumed orientation or initialize the transpose. For convolutional weights, fan-in includes input channels per group times kernel area, not just the channel count. For recurrent layers, orthogonal initialization can control singular values of a recurrent transition, a different aim than elementwise variance. Residual branches and normalization change the propagation analysis; respect the architecture's chosen initialization recipe.
+
+## 6. Debugging and practical decisions
+
+A pre-training check should log per-layer mean, second moment, variance, fraction of zero ReLU activations, gradient norm and fraction of nonfinite values on a representative batch. Input preprocessing and dtype influence the measurements. A layer whose outputs are constant might be saturated, have zero weights or receive constant features. Check which case holds before adjusting the optimizer. Save seed and initialization configuration, but do not assume seed equality across devices/libraries guarantees bitwise equality. Initializing too small or too large is a signal-scale problem; identical hidden weights are a symmetry problem. They are distinct.
+
+The formulas are cheap heuristics. They neither cure data leakage nor ensure generalization. Use validation curves and actual optimization diagnostics after verifying initialization. A transferred pretrained encoder should normally retain learned weights; reinitializing it destroys the benefit of transfer unless intentionally studying that baseline.
+
+## 7. Practice with solutions
+
+**Numerical.** A ReLU layer has 256 inputs and 128 outputs. He fan-in variance $2/256=0.0078125$, standard deviation about 0.088388. Xavier normal variance $2/384\approx0.0052083$, standard deviation about 0.072169. Which is used depends on activation and scaling policy.
+
+**Mathematics.** With symmetric preactivation and Leaky ReLU slope 0.2, squared mass factor $(1+0.04)/2=0.52$. For fan-in 100 the moment-preserving variance is $1/(100\cdot0.52)\approx0.019231$. This is slightly below ordinary He variance 0.02.
+
+**Debugging.** A learner samples `rng.normal(0,2/d,...)` believing the second argument is variance. It is standard deviation. At d=100, variance becomes 0.0004 rather than 0.02. Replace the second argument with `np.sqrt(2/d)` and compare empirical second moments in the experiment.
+
+**Conceptual.** Why is mean squared ReLU activation not its variance? Variance is $E[h^2]-E[h]^2$. Rectification generally creates positive mean, so equality fails. A constant positive vector can have large second moment but zero variance.
+
+**Coding project.** Change width to 128 in the NumPy experiment and repeat seeds 7,11,19. Reference expectation: for equal-width Xavier/ReLU, each layer approximately halves second moment, so idealized ten-layer factor is $2^{-10}=0.00097656$; He's idealized factor is one. Compare observed medians, not exact equality, and describe violated independence assumptions. For an additional symmetry test set two rows of a dense layer's weights and corresponding outgoing weights equal, and inspect their matching gradients on a smooth tanh network. Randomize one row and repeat.
+
+**Interview.** Why choose fan-in rather than a fixed standard deviation? A sum of more independent weighted inputs increases second moment proportionally to fan-in. Why can zero bias be acceptable when zero weights are not? Random unequal weights already distinguish neurons. What changes for CNNs? Each output uses a local receptive field across input channels, so the kernel area enters fan-in.
+
+## 8. Revision
+
+Initialization must break hidden-unit symmetry and maintain useful starting signal scales. Track second moments explicitly, choose variance according to fan counts and activation, convert to standard deviation correctly, and measure actual layerwise behavior. The approximation is a guide, not a guarantee of learning.
+
+Read [Glorot and Bengio](https://proceedings.mlr.press/v9/glorot10a.html), [He et al.](https://arxiv.org/abs/1502.01852), and [PyTorch initialization](https://docs.pytorch.org/docs/stable/nn.init.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-weight-initialization-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Expand the variance of a sum: cross-covariance terms vanish under independence and zero means. Each product contributes the product of component variances. For a symmetric preactivation, ReLU keeps half its squared mass, so its second moment is half the preactivation second moment. Choosing weight variance 2/d approximately compensates that loss. Xavier instead balances forward and backward scaling across both widths.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** d is fan-in; w_j random initial weights and x_j input coordinates.
+
+$$z=\sum_{j=1}^d w_jx_j$$
+
+**Step 2.** Under independent zero-mean weights and suitable input moments, cross terms vanish.
+
+$$\operatorname{Var}(z)\approx d\operatorname{Var}(w_j)E[x_j^2]$$
+
+**Step 3.** For symmetric preactivations, rectification keeps half the second moment; this is not the output variance.
+
+$$E[\operatorname{ReLU}(z)^2]\approx\tfrac12E[z^2]$$
+
+**Step 4.** He fan-in scaling compensates for that rectification under the stated approximation.
+
+$$\operatorname{Var}(w_j)=2/d\Longrightarrow\mathrm{std}(w_j)=\sqrt{2/100}\approx0.141421$$
+
+### Solved numerical example
+
 With fan-in 100, unit input variance and weight variance 1, the preactivation variance is approximately 100. A He standard deviation sqrt(2/100), about 0.1414, gives preactivation variance about 2 and post-ReLU second moment about 1 under the approximation.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Guided teaching lab
+
+At fan-in one hundred, weight variance 2/100=0.02 gives standard deviation sqrt(0.02), about 0.141421. Approximate preactivation variance is 100*0.02=2; post-ReLU second moment is about one. Fan-in four hundred gives standard deviation sqrt(0.005), about 0.070711.
+
+### Assumptions
+
+The simplified calculation neglects cross-correlations and uses symmetric preactivations. Real data, normalization, depth and activation choices can violate these assumptions.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import math
@@ -55,81 +258,13 @@ assert abs(pre_variance-2.)<1e-12
 assert abs(.5*pre_variance-1.)<1e-12
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
-rng=np.random.default_rng(7)
-W=rng.normal(0,np.sqrt(2/100),size=(100,2000))
-assert abs(W.var()-.02)<.001
-assert not np.array_equal(W[:,0],W[:,1])
-X=rng.normal(size=(1000,100)); H=np.maximum(0,X@W)
-assert .85 < np.mean(H**2) < 1.15
+rng = np.random.default_rng(7)
+W = rng.normal(0, np.sqrt(2 / 100), size=(100, 2000))
+assert abs(W.var() - 0.02) < 0.001
+assert not np.array_equal(W[:, 0], W[:, 1])
+X = rng.normal(size=(1000, 100))
+H = np.maximum(0, X @ W)
+assert 0.85 < np.mean(H ** 2) < 1.15
 ```
-
-## Professional library implementation
-PyTorch initialization operates in place. Linear stores fan-out by fan-in; its orientation matters when applying a custom initializer.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-import torch
-layer=torch.nn.Linear(100,200)
-torch.manual_seed(7)
-torch.nn.init.kaiming_normal_(layer.weight,mode='fan_in',nonlinearity='relu')
-torch.nn.init.zeros_(layer.bias)
-assert layer.weight.shape==(200,100)
-assert torch.count_nonzero(layer.bias)==0
-```
-
-## Output interpretation
-The statistical check uses a fixed random seed and a deliberately broad tolerance. It tests approximate scale on synthetic Gaussian inputs; it does not prove stable propagation through every real network.
-
-## Visualization
-```text
-fan-in contributions -> scaled random weights -> preactivation -> ReLU second moment
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Log layerwise activation second moments and gradient norms on a representative small batch. Check architecture conventions before manually overriding framework defaults.
-
-## Assumptions
-The simplified calculation neglects cross-correlations and uses symmetric preactivations. Real data, normalization, depth and activation choices can violate these assumptions.
-
-## Advantages
-Appropriate scaling is cheap and improves the starting numerical regime. Random differences allow hidden units to specialize.
-
-## Limitations
-Initialization does not prevent overfitting, data leakage or all gradient problems. Finite samples and correlated activations can deviate substantially from the heuristic.
-
-## Common mistakes
-Using unit variance for every width, applying a ReLU rule blindly to all activations, confusing variance with standard deviation and initializing all hidden weights identically are distinct errors.
-
-## Comparison with alternatives
-Xavier is a common starting point for approximately symmetric nonsaturating regimes; He targets rectifiers. Orthogonal initialization controls a different matrix property and is useful in some recurrent settings.
-
-## Coding exercises
-Increase fan-in from 100 to 400 under He normal. Answer: the standard deviation halves, from about 0.1414 to 0.0707, because it scales with the inverse square root of fan-in.
-
-## Mathematical exercises
-Why do identical zero hidden weights fail to break symmetry? Answer: equal units produce equal activations and receive equal corresponding gradients, so gradient updates preserve their equality under identical connectivity.
-
-## Quiz with answer explanations
-Does zero bias alone make randomly weighted hidden units identical? A: yes; B: no. Answer B. Different random weight vectors already break symmetry even with equal zero biases.
-
-## Real-world mini-project
-Build a ten-layer synthetic signal propagation experiment using unit-scale, Xavier and He weights. Deliver layerwise second moments, gradient norms and a discussion of independence violations. Repeat several seeds rather than presenting one draw as a theorem.
-
-## Interview questions
-Why does width affect initialization? Answer: more summed contributions increase signal scale. Why distinguish second moment and variance after ReLU? Answer: rectification introduces a nonzero mean.
-
-## Revision summary
-Break hidden-unit symmetry and control signal scale. Fan-in rules follow approximate moment calculations whose assumptions should be visible.
-
-## Further reading
-- [Xavier initialization paper](https://proceedings.mlr.press/v9/glorot10a.html).
-- [He initialization paper](https://arxiv.org/abs/1502.01852).
-- [PyTorch initialization](https://docs.pytorch.org/docs/stable/nn.init.html).

@@ -1,49 +1,303 @@
 ---
 id: mlops-mlflow-experiment-tracking-and-model-registry
-title: "MLflow: experiment evidence, model records and registry boundaries"
+title: "MLflow, experiment tracking and model registry"
 status: published
 ---
 
-# MLflow: experiment evidence, model records and registry boundaries
-
-## Introduction
-Experiment tracking records what ran and what it produced. A model registry organizes named model versions and references. MLflow provides implementations of these workflows, while the validity of metrics and promotion decisions remains the engineer's responsibility.
-
-## Learning objectives
-- `mlops-mlflow-experiment-tracking-and-model-registry-apply`: define a complete run record, distinguish parameters/metrics/artifacts and explain logging versus registration versus deployment.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `mlops-model-serialization`, `evaluation-model-selection`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# MLflow, experiment tracking and model registry
 
-## Why the concept exists
-Comparing many notebooks from memory is unreliable. Searchable run metadata and versioned artifacts make model selection and later diagnosis more reproducible.
+## An experiment should have a receipt
 
-## Real-world motivation
-A team comparing regularization settings needs the same split and metric protocol plus code/data references. A high score from an unknown dataset revision should not silently replace a well-documented candidate.
+Imagine that two ML engineers tune a model for delivery-time prediction. One says the model achieved an error of 1.4, the other says 1.1. Neither can remember the dataset revision, train/validation split, preprocessing, or hyperparameters. The numbers may come from different targets, units or evaluation populations. A dashboard is useful only if it helps reconstruct what was actually measured.
 
-## Intuitive explanation
-A run is an experiment folder with a receipt, measurements and files. A registry is an index of selected model packages. Neither folder nor index automatically starts a running prediction service.
+**Experiment tracking** records the identity, configuration, outputs and evidence of a run. **Model registration** organizes selected model packages under versioned names. MLflow provides tools for both, but logging a score does not establish its validity, and registering a model does not deploy it. You will compute genuine metrics on a tiny training/validation problem, build a comparable run record in Python, explain MLflow's storage model, and optionally reproduce the local tracking/registry workflow using MLflow 3.x. Familiarity with fitting, prediction, held-out evaluation and model serialization is helpful. The core examples are CPU-only, synthetic and self-contained.
 
-## Detailed theory
-Parameters record chosen settings; metrics record measurements, potentially over steps; artifacts are files such as fitted models, plots and data manifests. An experiment groups related runs. Record dataset identity, split, code and environment alongside hyperparameters. Logging a fitted model packages it under a run/model record; registering creates a named version reference in a configured registry. Alias and deployment conventions depend on the selected MLflow version and backend. Avoid treating historical lifecycle-stage names as universal current deployment state. Tracking stores may contain sensitive data and require access/retention policies. Local file tracking can demonstrate logging without credentials or an external server.
+## What should a run record contain?
 
-## Mathematical formulation
-If candidate quality scores are $q_i$, selecting $\arg\max_i q_i$ is meaningful only under a shared evaluation protocol and justified metric direction. Repeatedly tuning on one validation set can overfit that selection even when every run is logged.
+| Item | Meaning | Example |
+|---|---|---|
+| Experiment | A group of related runs | `delivery-time-regression` |
+| Run | An identified execution attempt | A particular training job with start/end/status |
+| Parameter | Chosen input setting | Ridge alpha, random seed, preprocessing choice |
+| Metric | Measured outcome | validation MAE, loss at step 10 |
+| Artifact | Stored file or model package | fitted pipeline, plot, evaluation report |
+| Tag | Descriptive metadata | code commit, data/split revision, metric version |
+| Model version | Named registry reference to model package | approved package version 3 |
 
-## Explanation of every symbol
-i indexes candidate runs, q_i a measured task score and argmax the index with highest score. Loss metrics may need minimization instead. Tracking captures evidence; it does not make incompatible scores comparable.
+A seed is not a dataset identity: row order, grouping and transformations can change even with the same seed. A code revision alone is insufficient if data differ. A useful comparison requires consistent task and label semantics, split and inclusion policy, metric definition, units and evaluation population. Log a code/config revision, exact data snapshot, split identity, environment and training protocol. Distinguish an unsuccessful/incomplete run from a completed one. Never invent a metric to fill a tracking form.
 
-## Step-by-step derivation
+MLflow's tracking API writes to a configured backend store (run metadata and metrics) and artifact storage (files/models); a local installation can use a file or database-backed configuration depending on the version. A remote tracking server coordinates shared access; protect it with suitable authentication, authorization and storage permissions. Treat experiment logs and artifacts as potentially sensitive. Do not log personal rows, secrets or raw request data just because a convenient autologging function exists.
+
+```text
+       one experiment
+         /    |    \
+     run A  run B  run C (failed)
+      |       |
+params/metrics/artifacts   <--- comparable protocol?
+      |       |
+      +--> review and select B
+                   |
+           registered model version 1
+                   |
+           alias / approval metadata
+                   |
+      separate deployment workflow + smoke tests
+                   |
+              actual serving state
+```
+
+The registry points to a model package; a version and an alias are different. A version identifies a particular registered model record; an alias is a mutable reference such as `champion`. An endpoint may still be using cached state after an alias changes. Observe the deployed artifact and verify reload/routing before declaring a release.
+
+## Mathematics: selecting a run requires a common yardstick
+
+Use regression for this example. Let $y_i$ be the observed validation target, $\hat y_i$ the prediction, and $n$ the number of eligible validation rows. Mean absolute error is
+
+$$
+\mathrm{MAE}=\frac{1}{n}\sum_{i=1}^{n}|y_i-\hat y_i|.
+$$
+
+A lower MAE is better, unlike accuracy which is higher-is-better. Suppose targets are 4 and 8. Candidate A predicts 3 and 5, so residuals are 1 and 3. Then
+
+$$
+\mathrm{MAE}_A=\frac{|4-3|+|8-5|}{2}=\frac{1+3}{2}=2.
+$$
+
+Candidate B predicts 4 and 7, residuals 0 and 1, giving $\mathrm{MAE}_B=(0+1)/2=0.5$. Define $q_i$ as the common validation metric for run $i$. To minimize MAE, choose
+
+$$
+i^*=\arg\min_i q_i.
+$$
+
+The expression returns the identity of the candidate with the smallest score, not the score itself. Here $0.5\lt2$ (read as 0.5 is less than 2), so choose B among these two, subject to independent operational gates. If A used validation dataset revision D1 and B used D2, the numerical comparison would not establish a better model. If you make hundreds of choices based on the same validation set, the winning validation score can become optimistic. Preserve a separate final test for the selected candidate; logging every run cannot remove that bias.
+
+## Pure Python: compare only compatible run records
+
+The following is a local teaching representation, not MLflow's internal storage schema. It computes the metric rather than injecting an invented value, retains a simple provenance tuple, and rejects incompatible runs.
+
+```python
+from math import isfinite
+
+
+def run_record(run_id, split, predictions):
+    labels = [4., 8.]
+    if len(predictions) != len(labels) or not all(isfinite(x) for x in predictions):
+        raise ValueError('invalid prediction fixture')
+    mae = sum(abs(y - p) for y, p in zip(labels, predictions)) / len(labels)
+    return {'id': run_id, 'data': 'synthetic-v1', 'split': split,
+            'metric': 'mae-v1', 'direction': 'min', 'score': mae, 'n': len(labels)}
+
+
+def select(records):
+    if not records:
+        raise ValueError('no runs')
+    fields = ('data', 'split', 'metric', 'direction', 'n')
+    reference = tuple(records[0][k] for k in fields)
+    if reference[3] != 'min' or any(tuple(r[k] for k in fields) != reference for r in records):
+        raise ValueError('incompatible evaluation protocols')
+    if not all(isfinite(r['score']) for r in records):
+        raise ValueError('invalid score')
+    return min(records, key=lambda r: (r['score'], r['id']))
+
+runs = [run_record('A', 'validation-1', [3., 5.]),
+        run_record('B', 'validation-1', [4., 7.])]
+print([(r['id'], r['score']) for r in runs])
+print('Selected:', select(runs)['id'])
+try:
+    select([runs[0], dict(runs[1], split='validation-2')])
+except ValueError as error:
+    print('Rejected:', error)
+```
+
+**Expected output:**
+
+```text
+[('A', 2.0), ('B', 0.5)]
+Selected: B
+Rejected: incompatible evaluation protocols
+```
+
+`run_record` creates a deterministic MAE with the fixture's actual residuals and explicit denominator. The comparison tuple requires matching evaluation metadata; in real experiments use immutable split identities, metric definition and target units, not strings you merely trust. The `min` key sorts by score then run ID to make tie behavior explicit. This particular selector supports minimization only; do not use it for an arbitrary `max` metric without changing and validating direction. The intentionally incompatible split is rejected. Try adding an equal-scoring run C: the tie rule chooses the lexicographically earlier ID, not a supposedly more accurate model.
+
+## Professional local experiment without a tracking server
+
+Train three estimators against a shared fixed validation fixture. This makes the distinction between real measurements and metadata concrete before installing MLflow. Use a constant training-mean baseline, linear regression, and a strongly regularized Ridge candidate. The four training rows satisfy $y=2x+1$; the two validation rows are $x=4,5$ with outcomes 9,11. It is a noiseless extrapolation fixture, not representative production data. No test set is used for selection; a separate untouched test would be required for a final generalization claim.
+
+Ridge minimizes squared residuals plus a penalty on squared coefficients (intercept not penalized with the default fit-intercept behavior). For one centered feature, with regularization strength $\alpha=5$, the fitted slope is $w=\sum_i(x_i-\bar{x})(y_i-\bar{y})/(\sum_i(x_i-\bar{x})^2+\alpha)$. On our data the means are 1.5 and 4, the centered squared sum is 5 and cross-product sum is 10. Thus $w=10/(5+5)=1$ and the intercept is $4-1\cdot1.5=2.5$. Validation predictions are 6.5 and 7.5, absolute errors 2.5 and 3.5, MAE 3. Linear regression has slope 2 and intercept 1, giving MAE zero; the constant baseline has MAE 6. The ridge parameter is illustrative, not optimized. A real noisy dataset may prefer regularization.
+
+```python
+import numpy as np
+from sklearn.dummy import DummyRegressor
+from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.metrics import mean_absolute_error
+
+X = np.array([[0.], [1.], [2.], [3.]])
+y = np.array([1., 3., 5., 7.])
+X_val, y_val = np.array([[4.], [5.]]), np.array([9., 11.])
+candidates = [('mean', DummyRegressor(strategy='mean')),
+              ('linear', LinearRegression()), ('ridge-alpha-5', Ridge(alpha=5))]
+records = []
+for name, estimator in candidates:
+    estimator.fit(X, y)
+    pred = estimator.predict(X_val)
+    mae = float(mean_absolute_error(y_val, pred))
+    records.append({'name': name, 'mae': mae, 'n': len(y_val), 'split': 'fixed-val-v1'})
+    print(f'{name}: MAE={mae:.2f}')
+best = min(records, key=lambda row: row['mae'])
+print('Selected on validation:', best['name'])
+print('Final test: not run')
+```
+
+**Expected output:**
+
+```text
+mean: MAE=6.00
+linear: MAE=0.00
+ridge-alpha-5: MAE=3.00
+Selected on validation: linear
+Final test: not run
+```
+
+`fit` touches only the training array; the same validation features, labels and metric are used for each run. `mean_absolute_error` returns measured error in target units. The list holds compact run evidence. The minimum selects linear in this synthetic example. Do not confuse this winner with a production-ready model or a held-out final test result. Replace the noiseless training target with noisy values and use a separate validation/test protocol to investigate regularization.
+
+## Optional native MLflow 3.x lab: log, register and reload
+
+The following cell needs an environment with MLflow 3.x, scikit-learn, NumPy and their native dependencies, writable temporary storage, and possibly package metadata resolution. It is **not run in the current author environment** because MLflow is unavailable. Install an approved version in an isolated learner environment and consult that version's docs if APIs differ. In particular MLflow 3 uses the `name` argument to log a model, while older releases commonly used `artifact_path`. A database-backed local store enables a registry workflow without a remote account. The lab creates only synthetic data and a temporary local database/artifacts; it registers one local model version and never deploys a server. It loads only the model it just logged from its own store.
+
+```python optional
+import tempfile
+from pathlib import Path
+import mlflow
+import mlflow.sklearn
+import numpy as np
+from mlflow.models import infer_signature
+from mlflow.tracking import MlflowClient
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_absolute_error
+
+old_tracking = mlflow.get_tracking_uri()
+old_registry = mlflow.get_registry_uri()
+with tempfile.TemporaryDirectory() as folder:
+    uri = 'sqlite:///' + str(Path(folder) / 'tracking.db')
+    try:
+        mlflow.set_tracking_uri(uri)
+        mlflow.set_registry_uri(uri)
+        client = MlflowClient()
+        experiment_id = client.create_experiment(
+            'academy-local', artifact_location=(Path(folder) / 'artifacts').as_uri())
+        X, y = np.array([[0.], [1.], [2.], [3.]]), np.array([1., 3., 5., 7.])
+        X_val, y_val = np.array([[4.], [5.]]), np.array([9., 11.])
+        with mlflow.start_run(experiment_id=experiment_id):
+            model = LinearRegression().fit(X, y)
+            predictions = model.predict(X_val)
+            mlflow.log_param('estimator', 'LinearRegression')
+            mlflow.set_tags({'dataset': 'synthetic-v1', 'split': 'fixed-val-v1'})
+            mlflow.log_metric('validation_mae', float(mean_absolute_error(y_val, predictions)))
+            info = mlflow.sklearn.log_model(model, name='regressor',
+                                           signature=infer_signature(X, model.predict(X)))
+            run_id = mlflow.active_run().info.run_id
+        version = mlflow.register_model(info.model_uri, 'AcademyRegressor')
+        client.set_registered_model_alias('AcademyRegressor', 'candidate', version.version)
+        loaded = mlflow.sklearn.load_model(f'models:/AcademyRegressor/{version.version}')
+        print(f"Logged MAE: {client.get_run(run_id).data.metrics['validation_mae']:.2f}")
+        print('Registry version:', version.version)
+        print('Reload parity:', bool(np.allclose(loaded.predict(X_val), predictions)))
+    finally:
+        mlflow.set_tracking_uri(old_tracking)
+        mlflow.set_registry_uri(old_registry)
+```
+
+**Expected output (not yet executed; optional environment):**
+
+```text
+Logged MAE: 0.00
+Registry version: 1
+Reload parity: True
+```
+
+Expected printed lines follow the earlier mathematical fixture, assuming a fresh successful local registry; package logs/warnings on stderr are version-dependent and are not predicted or certified. The local database URI and artifact location bind records/files to temporary storage. A run context closes the run, `infer_signature` captures array input/output shape/type semantics supported by MLflow, and `log_model` returns a model URI. Registration creates a named version; an alias is a separate reference. Load by explicit version to test parity, not by a mutable alias. `finally` restores process-global tracking and registry settings. This example is intentionally local; a real production setup has separate access/retention controls and a durable store. Inspect the created run/version and capture actual outputs before claiming execution. A signature is not a complete feature-unit/authorization contract.
+
+## Visual review: metric and data lineage
+
+A chart can make selection easier, provided all plotted runs are comparable. In a real dashboard group by split and metric definition, show sample counts and baselines, and distinguish validation from final test. Here the plotted three values are the hand-computed and locally measured fixture values from the earlier cell, not results fetched from an MLflow server.
+
+```python
+import matplotlib.pyplot as plt
+
+names = ['Mean baseline', 'Linear', 'Ridge alpha=5']
+mae = [6., 0., 3.]
+fig, ax = plt.subplots(figsize=(6, 3.6))
+bars = ax.bar(names, mae)
+ax.bar_label(bars, fmt='%.1f')
+ax.set(ylabel='Validation MAE (target units)', ylim=(0, 7),
+       title='Same two synthetic validation rows; lower is better')
+plt.tight_layout()
+plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+Linear's zero error is expected for a noiseless line, not evidence of a universally best model. A point/bar without a data, split and metric identity should not be used in a promotion decision.
+
+## Operational design, advantages and pitfalls
+
+Tracking helps search and reproduce experiments, and a registry centralizes model identities, tags and aliases. Neither replaces source control, data versioning, valid experimental design or real serving tests. Git tracks code and small metadata; DVC or another data/version system identifies large inputs; the experiment record links the exact source/data/environment to the produced model. A missing artifact can make a run irreproducible even when its metrics survive. Do not log secrets in parameters or artifacts, avoid exposing the tracking server without authentication, and enforce retention and authorized access to sensitive data. Pin model dependencies and verify a restored package in the target environment. An approved alias or version is not a routing event.
+
+## Practice with hints and worked solutions
+
+**1. Concept.** Is `alpha=5` a metric? No: it is a selected hyperparameter. MAE measured on validation is a metric; a serialized pipeline is an artifact. Run metadata should include the data/split and software versions needed to interpret both.
+
+**2. Numerical.** Targets 10, 12, 20; predictions 9, 15, 18. Residuals 1,-3,2; absolute errors 1,3,2; MAE $(1+3+2)/3=2$. If another run reports MSE, do not directly compare its number with MAE (units differ).
+
+**3. Coding.** Extend `select` for a metric whose direction is `max`. Hint: validate that all directions match and are known. Solution: extract `direction = records[0]['direction']`, reject any other than `min` or `max`, and choose a key `(r['score'] if direction == 'min' else -r['score'], r['id'])` passed to `min`. A higher score gives a smaller negative key, with the same deterministic tie rule. Test 0.81 versus 0.83 and a mixed-direction rejection.
+
+**4. Debug.** Runs A/B use the same seed but dataset revision B contains corrected labels. Solution: do not rank the two scores as if paired. Reconstruct one approved evaluation snapshot with identical definitions and test both candidates, if applicable. Log the correction provenance and actual new scores.
+
+**5. Interview.** A registry alias moves from version 2 to version 3. What evidence establishes a successful deployment? Actual serving model version/digest, compatible loaded preprocessing, readiness and smoke checks, bounded rollout metrics, monitored decision outcomes and a tested rollback route. Registration and aliases by themselves establish only metadata state.
+
+## Mini-project: reproducible experiment history
+
+Run the three-candidate local lab. Write a run table with exact fixture, split, metrics, candidate parameter settings, software versions and limitations; include a plot. If MLflow is installed, log all three actual runs under a local experiment, select only from comparable validation data, register the reviewed package, and reload by version to compare predictions. Preserve a separate final-test protocol before repeated tuning. If MLflow cannot run, the local table is still valid evidence; label registry tests not run. Never report a live service unless you actually deployed and tested one.
+
+## Revision and authoritative references
+
+Run records make the experiment inspectable. Parameters are inputs, metrics measured outputs, artifacts stored results, and model versions named references. Compare only compatible protocols; a logged winner is not a final test or deployment result.
+
+- [MLflow Tracking](https://mlflow.org/docs/latest/ml/tracking/)
+- [MLflow Model Registry workflows (3.x API examples)](https://mlflow.org/docs/latest/ml/model-registry/workflow/)
+- [MLflow Model Registry concepts](https://mlflow.org/docs/latest/registry/)
+- [scikit-learn Ridge](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.Ridge.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-mlflow-experiment-tracking-and-model-registry-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Define the task and fixed evaluation split. Start a run, log safe configuration and provenance, fit the candidate and compute actual metrics. Log artifacts and preserve the run ID. Compare compatible runs, review a selected package and register its version if using a registry. Deploy through a separate tested workflow with rollback and monitoring.
 
-## Solved numerical example
+### Solved numerical example
+
 Scores 0.81 and 0.83 on different test populations cannot be ranked fairly from the numbers alone. A run record with seed seven but no split/data revision remains incomplete.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Guided teaching lab
+
+Scores 0.81 and 0.83 are comparable under the toy helper only when data revision, split revision and metric match. Changing split s1 to s2 makes it return False. The independent local metric uses residual magnitudes one and three, average two.
+
+### Assumptions
+
+Metrics are computed correctly on compatible data and tracking settings point to an intended store. Optional APIs must be checked against the installed MLflow version.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def comparable(a,b):
@@ -55,84 +309,9 @@ assert comparable(a,b)
 assert not comparable(a,{**b,'split_revision':'s2'})
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
-scores=np.array([.81,.83,.80]); losses=np.array([.5,.4,.6])
-assert scores.argmax()==1 and losses.argmin()==1
+scores = np.array([0.81, 0.83, 0.8])
+losses = np.array([0.5, 0.4, 0.6])
+assert scores.argmax() == 1 and losses.argmin() == 1
 ```
-
-## Professional library implementation
-Optional MLflow local tracking uses a temporary directory and logs only a computed arithmetic metric. It creates no external registry or deployment.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-import tempfile
-from pathlib import Path
-import mlflow
-old=mlflow.get_tracking_uri()
-with tempfile.TemporaryDirectory() as tmp:
-    try:
-        mlflow.set_tracking_uri((Path(tmp)/'runs').as_uri())
-        mlflow.set_experiment('academy-local')
-        with mlflow.start_run() as run:
-            mlflow.log_param('fixture','two-residuals')
-            mae=(abs(1.)+abs(-3.))/2
-            mlflow.log_metric('mae',mae)
-            run_id=run.info.run_id
-        assert mlflow.get_run(run_id).data.metrics['mae']==2.
-    finally: mlflow.set_tracking_uri(old)
-```
-
-## Output interpretation
-The executed local comparison checks metadata compatibility. The optional MLflow metric derives from known residuals and is not fabricated model performance; its package execution remains separately labeled.
-
-## Visualization
-```text
-training run -> parameters + measured metrics + artifacts -> comparison -> reviewed registry version -> separate deployment
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Record actual code/data/split/environment identities. Keep sensitive samples out of logs unless authorized and use explicit backend access controls. Test model reload independently of registry metadata.
-
-## Assumptions
-Metrics are computed correctly on compatible data and tracking settings point to an intended store. Optional APIs must be checked against the installed MLflow version.
-
-## Advantages
-Tracking makes experiment evidence searchable and links artifacts to runs. Registry versions provide stable references for review and release workflows.
-
-## Limitations
-Tracking cannot prevent leakage or certify a model. A missing artifact or inaccessible storage can leave metadata without a reproducible package.
-
-## Common mistakes
-Logging invented scores, comparing different splits, treating a registry alias as a live endpoint and assuming a seed fully identifies an experiment undermine evidence.
-
-## Comparison with alternatives
-Git tracks source, DVC tracks data/artifact references and experiment tracking records run outcomes. These should link together rather than compete as interchangeable systems.
-
-## Coding exercises
-Add metric direction to run comparison. Answer: record maximize or minimize with the metric definition so a lower loss is not ranked as a worse result accidentally.
-
-## Mathematical exercises
-Can the highest validation score guarantee best test performance after hundreds of trials? Answer: no. Repeated selection can overfit validation; preserve an independent final evaluation.
-
-## Quiz with answer explanations
-Does logging a model automatically deploy it? A: yes; B: no. Answer B. Logging packages evidence; deployment requires separate serving actions and tests.
-
-## Real-world mini-project
-Track actual runs of an existing CPU classifier in an optional local MLflow store. Deliver provenance, real metrics, artifacts, reload checks and a README distinguishing tracking, registration and deployment.
-
-## Interview questions
-Parameter versus metric? Answer: chosen setting versus measured outcome. Why log split identity? Answer: scores from different populations are not directly comparable.
-
-## Revision summary
-Use tracking to preserve experiment evidence and registry versions to identify packages. Valid evaluation and actual deployment remain separate responsibilities.
-
-## Further reading
-- [MLflow tracking](https://mlflow.org/docs/latest/ml/tracking/).
-- [MLflow registry](https://mlflow.org/docs/latest/ml/model-registry/).

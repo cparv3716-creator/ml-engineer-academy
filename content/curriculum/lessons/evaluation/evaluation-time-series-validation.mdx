@@ -1,0 +1,286 @@
+---
+id: evaluation-time-series-validation
+title: "Time-series validation"
+status: published
+---
+
+# Time-series validation
+
+## Introduction
+Chronological validation estimates predictions made with information available before a future outcome. A gap can prevent overlapping label horizons or delayed feature availability from contaminating the boundary.
+
+## Learning objectives
+- `evaluation-time-series-validation-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ml-foundations-training-validation-and-testing`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Expanding windows accumulate history; rolling windows retain only recent history.
+
+## Real-world motivation
+Use a seeded synthetic seasonal series and compare random versus forward validation for a lag-only forecaster. Do not treat Iris row order as a real time series; the splitter example is explicitly an index demonstration.
+
+## Intuitive explanation
+Simulate the actual clock: fit on the past, predict later rows, then advance the cutoff.
+
+At forecast origin t, the system knows only information released by t. The actual y at t+h is revealed later for scoring. A chronological sort alone is not enough: an event may have happened before the cutoff but its label or feature may arrive afterward. A gap is an exclusion policy, not automatic proof of information safety.
+
+## Detailed theory
+Expanding windows accumulate history; rolling windows retain only recent history. Neither can use future-fitted scaling. Irregular timestamps, delayed labels and overlapping targets require event-time rather than purely row-count reasoning. Seasonality can make a single cutoff unrepresentative.
+
+Expanding windows retain all eligible history; rolling windows cap recent history, adapting to changed regimes while discarding old evidence. A fixed-origin multi-step forecast issues all horizons before their actuals exist. It must not use actual intermediate future values as lag features. In rolling one-step evaluation, the previous actual becomes legal at a later origin if the operational delay permits it.
+
+For a row with origin r and target at r+h, a release delay d means its label is available at r+h+d. Fit cutoff c admits only r+h+d at most c. Overlapping target intervals may need purging even with disjoint row IDs. A row-count gap works only under a regular sampling and known horizon contract; irregular data require actual timestamps. Apply these boundaries to preprocessing and hyperparameter search as well as fitting. Define feature release separately from outcome-label release. A lag may be measured immediately while the target used for retraining is adjudicated later.
+
+## Mathematical formulation
+$\max(t_{train})+g<\min(t_{valid})$ for a row-index gap g under regular sampling; labels must also be observable by the fit cutoff.
+
+## Explanation of every symbol
+t denotes ordered event indices here, g excluded gap length and train/valid the two time sets. In irregular data use actual timestamps and label-availability times.
+
+## Step-by-step derivation
+1. Choose a forecast origin and define exactly what is known there.
+
+2. Exclude training examples whose labels become available after that origin.
+
+3. Reserve a forward validation horizon and, when needed, purge overlap with training targets.
+
+4. Advance the origin and refit; aggregate losses according to the intended forecast-frequency weighting.
+
+### Derive eligible training origins from label availability
+
+**Step 1.** r is a historical origin, h the horizon, d the additional label delay, a_r availability time.
+
+$$
+Y_r=y_{r+h},\quad a_r=r+h+d
+$$
+
+**Step 2.** c is the fit cutoff. A training label must be available by c.
+
+$$
+a_r\leq c\iff r+h+d\leq c
+$$
+
+**Step 3.** Subtract horizon and delay; this defines eligible origins.
+
+$$
+r\leq c-h-d
+$$
+
+**Step 4.** Origin 6 targets event 9 but its label is available at 11, so it is not eligible at cutoff 10.
+
+$$
+c=10,\ h=3,\ d=2\implies r\leq5
+$$
+
+**Step 5.** An additional gap g excludes boundary rows under regular sampling. Check actual target intervals and feature release independently.
+
+$$
+\max(r_{\mathrm{train}})+g<\min(r_{\mathrm{valid}})
+$$
+
+## Solved numerical example
+With training indices 0 through 3, gap indices 4 and 5, and validation 6 and 7, max training is 3 and the first validation is 6. The two excluded rows are a boundary protection policy, not extra training data.
+
+Origins 6,7,8 forecast two days ahead; one-day label delay gives target days 8,9,10 and availability days 9,10,11. At cutoff 10 only origins 6 and 7 may train. Origin 8 precedes cutoff but its label is unavailable. A fixed forecast at 10 for day 13 cannot use actual 11 and 12.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+train, gap, valid = np.arange(4), np.arange(4, 6), np.arange(6, 8)
+assert train.max()+2 < valid.min()
+label_available = train+2
+cutoff = 4
+eligible = train[label_available <= cutoff]
+np.testing.assert_array_equal(eligible, [0, 1, 2])
+```
+
+**Code walkthrough.** The arrays distinguish fit, excluded gap and forecast rows. The first assertion verifies chronological separation. Label availability is then shifted two time units; filtering removes the last training event because its answer would not yet exist at the cutoff.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–3: Create ordered fit, gap and validation blocks.
+- Lines 4–6: Shift origin IDs by label delay and filter against cutoff.
+- Lines 7–7: Verify exactly origins 0,1,2 are eligible.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The source uses integer arrays for training, gap and validation. `train+2` produces a label-availability index per origin. A Boolean mask filters those no later than cutoff. For irregular timestamps, compare timestamp arrays instead; for target windows store start and end. Do not use the gap assertion as a substitute for availability.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.model_selection import TimeSeriesSplit
+X = np.arange(24, dtype=float)[:, None]
+for tr, va in TimeSeriesSplit(n_splits=3, test_size=4, gap=2).split(X):
+    assert tr.max()+2 < va.min()
+    assert len(va) == 4
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–3: Create a dummy ordered 24-row array.
+- Lines 4–6: Use TimeSeriesSplit to verify every forward boundary and four-row validation block.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Forecast at rolling origins with mature training labels
+
+Use a deterministic synthetic level/trend/seasonal series with an abrupt jump at step 40. Compare last-value and lag-linear forecasts at identical rolling origins. Features are observed immediately; training labels have one extra step of delay.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.linear_model import LinearRegression
+t=np.arange(72)
+y=20+.2*t+np.tile([2.,-1.,0.,-1.],18)+8*(t>=40)
+origins=np.arange(24,71); horizon=1; delay=1
+actual=[]; naive=[]; predicted=[]
+def lag(origin):
+    return y[origin-3:origin+1]
+for c in origins:
+    history=np.arange(3,c-horizon-delay+1)
+    assert np.all(history+horizon+delay<=c)
+    X=np.array([lag(r) for r in history]); target=y[history+horizon]
+    m=LinearRegression().fit(X,target)
+    predicted.append(m.predict(lag(c)[None,:])[0])
+    naive.append(y[c]);actual.append(y[c+horizon])
+actual,naive,predicted=map(np.asarray,[actual,naive,predicted])
+assert len(actual)==len(origins) and np.isfinite(predicted).all()
+print('Origins:',len(origins),'first/last:',int(origins[0]),int(origins[-1]))
+print(f'Last-value MAE={np.mean(abs(actual-naive)):.3f}')
+print(f'Lag-linear MAE={np.mean(abs(actual-predicted)):.3f}')
+print('Eligible origins at cutoff 10:',list(range(10-3-2+1)))
+fig,ax=plt.subplots(figsize=(9,3.6));ax.plot(t,y,label='Synthetic observations',color='black')
+ax.plot(origins+1,predicted,label='Rolling lag-linear prediction',marker='.',ms=3)
+ax.axvline(40,ls='--',color='gray',label='Constructed level jump')
+ax.set(xlabel='Time step',ylabel='Value',title='One-step forecasts at their target times');ax.legend(fontsize=8);fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–7: Define the exact series, horizon, delayed label policy and forecast arrays.
+- Lines 8–16: Create past-only lags, exclude unavailable targets, refit per origin, and score only against future actual after prediction.
+- Lines 17–22: Check alignment and report comparable measured MAEs and the hand boundary.
+- Lines 23–26: Plot forecasts at target time, not fit time; mark the constructed shift.
+
+**Observed output in the recorded environment.**
+
+```text
+Origins: 47 first/last: 24 70
+Last-value MAE=2.145
+Lag-linear MAE=1.490
+Eligible origins at cutoff 10: [0, 1, 2, 3, 4, 5]
+```
+
+The jump tests a change of regime, not real demand. The lag model can overshoot near the jump. This rolling one-step protocol legally updates known lags; a fixed-origin multi-step model would need a different feature policy.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Use a seeded synthetic seasonal series and compare random versus forward validation for a lag-only forecaster. Do not treat Iris row order as a real time series; the splitter example is explicitly an index demonstration.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Temporal order must reflect deployment and labels must be available when fitting. Stationarity is not guaranteed; report drift and horizon differences.
+
+## Advantages
+Forward validation respects information time.
+
+## Limitations
+Forward validation respects information time; it offers fewer historical repetitions and may mix concept drift with estimator error. Random splitting can give a false forecast advantage.
+
+## Common mistakes
+Do not shuffle temporal data by default, fit preprocessing across future observations, align predictions with origin instead of target, or reveal future actual lags during fixed-origin forecasts.
+
+## Comparison with alternatives
+Forward validation respects information time; it offers fewer historical repetitions and may mix concept drift with estimator error. Random splitting can give a false forecast advantage. **Computational cost:** One fit per origin; expanding windows increase training size, while rolling windows bound it.
+
+## Coding exercises
+Change label delay from two to four in the scratch example. Hint: Recompute the availability filter. Answer: At cutoff 4, only event 0 has a label; using the other events would reveal future answers.
+
+## Mathematical exercises
+Why can adjacent train/test rows leak with three-step overlapping targets? Hint: List the future observations used by each target. Answer: The training target can include measurements inside the validation horizon; purge based on target intervals, not just disjoint row IDs.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: compute a gap
+
+**Hint 1.** Validation starts at 15; gap is 3.
+
+**Hint 2.** The last training index is strictly before 12.
+
+**Worked solution.** Training ends at 11; indices 12–14 are excluded. A rolling window of five rows may be 7–11; expanding can be 0–11. Audit labels too.
+
+### 2. Calculation: delayed labels
+
+**Hint 1.** Add horizon and release delay.
+
+**Hint 2.** Cutoff 20, horizon 4, delay 3.
+
+**Worked solution.** r≤20−4−3=13. Origin 14 targets 18 but releases at 21, too late.
+
+### 3. Debug: multi-step forecast leaks actuals
+
+**Hint 1.** Is prediction issued once or repeatedly?
+
+**Hint 2.** At origin 50, actuals 51 and 52 are unknown.
+
+**Worked solution.** Use recursively predicted lags or direct horizon models with known features. If rolling one-step is intended, declare the update rule. Record origin, horizon, target and release times; assert no unavailable feature enters.
+
+## Quiz with answer explanations
+Is a random shuffle appropriate for every forecasting experiment?
+
+A: Yes
+
+B: No
+
+Answer: B. It can place future regimes and overlapping targets into the training side.
+
+## Real-world mini-project
+Use a seeded synthetic seasonal series and compare random versus forward validation for a lag-only forecaster. Do not treat Iris row order as a real time series; the splitter example is explicitly an index demonstration. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Is a random shuffle appropriate for every forecasting experiment? Answer: It can place future regimes and overlapping targets into the training side. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Chronological validation estimates predictions made with information available before a future outcome. A gap can prevent overlapping label horizons or delayed feature availability from contaminating the boundary. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Write the origin, horizon, availability and target interval before selecting a splitter. Score comparable forecast origins and verify every training label was available.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/model_selection.html)
+
+- [Forecasting: Principles and Practice, time series cross-validation](https://otexts.com/fpp3/tscv.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

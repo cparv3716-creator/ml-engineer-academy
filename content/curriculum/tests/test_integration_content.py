@@ -104,11 +104,17 @@ def test_cycle_between_different_lessons_is_rejected():
         check_manifest(manifest)
 
 
-def test_planned_file_can_be_absent():
+def test_planned_file_can_be_absent(tmp_path):
+    # Exercise schema semantics independently of current publication coverage.
     manifest = catalog()
-    lesson = next(l for t in manifest['tracks'] for m in t['modules'] for l in m['lessons'] if l['status']=='planned')
-    assert lesson['status']=='planned' and not (ROOT/lesson['path']).exists()
-    assert lesson['id'] in check_manifest(manifest)
+    lesson = manifest['tracks'][0]['modules'][0]['lessons'][0]
+    shutil.copytree(ROOT/'lessons',tmp_path/'lessons')
+    fixture_path=tmp_path/lesson['path']
+    assert fixture_path.resolve().is_relative_to(tmp_path.resolve())
+    fixture_path.unlink()
+    lesson['status']='planned'
+    assert not fixture_path.exists()
+    assert lesson['id'] in check_manifest(manifest,root=tmp_path)
 
 
 def test_well_formed_but_misassigned_path_is_rejected():
@@ -126,5 +132,8 @@ def test_rebuild_preserves_reviewed_requirements_and_draft_statuses(tmp_path):
                 for p in workspace.rglob('*') if p.is_file() and p.suffix in ('.json','.mdx','.md')}
     before = snapshot()
     subprocess.run([sys.executable,str(workspace/'scripts'/'rebuild.py')],cwd=workspace,check=True,
-                   capture_output=True,text=True,timeout=60)
+                   # Rebuild now restores hundreds of reviewed source overlays and
+                   # their example banks. Keep the full hash comparison, allowing
+                   # bounded time for that larger filesystem workload on Windows.
+                   capture_output=True,text=True,timeout=300)
     assert snapshot()==before, 'regeneration changed reviewed requirements or authored sources'

@@ -1,74 +1,238 @@
 ---
 id: nlp-generative-llm-fundamentals-and-tokenization
-title: "LLM fundamentals: token probabilities, context and decoding"
+title: "LLM fundamentals and tokenization"
 status: published
 ---
 
-# LLM fundamentals: token probabilities, context and decoding
-
-## Introduction
-A causal language model predicts a distribution over the next token given preceding tokens. Repeated prediction and decoding produce text. Large models use rich learned representations, but probability factorization, tokenization and context limits can be understood with a tiny transparent model.
-
-## Learning objectives
-- `nlp-generative-llm-fundamentals-and-tokenization-apply`: factor a sequence probability, calculate token-level perplexity and explain how tokenizer and decoding choices affect outputs.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `nlp-generative-tokenization-and-n-grams`, `deep-learning-transformers`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# LLM fundamentals and tokenization
 
-## Why the concept exists
-Predicting sequences directly would require a distribution over an enormous set of possible strings. The chain rule decomposes that task into conditional next-token predictions that can be trained and evaluated position by position.
+## 1. What a causal language model learns
 
-## Real-world motivation
-A drafting assistant generates one token at a time while conditioning on supplied instructions and context. A fluent continuation may still be unsupported because the objective rewards plausible tokens rather than verified truth.
+A large language model (LLM) is a parameterized model trained to predict tokens from context; size and training recipe vary. For a causal language model, each step produces logits over a fixed vocabulary, converts them to probabilities, and predicts the next token using only available prefix context. Repeated prediction and a decoding rule produce a sequence. The tokenizer defines the vocabulary and IDs, not a universal word count. A fluent continuation may be unsupported because token likelihood is not an external truth estimate.
 
-## Intuitive explanation
-At every step the model offers a menu of next-token probabilities. A decoding rule chooses from the menu, appends the selection and asks again with the updated context. The tokenizer defines the menu items.
+```text
+text -> exact checkpoint tokenizer -> token IDs and positions
+     -> causal model -> vocabulary logits -> decoding rule
+     -> append token -> repeat until stop or budget
+```
 
-## Detailed theory
-Tokens may be words, characters or subwords; token counts are not fixed word counts. A checkpoint expects a particular vocabulary and special-token convention. Causal masking prevents future tokens from influencing the current prediction. Greedy decoding chooses the highest-probability next token; sampling introduces randomness, optionally modified by temperature or candidate filtering. Context length includes prompt, retrieved material and generated tokens under the model's rules. Pretraining, instruction tuning and preference optimization change model behavior through different objectives. Model likelihood is not an estimate that a factual claim is correct.
+Pretraining learns from text-derived prediction targets; instruction tuning and preference optimization use additional forms of supervision to shape behavior. Retrieval or tools can provide external information, but are not inherent guarantees of correctness. Review subword tokenization and Transformers first.
 
-## Mathematical formulation
-$P(x_{1:T})=\prod_{t=1}^{T}P(x_t\mid x_{<t})$. Mean token loss is $L=-T^{-1}\sum_t\log p_t$, and perplexity is $\exp(L)$. Temperature changes logits to $z_j/\tau$ before softmax for $\tau>0$.
+## 2. Probability chain rule, loss and perplexity
 
-## Explanation of every symbol
-x is a token sequence, T the number of scored tokens, p_t the assigned probability of the observed token, L mean negative log likelihood, z logits and tau positive temperature. The prefix notation means only earlier tokens. Logarithms are natural; perplexity comparisons require compatible tokenization and scoring rules.
+For tokens $x_1,\ldots,x_T$, where $T$ is the number of scored tokens, probability chain rule decomposes joint probability:
 
-## Step-by-step derivation
-Apply the probability chain rule one token at a time, then take logarithms to turn the product into a sum. Negate and average to get the training objective. Exponentiating restores a geometric-scale measure of average inverse probability. Dividing logits by a smaller positive temperature increases relative differences without changing score ordering.
+$$
+P(x_{1:T})=P(x_1)P(x_2\mid x_1)\cdots P(x_T\mid x_{1:T-1})=\prod_{t=1}^T P(x_t\mid x_{<t}).
+$$
 
-## Solved numerical example
-If two observed next-token probabilities are 0.5 and 0.25, joint probability is 0.125, mean loss about 1.0397 and perplexity sqrt(8), about 2.8284. These probabilities may come from a tiny toy model; the arithmetic is the same without implying useful LLM capability.
+The initial prediction may condition on a beginning marker or other prompt. Let $p_t$ denote the model's assigned probability for the observed target at position $t$. Products of many small probabilities can underflow; use log probabilities instead. Log of a product is sum of logs. Negative mean log likelihood and perplexity (PPL) are
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+$$
+L=-\frac1T\sum_{t=1}^T\log p_t,\qquad \operatorname{PPL}=e^L=\left(\prod_{t=1}^T\frac1{p_t}\right)^{1/T}.
+$$
+
+Natural logarithms give loss in nats. Perplexity is the geometric mean inverse assigned probability, not accuracy or a literal count of plausible choices. If a uniform model assigns $1/V$ to every target in vocabulary size $V$, its PPL is $V$. Lower perplexity under a common scoring protocol means greater average likelihood, not necessarily better factuality, reasoning or usefulness. Do not directly compare PPL across incompatible tokenizations, segmentation or target-scoring rules.
+
+Original fixture: probabilities 0.5 and 0.25, joint 0.125, log joint $-\log8\approx-2.079442$. Mean NLL $(\log2+\log4)/2\approx1.039721$, PPL $\sqrt8\approx2.828427$. If both probabilities are 0.5, PPL is two regardless of count. An exact zero assigned probability gives infinite loss; stable logits-based cross entropy avoids many numerical problems.
+
+### Python: evaluate probabilities in log space
+
+Standard library only. A positive probability list represents a known set of scored targets, not sampled tokens. Use the log sum for long sequences; the direct product underflows in the second case.
 
 ```python
 import math
-p=[.5,.25]; joint=math.prod(p); loss=-sum(map(math.log,p))/len(p)
-assert joint==.125
-assert abs(math.exp(loss)-math.sqrt(8))<1e-12
-context_limit=16; prompt_tokens=10; reserve=4
-assert prompt_tokens+reserve<=context_limit
+def evaluate(p):
+    if not p or any(not 0<v<=1 for v in p):raise ValueError('positive probabilities and nonempty targets required')
+    log_joint=sum(math.log(v) for v in p);loss=-log_joint/len(p)
+    return log_joint,loss,math.exp(loss)
+for p in [[.5,.25],[.5,.5],[.01]*1000]:
+    j,l,pp=evaluate(p)
+    print('tokens',len(p),'direct joint',math.prod(p),'log joint',round(j,6),'NLL',round(l,6),'PPL',round(pp,6))
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output (verified locally):**
+
+    tokens 2 direct joint 0.125 log joint -2.079442 NLL 1.039721 PPL 2.828427
+    tokens 2 direct joint 0.25 log joint -1.386294 NLL 0.693147 PPL 2.0
+    tokens 1000 direct joint 0.0 log joint -4605.170186 NLL 4.60517 PPL 100.0
+
+The direct long product becomes zero in floating point although the mathematical probability is positive; log likelihood and PPL remain meaningful. Real evaluation gathers log-softmax values for observed target IDs, excludes ignored positions and divides by valid-token count.
+
+## 3. Decoding: probabilities are not the same as outputs
+
+Let logits $z_j$ correspond to vocabulary token $j$. Softmax with positive temperature $\tau$ gives
+
+$$
+p_j(\tau)=\frac{\exp(z_j/\tau)}{\sum_k\exp(z_k/\tau)}.
+$$
+
+For logits $(0,1,2)$ and temperature one, subtract maximum 2 before exponentiation: exponentials $(e^{-2},e^{-1},1)$, sum about 1.503215, probabilities approximately $(0.090031,0.244728,0.665241)$. At temperature 0.5, relative score differences double; probabilities approximately $(0.015876,0.117310,0.866813)$. The highest logit stays highest for positive temperature. The probability ratio between two tokens is $p_i/p_j=\exp((z_i-z_j)/\tau)$; smaller temperature magnifies nonzero differences. Temperature zero is not division by zero: use an explicit greedy decoding mode if deterministic argmax is intended (tie-breaking and numerical behavior still matter).
+
+Greedy chooses the most probable next token, which need not maximize joint probability of a complete future sequence. Sampling draws from the distribution using a random generator. Top-k retains the k highest candidates, then renormalizes. Top-p (nucleus) retains the smallest sorted prefix whose cumulative probability reaches threshold p, then renormalizes (tie and threshold details may vary). Beam search maintains multiple partial sequences under a scoring rule; it is not guaranteed exact global search. Decoding changes how a fixed trained distribution is used, not its parameters. Sampling and sharpness do not make output true.
+
+### NumPy/SciPy: actual decoding distributions
+
+NumPy, SciPy and Matplotlib required. The fixture uses stable softmax, explicit top-k/top-p filters and seeded sampling. `argsort` and stable tie order choose candidate sets in this example. The figure shows probabilities, not factual accuracy.
 
 ```python
 import numpy as np
-z=np.array([0.,1.,2.])
-def distribution(tau):
-    a=z/tau; e=np.exp(a-a.max()); return e/e.sum()
-p=distribution(1.); sharp=distribution(.5)
-assert sharp[-1]>p[-1] and np.argmax(sharp)==np.argmax(p)
-np.testing.assert_allclose(sharp.sum(),1.)
+from scipy.special import softmax
+import matplotlib.pyplot as plt
+z=np.array([0.,1.,2.]);rng=np.random.default_rng(42)
+def filter_top_p(p,threshold):
+    if not 0<threshold<=1:raise ValueError('threshold in (0,1] required')
+    order=np.argsort(-p,kind='stable');n=min(len(p),np.searchsorted(np.cumsum(p[order]),threshold,side='left')+1)
+    q=np.zeros_like(p);q[order[:n]]=p[order[:n]];return q/q.sum()
+for t in [.5,1.,2.]:
+    p=softmax(z/t);print('temperature',t,np.round(p,6).tolist());plt.plot(range(3),p,'o-',label=f'T={t}')
+p=softmax(z);q=np.zeros_like(p);idx=np.argsort(-p)[:2];q[idx]=p[idx];q/=q.sum()
+print('greedy ID',int(np.argmax(p)),'top-k=2',np.round(q,6).tolist())
+print('top-p=.8',np.round(filter_top_p(p,.8),6).tolist())
+print('seeded sample IDs',rng.choice(3,8,p=p).tolist())
+plt.xticks(range(3));plt.xlabel('token ID');plt.ylabel('probability');plt.legend();plt.grid(alpha=.3);plt.tight_layout();plt.show()
 ```
 
-## Professional library implementation
-SciPy supplies stable normalization for a transparent decoding distribution. A real pretrained generation pipeline additionally needs model weights, tokenizer files, a chat template if applicable and an explicit compute budget; those downloads are not part of this offline arithmetic lab.
+**Expected output (verified locally):**
+
+    temperature 0.5 [0.015876, 0.11731, 0.866813]
+    temperature 1.0 [0.090031, 0.244728, 0.665241]
+    temperature 2.0 [0.186324, 0.307196, 0.50648]
+    greedy ID 2 top-k=2 [0.0, 0.268941, 0.731059]
+    top-p=.8 [0.0, 0.268941, 0.731059]
+    seeded sample IDs [2, 2, 2, 2, 1, 2, 2, 2]
+
+Top-p 0.8 retains the two highest-probability tokens because the largest alone is below 0.8; their combined mass exceeds it. The seeded sample is reproducible in this environment, not guaranteed identical across every device or library. For real generation, record settings, model revision, prompt and tokenizer; even greedy generation may differ across backend versions due to numerical ties.
+
+## 4. Token budgets and a runnable local language-model baseline
+
+A context limit $C$ caps the number of positions a particular model can process under its serving contract. If tokenized prompt has $P$ tokens and requested output reserve $R$, simple budget condition is $P+R\le C$; system messages, chat-template markers and retrieved content count too. Some providers distinguish separate input/output limits or implement sliding windows; check the actual contract. At $C=16,P=10,R=4$, two positions remain. Do not estimate context from word count alone. Tokenizers can split multilingual text, code and unusual words differently; persist checkpoint tokenizer and special tokens.
+
+This pure-Python bigram baseline uses a tiny authored corpus with explicit begin/end markers, add-one smoothing and frozen vocabulary. We train counts on three sequences and score a distinct held-out sequence in log space. The generation step uses seeded sampling or greedy selection. It is not a neural LLM; it demonstrates next-token mechanics and why context is limited in a bigram model. No dependency or download.
+
+```python
+from collections import Counter,defaultdict
+import math,random
+train=['red cat sleeps','blue dog runs','red dog sleeps'];test='blue cat runs'
+bos,eos,unk='<BOS>','<EOS>','<UNK>'
+vocab=sorted(set(w for s in train for w in s.split())|{eos,unk})
+counts=defaultdict(Counter)
+def encode(s):return [bos]+[w if w in vocab else unk for w in s.split()]+[eos]
+for doc in train:
+    seq=encode(doc)
+    for a,b in zip(seq,seq[1:]):counts[a][b]+=1
+def distribution(a):
+    c=counts[a];n=sum(c.values())+len(vocab);return [(c[b]+1)/n for b in vocab]
+seq=encode(test);loss=-sum(math.log(distribution(a)[vocab.index(b)]) for a,b in zip(seq,seq[1:]))/(len(seq)-1)
+print('vocabulary',vocab,'held-out token NLL',round(loss,6),'PPL',round(math.exp(loss),6))
+def generate(sample):
+    rng=random.Random(8);a=bos;out=[]
+    for _ in range(8):
+        p=distribution(a);b=rng.choices(vocab,weights=p,k=1)[0] if sample else vocab[max(range(len(p)),key=p.__getitem__)]
+        if b==eos:break
+        out.append(b);a=b
+    return ' '.join(out)
+print('greedy',generate(False));print('sample',generate(True))
+```
+
+**Expected output (verified locally):**
+
+    vocabulary ['&lt;EOS>', '&lt;UNK>', 'blue', 'cat', 'dog', 'red', 'runs', 'sleeps'] held-out token NLL 1.900819 PPL 6.69137
+    greedy red cat sleeps
+    sample blue sleeps
+
+Every transition counts only within a document, including EOS. Vocabulary and counts are fitted on train, not the held-out text. Smoothing gives positive support for unknown contexts and tokens. `defaultdict` creates empty counters for previously unseen contexts but does not fit on held-out targets. The tiny corpus cannot support meaningful language-model comparisons; a bigram only sees one preceding token. Neural Transformers can condition on longer prefix representations, but useful training is a separate large-scale task. For evaluation, report token loss and task metrics, source-supported correctness, safety and latency separately.
+
+## 5. Exercises and solutions
+
+**1. Sequence likelihood.** Probabilities 0.2, 0.5, 0.25 give joint 0.025; log joint $\log0.025\approx-3.688879$, mean NLL $1.229626$, PPL $40^{1/3}\approx3.419952$.
+
+**2. Temperature.** Logits $(0,\log3)$ at temperature one give probabilities $(1/4,3/4)$. At 0.5 exponentials have ratio 9, so probabilities $(0.1,0.9)$. Greedy ID unchanged.
+
+**3. Greedy counterexample.** At first step A has probability 0.6, B 0.4; best second-token probabilities given A and B are 0.5 and 0.9 respectively. Greedy path joint 0.3; B path 0.36. Local argmax need not maximize full sequence likelihood.
+
+**4. Budget bug.** Context limit 4096, actual tokenized prompt 3900, requested reserve 300. Sum 4200 exceeds limit by 104. Reduce permitted retrieved context or output reserve (keeping required instructions) or choose an appropriate supported context. Do not silently truncate critical content.
+
+**5. Evaluation design.** Compare two models with different tokenizers. **Solution:** do not interpret raw token-level perplexity as directly comparable. Evaluate identical held-out tasks and reference-supported factuality; for likelihood comparisons consider a common text/byte-normalized protocol with aligned scoring rules, document boundary treatment and limitations.
+
+**Interview:** Why log space? Prevent product underflow. Why separate decoding and training? A fixed distribution admits multiple selection rules. What does context limit mean? Model/serving position budget, not words. Does low perplexity establish truth? No. **Revision:** trace tokenization, factor sequence probability, average scored-token NLL, choose decoding deliberately and account for real token budgets.
+
+## References
+
+- [Hugging Face text generation](https://huggingface.co/docs/transformers/llm_tutorial)
+- [Hugging Face perplexity](https://huggingface.co/docs/transformers/perplexity)
+- [The Curious Case of Neural Text Degeneration](https://arxiv.org/abs/1904.09751)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-llm-fundamentals-and-tokenization-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Apply the probability chain rule one token at a time, then take logarithms to turn the product into a sum. Negate and average to get the training objective. Exponentiating restores a geometric-scale measure of average inverse probability. Dividing logits by a smaller positive temperature increases relative differences without changing score ordering.
+
+### Guided mathematical steps
+
+**Step 1.** The two numbers are conditional observed-token probabilities; the product follows the probability chain rule.
+
+$$P(t_1,t_2)=P(t_1)P(t_2\mid t_1)=0.5(0.25)=0.125$$
+
+**Step 2.** L averages their negative log probabilities over two valid targets.
+
+$$L=-\tfrac12\log0.125\approx1.039721$$
+
+**Step 3.** Perplexity is the inverse geometric mean of the valid-token probabilities under this tokenizer/scoring convention.
+
+$$\mathrm{PPL}=e^L=(0.125)^{-1/2}=\sqrt8\approx2.828427$$
+
+### Solved numerical example
+
+If two observed next-token probabilities are 0.5 and 0.25, joint probability is 0.125, mean loss about 1.0397 and perplexity sqrt(8), about 2.8284. These probabilities may come from a tiny toy model; the arithmetic is the same without implying useful LLM capability.
+
+### Guided teaching lab
+
+Conditional probabilities [0.5,0.25] multiply to 0.125. Negative log joint divided by two is 1.039721; exponentiating gives sqrt8 about 2.828427. A sixteen-token context with ten prompt tokens and four reserved outputs uses fourteen and leaves two for any additional material under this simplified budget.
+
+### Assumptions
+
+Probabilities refer to the same fixed tokenization and scoring positions. Temperature is positive. The product is illustrative; real sequence probabilities should be accumulated in log space.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import math
+p = [0.5, 0.25]
+joint = math.prod(p)
+loss = -sum(map(math.log, p)) / len(p)
+assert joint == 0.125
+assert abs(math.exp(loss) - math.sqrt(8)) < 1e-12
+context_limit = 16
+prompt_tokens = 10
+reserve = 4
+assert prompt_tokens + reserve <= context_limit
+```
+
+```python
+import numpy as np
+z = np.array([0.0, 1.0, 2.0])
+
+def distribution(tau):
+    a = z / tau
+    e = np.exp(a - a.max())
+    return e / e.sum()
+p = distribution(1.0)
+sharp = distribution(0.5)
+assert sharp[-1] > p[-1] and np.argmax(sharp) == np.argmax(p)
+np.testing.assert_allclose(sharp.sum(), 1.0)
+```
 
 ```python
 from scipy.special import softmax
@@ -77,53 +241,3 @@ p=softmax([0.,1.,2.])
 assert int(np.argmax(p))==2
 assert np.isfinite(p).all() and abs(p.sum()-1)<1e-12
 ```
-
-## Output interpretation
-The calculation verifies factorization, perplexity and temperature effects. Sharper distributions do not guarantee more accurate facts. The token-budget check uses already-counted toy tokens, not an invented universal tokenizer ratio.
-
-## Visualization
-```text
-text -> checkpoint tokenizer -> context tokens -> next-token logits -> decoding -> append -> repeat
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Record model revision, tokenizer, prompt, generation settings and maximum new tokens. Evaluate complete tasks and unsupported claims separately from likelihood. Enforce context limits using the actual tokenizer.
-
-## Assumptions
-Probabilities refer to the same fixed tokenization and scoring positions. Temperature is positive. The product is illustrative; real sequence probabilities should be accumulated in log space.
-
-## Advantages
-Autoregressive factorization supports variable-length generation and a uniform self-supervised objective over text sequences.
-
-## Limitations
-Finite context, training-data limitations and exposure to model-generated prefixes affect generation. Perplexity is not a complete task-quality or factuality metric.
-
-## Common mistakes
-Comparing perplexity across incompatible tokenizers, equating likelihood with truth, assuming temperature zero is ordinary division and forgetting output-token budget produce misleading conclusions.
-
-## Comparison with alternatives
-Masked encoders reconstruct selected positions with bidirectional context. Retrieval systems return source material. Causal generators predict continuation and may combine with retrieval through an explicit architecture.
-
-## Coding exercises
-Set both observed token probabilities to 0.5. Answer: mean loss is log(2) and perplexity is two, regardless of scoring two or ten identical-probability positions.
-
-## Mathematical exercises
-Why use log probabilities for long sequences? Answer: multiplying many small probabilities can underflow; summing their logarithms preserves a numerically useful scale.
-
-## Quiz with answer explanations
-Does a high next-token probability prove a generated claim is true? A: yes; B: no. Answer B. It measures model preference for a continuation, not external factual verification.
-
-## Real-world mini-project
-Build a local bigram language-model baseline on an explicitly provided small text corpus. Deliver tokenization, smoothing, held-out log loss, greedy and seeded sampled outputs, and a README stating that a bigram model is not an LLM.
-
-## Interview questions
-Why does tokenization affect cost and context? Answer: segmentation changes sequence length. Why is decoding separate from training? Answer: the trained distribution can support several selection rules.
-
-## Revision summary
-LLMs assign conditional token probabilities. Tokenizer contracts, log-space evaluation, context accounting and decoding choices make their behavior concrete.
-
-## Further reading
-- [Transformers text generation](https://huggingface.co/docs/transformers/llm_tutorial).
-- [Language models are unsupervised multitask learners](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf).

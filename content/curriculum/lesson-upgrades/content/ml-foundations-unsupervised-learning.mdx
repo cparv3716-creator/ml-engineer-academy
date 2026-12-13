@@ -1,0 +1,316 @@
+---
+id: ml-foundations-unsupervised-learning
+title: "Unsupervised learning"
+status: published
+---
+
+Required lesson IDs: none.
+
+# Unsupervised learning
+
+## 1. Discover structure without supplied target labels
+
+An engineer receives thousands of customer usage profiles, but no one has annotated customer segments. Rather than predict a known target, the engineer wants to find compact groups of similar usage. This is one example of unsupervised learning. Other examples include reducing a large feature set to a low-dimensional representation, estimating the density of typical measurements and flagging unusual observations.
+
+Unsupervised does not mean objective-free. An algorithm optimizes a precisely specified criterion based on inputs. The resulting structure depends on the features, units, preprocessing and objective. It may help us explore data or build a predictive pipeline, but it does not automatically discover true semantic categories.
+
+**Learning objectives:** distinguish clustering, dimensionality reduction and density modeling; derive the k-means centroid update; calculate the objective and one iteration by hand; fit a professional clusterer without labels; audit scale, initialization and evaluation leakage.
+
+## 2. What problem is the algorithm solving?
+
+| Method family | Output | Example question |
+| --- | --- | --- |
+| Clustering | Group identifiers and possibly representatives | Which customers have similar usage patterns? |
+| Dimensionality reduction | Fewer coordinates | Can we preserve much of the variation with fewer measurements? |
+| Density estimation | Probability distribution or density | What values tend to occur under this population? |
+| Anomaly detection | Unusualness score or decision | Which readings depart from typical patterns? |
+
+Each family defines its own assumptions. For example, PCA chooses a linear subspace for variance/reconstruction, whereas k-means partitions observations around centers. DBSCAN defines dense connected regions and can label some observations as noise. These objectives are not interchangeable and none necessarily represents externally meaningful classes.
+
+## 3. K-means: a simple clustering objective
+
+Let $x_i\in\mathbb R^d$ be input row $i$ for $i=1,\ldots,n$. Choose $k$ clusters in advance. Center $\mu_j\in\mathbb R^d$ represents group $j$, and $z_i\in\{1,\ldots,k\}$ assigns observation $i$ to one group. The squared Euclidean distance between two vectors $u,v$ is $\lVert u-v\rVert^2=\sum_{r=1}^d(u_r-v_r)^2$. K-means seeks to minimize within-cluster sum of squared distances:
+
+$$
+J(\mu,z)=\sum_{i=1}^n\lVert x_i-\mu_{z_i}\rVert^2.
+$$
+
+The objective has units of squared feature units if all coordinates share units; standardized features yield dimensionless squared distances. Adding more centers can only make the global optimum of this objective stay the same or decrease (if every group must be nonempty and $k\le n$, a split of an existing cluster can preserve or improve the optimum). So choosing $k$ by the smallest training inertia alone favors excessive complexity. Inertia values are not directly comparable after changing the distance or feature scaling.
+
+### 3.1 Assignment step
+
+Hold centers fixed. Each term involves only that row and its assigned center. The smallest total is obtained by separately choosing the smallest squared distance for every row:
+
+$$
+z_i\in\arg\min_{1\le j\le k}\lVert x_i-\mu_j\rVert^2.
+$$
+
+Break exact ties consistently, for example by the lowest index. Squaring a nonnegative distance preserves ordering, so no square root is required for assignment.
+
+### 3.2 Centroid update derivation
+
+Hold assignments fixed. For group $j$, let $S_j=\{i:z_i=j\}$ and $n_j=|S_j|>0$. Its loss as a function of candidate center $c$ is
+
+$$
+J_j(c)=\sum_{i\in S_j}\lVert x_i-c\rVert^2.
+$$
+
+Let $\bar x_j=n_j^{-1}\sum_{i\in S_j}x_i$. Rewrite $x_i-c=(x_i-\bar x_j)+(\bar x_j-c)$, expand the squared norm by dot products and sum:
+
+$$
+J_j(c)=\sum_{i\in S_j}\lVert x_i-\bar x_j\rVert^2+2(\bar x_j-c)^T\sum_{i\in S_j}(x_i-\bar x_j)+n_j\lVert\bar x_j-c\rVert^2.
+$$
+
+The middle vector sum is zero because $\bar x_j$ is the mean. The first term is fixed; the last term is nonnegative and vanishes only when $c=\bar x_j$. Thus
+
+$$
+\boxed{\mu_j\leftarrow\frac1{n_j}\sum_{i\in S_j}x_i.}
+$$
+
+Equivalently, differentiating coordinatewise gives gradient $2\sum_{i\in S_j}(c-x_i)$; setting it to zero gives the same mean. The Hessian is $2n_j I_d$ and is positive definite for a nonempty cluster. The update is undefined for an empty group, which needs an explicit policy, such as retaining its previous center or reinitializing it.
+
+### 3.3 Alternate the two steps
+
+```text
+Choose k and initial centers
+          |
+          v
+Assign every observation to nearest center
+          |
+          v
+Recompute mean of each nonempty cluster
+          |
+          v
+Check convergence ---- no ----> assign again
+          |
+         yes
+          v
+Return centers, assignments and objective
+```
+
+With standard nearest assignments and mean updates, neither step increases $J$. This does not guarantee the global minimum: different starting centers can lead to different stationary partitions, especially when groups overlap. Ties and empty groups require careful implementation. One dense iteration costs $O(nkd)$ time for distance comparisons; holding all distances costs $O(nk)$ memory, and a broadcast difference tensor can cost $O(nkd)$ transient memory. Practical libraries avoid unnecessarily large temporaries.
+
+## 4. Worked example: four scalar observations
+
+Use points $(0,2,8,10)$ and initial centers $(0,10)$.
+
+| Point | Distance squared to 0 | Distance squared to 10 | Group |
+| ---: | ---: | ---: | --- |
+| 0 | 0 | 100 | A |
+| 2 | 4 | 64 | A |
+| 8 | 64 | 4 | B |
+| 10 | 100 | 0 | B |
+
+Initial objective $J=0+4+4+0=8$. Update centers to $(0+2)/2=1$ and $(8+10)/2=9$. Reassignment leaves groups unchanged because their midpoint boundary remains 5. New squared residuals are each 1, giving $J=4$. The update reduced objective by 4. The cluster numbers A and B are arbitrary identifiers, not class labels.
+
+**Purpose and requirements.** Native Python; perform one assignment and centroid update on scalar data.
+
+```python
+x=[0.,2.,8.,10.]; centers=[0.,10.]
+labels=[min(range(len(centers)),key=lambda j:(v-centers[j])**2) for v in x]
+before=sum((v-centers[j])**2 for v,j in zip(x,labels))
+groups=[[v for v,j in zip(x,labels) if j==g] for g in range(len(centers))]
+updated=[sum(group)/len(group) if group else centers[j] for j,group in enumerate(groups)]
+after=sum((v-updated[j])**2 for v,j in zip(x,labels))
+print("Groups:",groups)
+print("Updated centers:",updated)
+print(f"Objective: {before:.1f} -> {after:.1f}")
+```
+
+**Expected printed output**
+
+```text
+Groups: [[0.0, 2.0], [8.0, 10.0]]
+Updated centers: [1.0, 9.0]
+Objective: 8.0 -> 4.0
+```
+
+`min` picks the first index at ties. The list comprehension builds group members; an empty group retains its previous center. The last loss uses fixed assignments, demonstrating the centroid-step improvement independently of reassignment.
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; expose the distance tensor and plot one update.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+X=np.array([[0.],[2.],[8.],[10.]])
+centers=np.array([[0.],[10.]])
+distance=((X[:,None,:]-centers[None,:,:])**2).sum(axis=2)
+z=distance.argmin(axis=1)
+updated=np.array([X[z==j].mean(axis=0) if np.any(z==j) else centers[j] for j in range(2)])
+fig,ax=plt.subplots(figsize=(7,2.8))
+ax.scatter(X[:,0],np.zeros(len(X)),c=z,cmap="coolwarm",vmin=0,vmax=1,label="Points")
+ax.scatter(centers[:,0],[.4,.4],marker="x",s=90,label="Initial centers")
+ax.scatter(updated[:,0],[.8,.8],marker="D",s=55,label="Updated centers")
+ax.axvline(5,color="gray",linestyle="--",label="Boundary")
+ax.set(xlabel="Scalar coordinate",yticks=[0,.4,.8],yticklabels=["Data","Initial","Updated"],ylim=(-.2,1.1))
+ax.legend(loc="upper center",bbox_to_anchor=(.5,-.25),ncol=2); fig.tight_layout()
+print("Distance shape:",distance.shape)
+print("Updated objective:",float(((X-updated[z])**2).sum()))
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Distance shape: (4, 2)
+Updated objective: 4.0
+```
+
+The broadcast difference has shape `(4,2,1)`; summing squared feature differences along axis 2 leaves `(4,2)` distances. `argmin(axis=1)` selects centers row by row. The vertical offsets in the plot separate stages for readability, not additional features.
+
+The plot shows the two iterations on a common horizontal scale. The registered k-means experiment provides another way to explore the assignment/update idea; compare different configurations and interpret geometry rather than assuming a semantic grouping. A clustering outcome with low inertia may still be unhelpful for the real task.
+
+## 5. Professional implementation: scaled Iris clustering
+
+**Purpose and requirements.** Optional scikit-learn; standardize and cluster bundled measured Iris features without species labels.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+X=StandardScaler().fit_transform(load_iris().data)
+model=KMeans(n_clusters=3,n_init=10,random_state=7).fit(X)
+manual=np.sum((X-model.cluster_centers_[model.labels_])**2)
+print("Center shape:",model.cluster_centers_.shape)
+print("Assigned rows:",len(model.labels_))
+print(f"Inertia: {model.inertia_:.3f}")
+print("Manual agrees:",bool(np.isclose(manual,model.inertia_)))
+```
+
+**Expected printed output**
+
+```text
+Center shape: (3, 4)
+Assigned rows: 150
+Inertia: 139.820
+Manual agrees: True
+```
+
+The fixed seed and ten initializations make the demonstration reproducible for the recorded library version. The number of groups is a chosen illustrative setting. Inertia is the within-cluster squared sum, not an accuracy score; cluster identifiers may permute across versions.
+
+All 150 input rows are used for an exploratory clustering illustration, not a predictive train/test claim. No species labels are passed to fitting or scaling. The computed inertia is compared against direct residual arithmetic, which verifies the numerical objective rather than proving the best possible clustering. If cluster assignments are later used as supervised features, fit the scaler and clusterer on training rows alone and transform/predict validation and test rows using frozen artifacts. If you inspect species labels to tune $k$ or scale, that inspection becomes part of model selection; reserve a separate audit.
+
+## 6. Geometry and limitations
+
+If one feature is measured in millimeters and another in meters, their numerical magnitudes can differ by 1,000 even for similar physical distances. In squared Euclidean distance that scale factor is squared. Standardization subtracts each feature mean and divides by its standard deviation, using training-only statistics in predictive pipelines. Standardization is not a universal fix: it can give noisy features undesired influence, and constant features need a defined policy. Choose representations based on the task.
+
+K-means favors compact groups around means; outliers pull centers, unequal densities and nonconvex shapes may yield poor partitions. It assigns every point to some center, even points far outside known groups. Density clustering may handle irregular shapes, but introduces neighborhood parameters. For an exploratory study, compare seeds, resampling stability, domain interpretability and possibly silhouette scores. Silhouette reflects distance geometry, not ground-truth category accuracy. Cluster labels may permute between fits; compare partitions using permutation-invariant measures rather than comparing raw integer labels.
+
+## 7. Exercises with solutions
+
+### A. Calculate a center in two dimensions
+
+Points $(1,1),(3,1),(2,4)$ form one group. **Solution:** coordinate means are $(1+3+2)/3=2$ and $(1+1+4)/3=2$. Center $(2,2)$. Squared distances are $2,2,4$, summing to 8. Moving the center to $(2,3)$ adds $3\lVert(0,1)\rVert^2=3$ by the centroid decomposition, so objective becomes 11.
+
+### B. Different starting centers
+
+For $(0,2,8,10)$, start at 0 and 2. **Hint:** points larger than 1 first join the second group. **Solution:** initial groups $(0)$ and $(2,8,10)$, centers 0 and $20/3\approx6.667$. The next midpoint is $10/3\approx3.333$, so point 2 joins the first group. Updating gives centers 1 and 9, and objective 4. This example reaches the same final groups despite different initialization; that is not a general theorem.
+
+### C. Debug an empty group
+
+Two identical centers are initialized and ties go to the first index. The second group has no points. **Solution:** its mean is undefined. Check the group count before dividing. A simple policy is retain its old center (may remain empty); a practical reseeding policy can place it at a distant observation. Report the policy, recompute assignments and check actual objective changes.
+
+### D. Coding exercise: feature scale changes distance
+
+Compare distances from $q=(0,0)$ to $a=(1,4)$ and $b=(3,1)$, then multiply the first coordinate by ten. **Solution:** originally squared distances $1+16=17$ and $9+1=10$, so b is nearer. Rescaled, a gives $100+16=116$, b gives $900+1=901$, so a is nearer. Geometry depends on feature units.
+
+**Purpose and requirements.** Native Python; compare squared distances before and after a coordinate rescaling.
+
+```python
+q=(0,0); a=(1,4); b=(3,1)
+for scale in (1,10):
+    da=(scale*(a[0]-q[0]))**2+(a[1]-q[1])**2
+    db=(scale*(b[0]-q[0]))**2+(b[1]-q[1])**2
+    print(scale,da,db,"nearer:","a" if da<db else "b")
+```
+
+**Expected printed output**
+
+```text
+1 17 10 nearer: b
+10 116 901 nearer: a
+```
+
+The same physical observations are represented with different coordinate scales, changing the effective distance weights.
+
+### E. Interview / pipeline
+
+An engineer fits PCA and clustering on all observations including final test rows, then trains a classifier using only training labels. Is the test independent? **Solution:** not under an inductive evaluation protocol; the transforms used test feature distribution. Fit every data-dependent transform only inside training folds, then apply frozen transforms to held-out rows. A specifically transductive protocol can allow unlabeled test inputs but must be disclosed and matched to intended use.
+
+## 8. Revision and reading
+
+Unsupervised objectives use input structure rather than supplied targets. K-means alternates nearest-center assignment and mean updates; the mean minimizes squared distance for a nonempty group. Initialization, scale and $k$ matter; a low geometric objective is not proof of semantic truth. Respect evaluation boundaries even without labels.
+
+- [scikit-learn clustering guide](https://scikit-learn.org/stable/modules/clustering.html)
+- [scikit-learn preprocessing guide](https://scikit-learn.org/stable/modules/preprocessing.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `ml-foundations-unsupervised-learning-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Hold assignments fixed. Differentiate the jth cluster loss with respect to its center to obtain $2\sum_{i:z_i=j}(\mu_j-x_i)$. Setting it to zero gives $n_j\mu_j=\sum_i x_i$, so the center is the mean when the cluster is nonempty. With centers fixed, each observation independently minimizes its contribution by choosing the closest center. Alternating the two minimizations cannot increase J, but does not prove a global minimum.
+
+### Guided mathematical steps
+
+**Step 1.** x_i is a point, z_i its assigned group, mu_j group j’s center, and J the clustering objective.
+
+$$J=\sum_i\lVert x_i-\mu_{z_i}\rVert^2$$
+
+**Step 2.** Average the assigned scalar observations for each updated center.
+
+$$\mu_0=(0+2)/2=1,\quad\mu_1=(8+10)/2=9$$
+
+**Step 3.** Evaluate distances using original centers zero and ten.
+
+$$J_{\mathrm{before}}=0+4+4+0=8$$
+
+**Step 4.** Evaluate the same groups after the center update.
+
+$$J_{\mathrm{after}}=1+1+1+1=4$$
+
+### Solved numerical example
+
+For scalar points $(0,2,8,10)$ with initial centers 0 and 10, nearest-center assignments produce groups $(0,2)$ and $(8,10)$. New centers are 1 and 9. Initial squared-distance sum is 8; after updating it is $1+1+1+1=4$.
+
+### Guided teaching lab
+
+Points [0,2,8,10] and centers [0,10] give first-group [0,2] and second [8,10]. Initial squared error is 0+4+4+0=8. Updated centers [1,9] give four unit squared residuals, totaling four.
+
+### Assumptions
+
+The toy update has nonempty clusters and finite Euclidean inputs. Squared distance favors compact roughly spherical groups after the chosen scaling.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x = np.array([[0.], [2.], [8.], [10.]])
+centers = np.array([[0.], [10.]])
+distance = np.sum((x[:, None, :]-centers[None, :, :])**2, axis=2)
+z = distance.argmin(axis=1)
+updated = np.array([x[z==j].mean(axis=0) for j in range(2)])
+np.testing.assert_allclose(updated.ravel(), [1., 9.])
+assert np.sum((x-updated[z])**2) == 4.
+assert np.sum((x-centers[z])**2) == 8.
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+X = StandardScaler().fit_transform(load_iris().data)
+model = KMeans(n_clusters=3, n_init=10, random_state=7).fit(X)
+manual = np.sum((X-model.cluster_centers_[model.labels_])**2)
+np.testing.assert_allclose(model.inertia_, manual)
+assert model.cluster_centers_.shape == (3, 4)
+```

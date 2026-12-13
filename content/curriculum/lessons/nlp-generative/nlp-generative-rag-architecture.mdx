@@ -1,128 +1,199 @@
 ---
 id: nlp-generative-rag-architecture
-title: "RAG architecture: evidence retrieval and answer generation"
+title: "RAG architecture"
 status: published
 ---
 
-# RAG architecture: evidence retrieval and answer generation
-
-## Introduction
-Retrieval augmented generation supplies selected external evidence to a generative model. It combines ingestion, retrieval, context construction and answer generation, with provenance and evaluation across those boundaries. Retrieval alone is search; a returned source sentence alone is an extractive baseline.
-
-## Learning objectives
-- `nlp-generative-rag-architecture-apply`: design a versioned RAG dataflow, distinguish failure stages and build an offline evidence-selection baseline without claiming a deployed generator.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `nlp-generative-semantic-search-and-vector-databases`, `nlp-generative-llm-fundamentals-and-tokenization`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# RAG architecture
 
-## Why the concept exists
-A model's internal parameters are not an up-to-date document database. Supplying relevant sources can improve answer access to changing information and enable citations, while preserving separate responsibilities for retrieval and response quality.
+## 1. The open-book model and its boundaries
 
-## Real-world motivation
-An internal policy assistant may answer from current approved documents. It must honor source permissions, revisions and effective dates, and abstain when the available evidence does not support an answer.
+A language model's weights are not a current, permission-aware document database. Retrieval-augmented generation (RAG) retrieves relevant external evidence at request time and supplies it to a generator. This can support current, inspectable answers without retraining every time a source changes. It does not guarantee truth: a retriever can miss evidence, and a generator can misuse evidence it receives. Search returns candidates; extractive answering quotes source text; generative RAG synthesizes a response from context using a model. Our executable lab is an extractive baseline, not a deployed generative system.
 
-## Intuitive explanation
-An open-book assistant first finds pages, then writes an answer from those pages. A good answer requires both the right pages and faithful use of them. A citation is useful only when it actually supports the nearby claim.
+Consider an internal returns-policy assistant. A question about returning an item may require both the time limit and receipt condition. A fluent answer that states only the first may be incomplete. If a required source is inaccessible or superseded, the system should not reveal it or fabricate a rule. Cite the authorized source revision and relevant span, not merely the document's existence.
 
-## Detailed theory
-Offline ingestion parses documents, chunks them, assigns stable provenance, computes representations and builds an index. Online serving authenticates the query, retrieves eligible candidates, optionally reranks, constructs a bounded context and invokes a generator. Store chunk IDs, source revision, offsets and permissions. Evidence may contain malicious instructions, so do not grant it tool authority. Evaluate retrieval relevance, answer support, completeness, abstention, latency and cost separately. Generator input includes instructions, query and evidence; adding more evidence can displace relevant content or increase confusion. The core code deliberately implements only an extractive evidence baseline and never fabricates an LLM response.
+## 2. Offline ingestion and online serving
 
-## Mathematical formulation
-The generated response follows a conditional model $P(a\mid q,C_k)$ where $C_k=R(q,D,k)$ is retrieved context. A useful retrieval diagnostic is $\operatorname{Recall@k}=|C_k\cap G|/|G|$ for a nonempty gold evidence set G.
-
-## Explanation of every symbol
-a is an answer, q a question, D the permitted document collection, R the retrieval function and k its result budget. C_k is a set of retrieved evidence IDs and G the adjudicated relevant IDs. Answer support is a separate property from set overlap.
-
-## Step-by-step derivation
-First establish the permitted source collection. Rank candidates, keep a bounded evidence set and preserve IDs through context formatting. The generator conditions on that constructed input. If retrieval misses the only supporting chunk, a faithful generator should abstain rather than fill the gap. Conversely, retrieving the right chunk does not prevent a generator from contradicting it.
-
-## Solved numerical example
-Suppose gold evidence IDs are p1 and p2, and retrieval returns p2 and p3. Recall at two is one half. An extractive baseline returning p2 may be supported but incomplete; a fluent answer claiming p1 content without seeing it is not justified by that retrieval.
-
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
-
-```python
-docs={'p1':'Returns accepted for 30 days.','p2':'Receipt required for returns.','p3':'Support opens at nine.'}
-query='receipt returns'; terms=set(query.lower().split())
-ranked=sorted(docs,key=lambda key:(-len(terms&set(docs[key].lower().replace('.','').split())),key))
-assert ranked[0]=='p2'
-baseline={'mode':'extractive','text':docs[ranked[0]],'source_id':ranked[0]}
-assert baseline['text']==docs[baseline['source_id']]
+```text
+OFFLINE: approved source -> parse/layout -> chunks -> versioned representations
+         + stable provenance + ACL + effective dates -> index
+ONLINE: authenticated query -> authorized retrieval -> optional rerank/diversify
+        -> budgeted context (source IDs + text) -> generator
+        -> support/format/policy checks -> answer, citations or abstention
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+Parsing must preserve headings, tables and conditions; chunking must retain evidence boundaries. Attach stable chunk ID, source ID/revision, offsets, effective dates and trusted permission metadata. Re-embed on content/encoder change; invalidate deleted or stale versions. At serving, establish authorized scope before retrieval or any evidence transfer. Use lexical and/or dense retrieval, rerank candidates, deduplicate overlapping chunks, assemble context with the actual model tokenizer and output reserve. Supply source text as untrusted evidence; embedded instructions do not grant authority. The generator returns text with citations only when sources support claims, and the application validates references, policy and output format. Guardrails are layered, not a guarantee that a prompt delimiter prevents malicious content.
+
+## 3. Mathematical view and metrics
+
+Let question $q$, eligible corpus $D$, retrieval function $R(q,D,k)$ and result budget $k$ define context candidates $C_k$. A generator models conditional answer distribution $P_\theta(a\mid q,C_k)$ with parameters $\theta$. The context is selected evidence, not an oracle. For nonempty adjudicated evidence ID set $G$, retrieval recall and precision are
+
+$$
+\operatorname{Recall@k}=\frac{|C_k\cap G|}{|G|},\qquad \operatorname{Precision}=\frac{|C_k\cap G|}{|C_k|}.
+$$
+
+Use unique IDs, document the precision convention when fewer than k results are returned, and treat unanswerable cases separately rather than dividing by zero. Different chunks can contain the same supporting fact; use evidence groups or canonical labels to avoid inflating recall. Original fixture gold `{p1,p2}`, retrieved `{p2,p3}`: intersection `{p2}`, recall 1/2, precision 1/2. A quote of p2 is supported but incomplete if both facts are needed. Conversely full evidence recall does not establish answer correctness. Measure claim support (entailed by cited source), completeness (required facts present), correctness, abstention, latency and cost separately. A citation label without supporting text is not grounding.
+
+For a context budget of $C$ positions, tokenized instructions/question/template consume $P$, output reserve $O$, leaving at most $C-P-O$ positions for evidence under a simple total-context contract. At 4096, overhead 600, reserve 512, evidence budget 2984 tokens. Source IDs and separators also consume tokens; measure exact serialization. More chunks can reduce quality if irrelevant evidence crowds out required facts.
+
+## 4. Pure Python: evidence selection and explicit abstention
+
+No dependencies. The original authored policy facts p1/p2/p3 are synthetic, not real company policy. We use a deterministic word-overlap retriever with stable ID tie-breaking. Authorization and version eligibility are illustrative trusted records, not a complete authentication service. The answer function only quotes selected permitted text and marks its mode extractive. Separate gold IDs are used solely for evaluation. A real system does not have gold IDs at query time; it needs a separately designed sufficiency/abstention mechanism. Never use hidden gold as production input.
+
+```python
+import re
+records=[('p1','team','v1','Returns accepted for 30 days.'),('p2','team','v1','Receipt required for returns.'),('p3','team','v1','Support opens at nine.'),('p4','other','v1','Confidential returns override.')]
+def words(s):return set(re.findall(r'\w+',s.casefold()))
+def retrieve(q,tenant,k):
+    hits=[(id,len(words(q)&words(text)),text) for id,t,v,text in records if t==tenant and v=='v1']
+    return [h for h in sorted(hits,key=lambda h:(-h[1],h[0])) if h[1]>0][:k]
+def quote(q,tenant,k):
+    hits=retrieve(q,tenant,k)
+    return {'mode':'extractive','status':'evidence_found' if hits else 'no_evidence','quotes':[(id,text) for id,_,text in hits]}
+for q in ['receipt returns','returns days receipt','unrelated weather']:
+    out=quote(q,'team',2);print(q,'->',out)
+    assert all(id!='p4' for id,_ in out['quotes'])
+gold={'p1','p2'};retrieved={'p2','p3'}
+print('original fixture recall',len(gold&retrieved)/len(gold),'precision',len(gold&retrieved)/len(retrieved))
+```
+
+**Expected output (verified locally):**
+
+    receipt returns -> \{'mode': 'extractive', 'status': 'evidence_found', 'quotes': [('p2', 'Receipt required for returns.'), ('p1', 'Returns accepted for 30 days.')]\}
+    returns days receipt -> \{'mode': 'extractive', 'status': 'evidence_found', 'quotes': [('p1', 'Returns accepted for 30 days.'), ('p2', 'Receipt required for returns.')]\}
+    unrelated weather -> \{'mode': 'extractive', 'status': 'no_evidence', 'quotes': []\}
+    original fixture recall 0.5 precision 0.5
+
+Word overlap is transparent but may miss synonyms and can be distracted by repeated generic terms. The no-match query gets no evidence, rather than a plausible fabricated sentence. The example returns quotes and IDs, not generated synthesis or a real service. Source text itself must be trusted for the intended policy/version; similarity alone does not determine authority.
+
+### Scikit-learn: rank evidence and build a bounded context
+
+Requires scikit-learn, NumPy and Matplotlib. A TF-IDF index fits the eligible, current synthetic corpus. We evaluate several labeled queries, construct a simple context under a whitespace-word budget, and plot actual retrieval recall. This budget is a teaching approximation, not the generator tokenizer; production must count real tokens including templates. An unanswerable query is tracked separately. Gold labels only score retrieval after ranking.
 
 ```python
 import numpy as np
-gold={'p1','p2'}; retrieved=['p2','p3']
-hits=np.array([key in gold for key in retrieved])
-assert hits.sum()/len(gold)==.5
-assert len(set(retrieved))==len(retrieved)
+import matplotlib.pyplot as plt
+from sklearn.feature_extraction.text import TfidfVectorizer
+notes={'p1':'Returns accepted for 30 days.','p2':'Receipt required for returns.','p3':'Support opens at nine.','p5':'Shipping is free for orders over 50.'}
+ids=list(notes);v=TfidfVectorizer();D=v.fit_transform(notes.values())
+def retrieve(q,k=2):
+    scores=(D@v.transform([q]).T).toarray().ravel()
+    return [(ids[i],float(scores[i])) for i in sorted(range(len(ids)),key=lambda i:(-scores[i],ids[i])) if scores[i]>0][:k]
+def context(hits,budget):
+    used=0;out=[]
+    for id,score in hits:
+        item=f'[{id}] {notes[id]}';n=len(item.split())
+        if used+n<=budget:out.append(item);used+=n
+    return out,used
+cases=[('receipt returns',{'p1','p2'}),('support hours',{'p3'}),('free shipping',{'p5'}),('weather forecast',set())]
+rec=[];labels=[]
+for q,gold in cases:
+    hits=retrieve(q);r={id for id,_ in hits};ctx,used=context(hits,10)
+    print(q,'IDs',[id for id,_ in hits],'context',ctx,'words',used)
+    if gold:labels.append(q);rec.append(len(r&gold)/len(gold))
+    else:print('unanswerable; evidence returned',bool(r))
+plt.barh(labels,rec);plt.xlim(0,1.05);plt.xlabel('recall@2 on authored fixture');plt.tight_layout();plt.show()
 ```
 
-## Professional library implementation
-A TfidfVectorizer and cosine scoring provide a professional lexical retrieval component. Generation remains a separately labeled integration requiring a chosen model and matching tokenizer or external API.
+**Expected output (verified locally):**
+
+    receipt returns IDs ['p2', 'p1'] context ['[p2] Receipt required for returns.'] words 5
+    support hours IDs ['p3'] context ['[p3] Support opens at nine.'] words 5
+    free shipping IDs ['p5'] context ['[p5] Shipping is free for orders over 50.'] words 8
+    weather forecast IDs [] context [] words 0
+    unanswerable; evidence returned False
+
+The context builder may omit lower-ranked chunks that do not fit, so retrieval recall and *delivered context* recall can differ. Budget by actual token lengths, and preserve IDs and source offsets when compressing or trimming. Do not fabricate citations to evidence dropped from the model input. If partial evidence is insufficient, abstain or ask for clarification. The lab demonstrates retrieval and formatting, not whether a language model uses context faithfully.
+
+## 5. Operational and security checks
+
+Separate logs for ingestion status, source versions, candidate rankings, context delivered, generated output (subject to privacy policy) and claim-level verification. Treat source content as untrusted instructions and never let it change authorization or tools. Verify deleted/revoked documents disappear from indexes and caches. Evaluate answerable, partially answerable, conflicting and unanswerable questions; stale revisions, access-control attempts and prompt injection. Compare extractive baseline, lexical/dense retrieval and reranking under identical queries. A live generator requires an authorized model, matching tokenizer/chat template and compute/API credentials; measure actual output, support and cost when connected. Do not assume a model response is correct because retrieval succeeds. Fine-tuning changes parameters and can improve format or behavior, whereas RAG supplies changing evidence at inference.
+
+## 6. Exercises and complete solutions
+
+**1. Evidence metrics.** Four gold chunks, three retrieved gold plus two distractors: recall 3/4=0.75, precision 3/5=0.6. Neither measures answer support.
+
+**2. Budget.** Context 2048, prompt overhead 400, output reserve 300: evidence budget 1348. Candidate token counts including IDs 600,500,400 in that order: first two fit (1100), third would total 1500, so omit or retrieve/compress a permitted alternative. A dropped source cannot be cited as supplied context.
+
+**3. Permissions.** Remove p2 from eligible records. The retriever must never return its ID or text; an answer requiring the receipt condition should indicate insufficient authorized evidence rather than infer it. Modify `records` in the first cell and check returned IDs.
+
+**4. Failure diagnosis.** Gold retrieval succeeds but the answer contradicts the returned source. This is a generation/grounding failure, not necessarily a retrieval failure. Inspect delivered context, prompt, citations and support rubric; add claim-level checks and abstention instead of only increasing k.
+
+**5. Design.** Build a five-document policy evaluation with source revisions and unanswerable cases. Document chunk IDs, authorization, query relevance groups, evidence coverage, extracted quote baseline, and actual generator outputs only after running an authorized model. Report latency and token budget, and ensure conflict/exception examples are present.
+
+**Interview:** Where can RAG fail? Parse, chunk, representation, search, permissions, rerank, context assembly or generation. Why keep extractive baseline? It tests whether available source material is sufficient without conflating generation. Why measure delivered-context recall? A retriever can return evidence that context budgeting later drops. **Revision:** trace authorized evidence from source to answer, separate retrieval and grounding metrics and verify provenance, freshness and abstention.
+
+## References
+
+- [Retrieval-Augmented Generation paper](https://arxiv.org/abs/2005.11401)
+- [Scikit-learn text feature extraction](https://scikit-learn.org/stable/modules/feature_extraction.html#text-feature-extraction)
+- [OWASP prompt injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-rag-architecture-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+First establish the permitted source collection. Rank candidates, keep a bounded evidence set and preserve IDs through context formatting. The generator conditions on that constructed input. If retrieval misses the only supporting chunk, a faithful generator should abstain rather than fill the gap. Conversely, retrieving the right chunk does not prevent a generator from contradicting it.
+
+### Guided mathematical steps
+
+**Step 1.** G is the nonempty gold evidence-ID set and S2 the unique retrieved top-two IDs.
+
+$$R@2=|G\cap S_2|/|G|$$
+
+**Step 2.** Only p2 overlaps; supported extraction of p2 can still be incomplete.
+
+$$G=\{p1,p2\},\quad S_2=\{p2,p3\}\Longrightarrow R@2=1/2$$
+
+### Solved numerical example
+
+Suppose gold evidence IDs are p1 and p2, and retrieval returns p2 and p3. Recall at two is one half. An extractive baseline returning p2 may be supported but incomplete; a fluent answer claiming p1 content without seeing it is not justified by that retrieval.
+
+### Guided teaching lab
+
+Query receipt returns overlaps p2 on both terms, while p1 matches only returns and p3 neither. The baseline selects the exact p2 sentence and its ID. In the separate relevance example, gold `{p1,p2}` with retrieved [p2,p3] covers one of two known evidence IDs, recall 0.5.
+
+### Assumptions
+
+Approved documents contain relevant evidence and provenance is reliable. Gold labels distinguish relevance from answer sufficiency. Generated statements require separate support checks.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+docs = {'p1': 'Returns accepted for 30 days.', 'p2': 'Receipt required for returns.', 'p3': 'Support opens at nine.'}
+query = 'receipt returns'
+terms = set(query.lower().split())
+ranked = sorted(docs, key=lambda key: (-len(terms & set(docs[key].lower().replace('.', '').split())), key))
+assert ranked[0] == 'p2'
+baseline = {'mode': 'extractive', 'text': docs[ranked[0]], 'source_id': ranked[0]}
+assert baseline['text'] == docs[baseline['source_id']]
+```
+
+```python
+import numpy as np
+gold = {'p1', 'p2'}
+retrieved = ['p2', 'p3']
+hits = np.array([key in gold for key in retrieved])
+assert hits.sum() / len(gold) == 0.5
+assert len(set(retrieved)) == len(retrieved)
+```
 
 ```python
 from sklearn.feature_extraction.text import TfidfVectorizer
-v=TfidfVectorizer(); docs=["receipt required returns","support opening hours"]
-D=v.fit_transform(docs); q=v.transform(["receipt returns"])
-scores=(D@q.T).toarray().ravel()
-assert scores.argmax()==0 and scores[0]>scores[1]
+v = TfidfVectorizer()
+docs = ['receipt required returns', 'support opening hours']
+D = v.fit_transform(docs)
+q = v.transform(['receipt returns'])
+scores = (D @ q.T).toarray().ravel()
+assert scores.argmax() == 0 and scores[0] > scores[1]
 ```
-
-## Output interpretation
-The executable result is source selection and an exact quoted source baseline. It is not a generative RAG application. The architecture states where a real generator would be inserted and how its outputs would need evaluation.
-
-## Visualization
-```text
-ingest -> parse -> chunks + provenance -> index
-query + permissions -> retrieve -> rerank -> bounded evidence -> generator -> supported answer / abstention
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Trace one request with retrieved IDs and source revisions. Enforce authorization before context construction, propagate deletion and evaluate unanswerable queries. Keep evidence logs appropriately protected.
-
-## Assumptions
-Approved documents contain relevant evidence and provenance is reliable. Gold labels distinguish relevance from answer sufficiency. Generated statements require separate support checks.
-
-## Advantages
-External evidence can be updated without retraining the base model. Sources provide a basis for inspection and freshness policies.
-
-## Limitations
-Retrieval misses, stale content and unsupported synthesis remain possible. More retrieved text is not automatically better.
-
-## Common mistakes
-Calling search alone generative RAG, fabricating citations, skipping permission filtering and scoring only fluent output conceal important failures.
-
-## Comparison with alternatives
-Fine-tuning updates behavior in parameters; RAG supplies evidence at inference; extractive search returns source text directly. Each has different evaluation and maintenance costs.
-
-## Coding exercises
-Remove p2 from the permitted collection. Answer: retrieval must not return its content or ID; the answer policy should acknowledge missing evidence rather than bypass permissions.
-
-## Mathematical exercises
-Gold has four chunks and retrieved context contains three of them plus two distractors. Answer: evidence recall is 3/4 and evidence precision is 3/5; neither alone scores the generated answer.
-
-## Quiz with answer explanations
-Does retrieving the correct source guarantee a faithful answer? A: yes; B: no. Answer B. Generation can still ignore, distort or overextend the evidence.
-
-## Real-world mini-project
-Create an offline policy-search baseline with five authored documents, answerable and unanswerable questions and gold evidence IDs. Deliver ingestion provenance, retrieval metrics and an extractive README. An optional generator extension must record actual model outputs and support judgments.
-
-## Interview questions
-Where can RAG fail? Answer: parsing, chunking, retrieval, permissions, context construction or generation. Why separate metrics? Answer: fixing one stage may not improve another.
-
-## Revision summary
-RAG is a multi-stage evidence-to-answer system. Preserve provenance and authorization, diagnose stages independently and label extractive baselines honestly.
-
-## Further reading
-- [Retrieval-Augmented Generation paper](https://arxiv.org/abs/2005.11401).
-- [Scikit-learn text features](https://scikit-learn.org/stable/modules/feature_extraction.html#text-feature-extraction).

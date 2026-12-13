@@ -1,133 +1,233 @@
 ---
 id: nlp-generative-fine-tuning
-title: "Fine-tuning, LoRA and QLoRA: adapt behavior with explicit budgets"
+title: "Fine-tuning"
 status: published
 ---
 
-# Fine-tuning, LoRA and QLoRA: adapt behavior with explicit budgets
-
-## Introduction
-Fine-tuning updates a pretrained model using a task or domain dataset. Full fine-tuning updates many base parameters; parameter-efficient methods train a smaller adaptation. LoRA and QLoRA reduce particular memory costs without making data quality or evaluation optional.
-
-## Learning objectives
-- `nlp-generative-fine-tuning-apply`: derive a low-rank update, calculate adapter parameter counts and distinguish LoRA from quantized-base QLoRA.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `nlp-generative-attention-and-pretraining`, `evaluation-model-selection`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Fine-tuning
 
-## Why the concept exists
-Prompting alone may not reliably teach a repeated output style or specialized behavior. Updating parameters can make that behavior more consistent, while adapters reduce the trainable state relative to updating a full dense weight matrix.
+## 1. Choose what to adapt
 
-## Real-world motivation
-A support assistant may need a consistent response format. Fine-tune on licensed, reviewed examples and compare with prompting on held-out tasks. Frequently changing facts often belong in retrieval rather than being memorized through repeated training.
+Pretraining supplies a general starting model. Fine-tuning changes parameters using a task or domain dataset. Continued pretraining often uses more domain text and a self-supervised objective; supervised instruction tuning optimizes responses to curated tasks; preference tuning uses comparative feedback. Full fine-tuning updates many base weights. Parameter-efficient fine-tuning (PEFT) freezes most base weights and trains smaller components. It is useful when storing or updating a full model per task is expensive.
 
-## Intuitive explanation
-Keep the original transformation and learn a small correction through a narrow bottleneck. QLoRA additionally stores the frozen base in a low-bit representation, while computing through dequantized operations and training adapters.
+For a support assistant that must return a consistent schema, begin with a prompt-only baseline, evaluate repeated failures, then consider supervised adaptation. Changing facts often belong in retrieval with source attribution rather than relying on parameter memorization. A tuned model can still produce unsupported answers. Adaptation is an empirical experiment, not a guarantee of instruction adherence.
 
-## Detailed theory
-LoRA freezes a base matrix and adds a product of two smaller trainable matrices. Common initialization makes one factor zero so the initial effective update is zero, while the other factor permits useful gradients. Target module names are architecture-specific. QLoRA combines low-bit base storage with adapter training and additional memory-saving choices; activations, optimizer state and temporary dequantization still consume memory. Quantized storage does not mean all arithmetic is four-bit. Supervised response tuning often masks prompt tokens from loss while retaining them as context. Train/validation splits must separate templates, users or documents where dependence exists. Meaningful adaptation requires pretrained weights and enough compute; the core lab only verifies adapter algebra.
+## 2. LoRA: a low-rank correction
 
-## Mathematical formulation
-$W_{eff}=W_0+(\alpha/r)BA$, where $W_0\in\mathbb{R}^{d_{out}\times d_{in}}$, $A\in\mathbb{R}^{r\times d_{in}}$ and $B\in\mathbb{R}^{d_{out}\times r}$. Trainable adapter count is $r(d_{in}+d_{out})$ rather than $d_{in}d_{out}$ for that matrix.
+Consider a frozen dense matrix $W_0\in\mathbb R^{d_{out}\times d_{in}}$ mapping input column $x\in\mathbb R^{d_{in}}$ to output of width $d_{out}$. Instead of tuning every entry, low-rank adaptation (LoRA) learns $A\in\mathbb R^{r\times d_{in}}$ and $B\in\mathbb R^{d_{out}\times r}$ with chosen positive integer rank $r$. Let $s=\alpha/r$ be a common scaling convention for hyperparameter $\alpha$. Then
 
-## Explanation of every symbol
-W0 is the frozen base, A and B adapter factors, r the chosen rank and alpha a scaling hyperparameter. d_in and d_out are input/output widths. Effective weight adds a low-rank correction; alpha/r is a convention that can differ in variants.
+$$
+W_{eff}=W_0+sBA,\qquad y=W_0x+sB(Ax).
+$$
 
-## Step-by-step derivation
-Apply A to reduce the input to r coordinates, then B to expand it to output width. Matrix multiplication gives BA, whose rank is at most r. Count entries in the two factors and add them. Freezing W0 removes its gradient and optimizer-state requirements, but not the need to compute forward/backward paths through the network.
+The factored operation first compresses to $r$ coordinates, then expands to output width. Matrix product $BA$ has rank at most $r$ because its column space lies inside the column space of $B$. This constrains the correction, not the rank of the frozen base. Low rank is a modeling assumption, not proof the chosen rank suffices. The adapter count is $r(d_{in}+d_{out})$ versus $d_{in}d_{out}$ full weights for this matrix, excluding biases and any other trainable modules.
 
-## Solved numerical example
-For a 1000-by-1000 matrix and rank eight, full tuning has one million trainable weights; the adapter has 8*(1000+1000)=16000, or 1.6%. A rank-one correction with B=[1,2] as a column and A=[3,4] as a row is [[3,4],[6,8]].
-
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
-
-```python
-din=dout=1000; rank=8
-assert rank*(din+dout)==16000
-assert rank*(din+dout)/(din*dout)==.016
-A=[3.,4.]; B=[1.,2.]
-delta=[[b*a for a in A] for b in B]
-assert delta==[[3.,4.],[6.,8.]]
+```text
+x (din) --> W0 frozen -----------------> base output (dout)
+       --> A (r,din) --> r --> B (dout,r) --> scale --> add
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+Original 1000-by-1000 example: rank eight requires $8(1000+1000)=16000$ trainable factors, 1.6% of one million base weights. Rank 16 gives 32000, 3.2%. This does not mean the whole model needs 1.6% of its previous memory or has twice the quality at rank 16.
+
+### Worked rank-one update
+
+Take base identity $W_0=I_2$, $A=(3,4)$, $B=(1,2)^T$, $s=0.5$, and input $x=(1,-1)^T$. Product
+
+$$
+BA=\begin{bmatrix}3&4\\6&8\end{bmatrix},\qquad Ax=3-4=-1.
+$$
+
+Base output $(1,-1)$ plus scaled adapter contribution $0.5(-1,-2)=(-0.5,-1)$ gives $(0.5,-2)$. The correction is rank one (second row twice first). In a standard dense linear layer without adapter dropout during inference, merged weight and factored forward agree algebraically. Quantized weights, runtime numerical precision, multiple adapters and architecture-specific variants require careful merge validation.
+
+### NumPy: exact factor and merge equivalence
+
+NumPy required. Compute the original fixture, count parameters, and compare direct and factored application. This demonstrates algebra, not a learned model.
 
 ```python
 import numpy as np
-W=np.eye(2); A=np.array([[3.,4.]]); B=np.array([[1.],[2.]])
-x=np.array([1.,-1.]); scale=.5
-np.testing.assert_allclose((W+scale*B@A)@x,W@x+scale*B@(A@x))
-assert np.linalg.matrix_rank(B@A)==1
-B0=np.zeros((2,1)); np.testing.assert_allclose(W+B0@A,W)
+A=np.array([[3.,4.]]);B=np.array([[1.],[2.]]);W0=np.eye(2);x=np.array([1.,-1.]);s=.5
+print('correction',(B@A).tolist(),'rank',np.linalg.matrix_rank(B@A))
+print('base',W0@x,'factored',W0@x+s*B@(A@x),'merged',(W0+s*B@A)@x)
+assert np.allclose(W0@x+s*B@(A@x),(W0+s*B@A)@x)
+for r in [8,16]:print('rank',r,'adapter parameters',2000*r,'percent',100*2000*r/1e6)
 ```
 
-## Professional library implementation
-PEFT can wrap a tiny random GPT-style model without a model download. Real LoRA training needs pretrained weights and data. QLoRA additionally needs a supported quantization stack; GPU memory and compatibility must be assessed separately and no quantized run is claimed here.
+**Expected output (verified locally):**
 
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+    correction [[3.0, 4.0], [6.0, 8.0]] rank 1
+    base [ 1. -1.] factored [ 0.5 -2. ] merged [ 0.5 -2. ]
+    rank 8 adapter parameters 16000 percent 1.6
+    rank 16 adapter parameters 32000 percent 3.2
 
-```python optional
-from transformers import GPT2Config, GPT2LMHeadModel
-from peft import LoraConfig, get_peft_model
+## 3. Which gradients are learned?
+
+For scalar loss $L(y)$ let upstream column gradient $g=\nabla_yL$. The differential of adapter output is $s(dB)Ax+sB(dA)x$ when input and base are held fixed. Applying the chain rule yields
+
+$$
+\nabla_B L=sg(Ax)^T,\qquad \nabla_A L=sB^Tgx^T.
+$$
+
+Matrix shapes are $(d_{out},r)$ and $(r,d_{in})$. Common initialization makes $B=0$ and $A$ nonzero, so initial effective update is zero. Initial A gradient is zero through B, while B may get a useful gradient through $Ax$. If both factors are zero, both gradients vanish at the initial point. Freezing $W_0$ removes its optimizer state and parameter gradient requirement, but input derivatives still propagate through it when earlier trainable parts require them. LoRA on attention projections is common, but module names, orientation and bias handling are architecture-specific.
+
+### Native PyTorch: train an actual rank-one adapter on a synthetic task
+
+CPU PyTorch and Matplotlib. Base matrix is fixed identity; target mapping differs by an exact rank-one correction. We use a synthetic regression objective to isolate adaptation, not a pretrained LLM. Train and validation inputs use independent fixed seeds. The printed first gradients verify zero-B initialization; the measured validation loss and merged-output equality show whether the local correction learned the constructed target. No downloaded model.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+import matplotlib.pyplot as plt
+torch.manual_seed(4);torch.set_num_threads(1)
+class Adapter(nn.Module):
+    def __init__(self):
+        super().__init__();self.register_buffer('W0',torch.eye(2));self.A=nn.Parameter(torch.randn(1,2)*.1);self.B=nn.Parameter(torch.zeros(2,1))
+    def forward(self,x):return x@self.W0.T+(x@self.A.T)@self.B.T
+    def merged(self):return self.W0+self.B@self.A
+true=torch.eye(2)+torch.tensor([[1.,2.],[-.5,-1.]])
+x=torch.randn(64,2,generator=torch.Generator().manual_seed(1));y=x@true.T
+xv=torch.randn(32,2,generator=torch.Generator().manual_seed(2));yv=xv@true.T
+model=Adapter();opt=torch.optim.Adam(model.parameters(),lr=.05);history=[]
+for step in range(250):
+    opt.zero_grad();loss=(model(x)-y).square().mean();loss.backward()
+    if step==0:print('initial A gradient zero',torch.count_nonzero(model.A.grad).item()==0,'B gradient nonzero',torch.count_nonzero(model.B.grad).item()>0)
+    opt.step()
+    with torch.no_grad():history.append((model(xv)-yv).square().mean().item())
+with torch.no_grad():
+    print('trainable parameters',sum(p.numel() for p in model.parameters()))
+    print(f'validation loss after first/final step {history[0]:.6f} {history[-1]:.8f}')
+    print('base unchanged',torch.equal(model.W0,torch.eye(2)),'merged parity',torch.allclose(model(xv),xv@model.merged().T,atol=1e-6))
+plt.semilogy(range(1,len(history)+1),history);plt.xlabel('update');plt.ylabel('synthetic validation MSE');plt.title('Rank-one correction learning');plt.grid(alpha=.3);plt.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    initial A gradient zero True B gradient nonzero True
+    trainable parameters 4
+    validation loss after first/final step 2.770604 0.00000000
+    base unchanged True merged parity True
+
+This is real CPU optimization of a tiny adapter. The base is a buffer, not optimized. Validation examples follow the same constructed linear rule; loss reduction does not establish real-world language-model adaptation. `merged` returns a new matrix, not an in-place change. Save a trained adapter together with exact base revision and scaling; avoid treating it as a standalone model.
+
+## 4. QLoRA and memory accounting
+
+QLoRA stores the frozen base in low-bit form (original method uses 4-bit NormalFloat with additional techniques such as double quantization and paged optimizers), computes through dequantized higher-precision operations, and learns LoRA adapters. Low-bit storage is not all-4-bit arithmetic. For an idealized $P$-parameter matrix at $q$ bits each, raw weight storage is $Pq/8$ bytes. One million values at 16 bits need two million bytes; at four bits need 500000 bytes, before scales, zero points/metadata, padding and other state. Actual training memory also includes activations, gradients, adapter weights, optimizer states, temporary buffers and dequantization. Longer sequences can dominate activation costs. Quantization can add approximation error and hardware constraints. Do not promise GPU-free QLoRA or a memory budget without measuring the supported stack.
+
+### Optional professional PEFT API (not executed here)
+
+Requires native `transformers`, `peft`, PyTorch; first two are unavailable locally. The tiny random GPT-style configuration needs no checkpoint download; it verifies adapter injection only. This is LoRA, not QLoRA. Real fine-tuning requires a compatible authorized pretrained model, tokenizer, data and resource plan; quantized-base training requires separate compatible quantization backend and hardware checks.
+
+Runtime boundary: Optional native/framework environment: peft, transformers. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from transformers import GPT2Config,GPT2LMHeadModel
+from peft import LoraConfig,get_peft_model
 base=GPT2LMHeadModel(GPT2Config(vocab_size=32,n_positions=16,n_embd=16,n_layer=1,n_head=2))
 cfg=LoraConfig(r=2,lora_alpha=4,target_modules=['c_attn'],task_type='CAUSAL_LM',fan_in_fan_out=True)
 model=get_peft_model(base,cfg)
-assert any('lora_' in n and p.requires_grad for n,p in model.named_parameters())
+print('LoRA parameters trainable',any('lora_' in n and p.requires_grad for n,p in model.named_parameters()))
 ```
 
-## Output interpretation
-The numerical checks establish parameter savings and equivalent factored application. They do not show useful task adaptation, and the random model has no pretrained knowledge.
+**Execution status:** Not verified in this environment. Not executed: missing peft, transformers
 
-## Visualization
-```text
-input -> frozen base --------------------> add -> output
-      -> small A -> rank-r state -> small B -> scale
-```
+    Expected stdout from hand calculation (not executed):
+    LoRA parameters trainable True
 
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+Target module name and orientation are specific to this GPT-style fixture. Inspect actual trainable parameter names and counts rather than copying module lists between architectures. No PEFT or quantized model run is claimed for this cell.
 
-## Practical implications
-Version base revision, tokenizer, adapter, target modules and dataset. Evaluate response quality, regression tasks and unsupported claims. Save adapter provenance because an adapter alone is not a standalone base model.
+## 5. Data, evaluation and deployment
 
-## Assumptions
+Split reviewed, licensed instruction examples by user, template or source group before tuning. For response-only loss, prompt tokens remain context while prompt labels are ignored; use actual chat template and target alignment. Train with a documented learning rate, rank, target modules, scaling and early stopping; compare prompt-only and retrieval baselines. Check held-out task performance, unsupported claims, regressions and safety. Record exact base/tokenizer/adapter revisions and serving compatibility. When serving multiple adapters, enforce isolation and validate merge/load equality under supported precision. Full fine-tuning can update more directions but consumes more state; prompting changes only context; retrieval supplies external evidence. Use the intervention that addresses measured failure.
+
+## 6. Exercises and solutions
+
+**1. Parameter count.** Matrix $4096\times1024$, rank 8: full weights $4194304$; adapters $8(4096+1024)=40960$, roughly 0.9766%. Count actual target matrices separately.
+
+**2. Initialization.** Why initialize only one factor to zero? With B zero, correction and A gradient initially zero, but B receives $sg(Ax)^T$. With both factors zero, both gradients vanish. The supplied autograd lab verifies the first behavior.
+
+**3. Memory.** Seven billion ideal values at four bits require 3.5 billion bytes (about 3.26 GiB), raw weight storage only. This is not total GPU memory; activations, metadata, adapters, optimizer state and temporary allocations must be budgeted.
+
+**4. Debugging.** Adapter trained against a base revision different from the serving base. The correction may load by shape but produce wrong behavior. Store a base revision/hash and tokenizer/target-module configuration; validate predictions before deployment.
+
+**5. Design.** A company policy changes weekly and a model must answer with current citations. Prefer a retrieval-based evidence pipeline with permission filtering and factuality evaluation. Fine-tune response format only if a measured prompt/retrieval baseline fails consistently; do not rely on memorizing current policies.
+
+**Interview:** What does rank bound? The rank of BA, not W0. Why does freezing not eliminate backward compute? Earlier trainable modules still need gradients through frozen operations. Does QLoRA mean all arithmetic four-bit? No. **Revision:** derive shapes and gradients, count actual trainable state, distinguish quantized storage from compute, and evaluate on held-out tasks.
+
+## References
+
+- [LoRA paper](https://arxiv.org/abs/2106.09685)
+- [QLoRA paper](https://arxiv.org/abs/2305.14314)
+- [PEFT LoRA documentation](https://huggingface.co/docs/peft/developer_guides/lora)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-fine-tuning-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Apply A to reduce the input to r coordinates, then B to expand it to output width. Matrix multiplication gives BA, whose rank is at most r. Count entries in the two factors and add them. Freezing W0 removes its gradient and optimizer-state requirements, but not the need to compute forward/backward paths through the network.
+
+### Guided mathematical steps
+
+**Step 1.** W0 is frozen output-by-input base weight, B output-by-r, A r-by-input, r adapter rank and alpha scaling.
+
+$$W_{\mathrm{adapted}}=W_0+(\alpha/r)BA$$
+
+**Step 2.** Count entries in the two trainable factors; exclude unrelated parameters from this count.
+
+$$P_{\mathrm{adapter}}=r(d_{\mathrm{out}}+d_{\mathrm{in}})$$
+
+**Step 3.** Insert the square-matrix dimensions and rank.
+
+$$P_{\mathrm{adapter}}=8(1000+1000)=16000$$
+
+**Step 4.** The 1.6% ratio counts trainable entries for this matrix, not total runtime memory.
+
+$$P_{\mathrm{adapter}}/P_{\mathrm{full}}=16000/1000000=0.016$$
+
+### Solved numerical example
+
+For a 1000-by-1000 matrix and rank eight, full tuning has one million trainable weights; the adapter has 8*(1000+1000)=16000, or 1.6%. A rank-one correction with B=[1,2] as a column and A=[3,4] as a row is [[3,4],[6,8]].
+
+### Guided teaching lab
+
+A 1000-by-1000 full matrix has one million parameters. Rank eight uses factors with 8000 entries each, totaling sixteen thousand or 1.6% of full tuning. A rank-one column [1,2] times row [3,4] gives [[3,4],[6,8]], whose rows are dependent.
+
+### Assumptions
+
 A low-rank correction is sufficient for the intended adaptation. The base model and tokenizer are compatible and legally usable. The hand algebra uses exact dense values, not quantization error.
 
-## Advantages
-Adapters reduce trainable parameter and optimizer-state costs and can be stored separately for multiple tasks.
+## Retained executable regression lab
 
-## Limitations
-Training activations and the base still require memory. Low rank limits adaptation capacity; quantization introduces numerical and hardware constraints.
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
-## Common mistakes
-Claiming QLoRA eliminates GPU needs, using target-module names from another architecture, losing the base revision or including validation examples in tuning undermines reproducibility.
+```python
+din = dout = 1000
+rank = 8
+assert rank * (din + dout) == 16000
+assert rank * (din + dout) / (din * dout) == 0.016
+A = [3.0, 4.0]
+B = [1.0, 2.0]
+delta = [[b * a for a in A] for b in B]
+assert delta == [[3.0, 4.0], [6.0, 8.0]]
+```
 
-## Comparison with alternatives
-Prompting changes context, retrieval changes supplied evidence and fine-tuning changes parameters. Full fine-tuning allows broader updates at greater state cost.
-
-## Coding exercises
-Double rank from eight to sixteen for the same square matrix. Answer: adapter parameters double to 32000; this does not imply double quality, so rank is a validation choice.
-
-## Mathematical exercises
-If B starts at zero, is the initial correction zero? Answer: yes. The gradient with respect to A initially passes through zero B, while B can receive a nonzero gradient through a nonzero A.
-
-## Quiz with answer explanations
-Does four-bit base storage mean every QLoRA training operation uses four-bit arithmetic? A: yes; B: no. Answer B. Computation commonly uses higher-precision values and separate adapter and optimizer state.
-
-## Real-world mini-project
-Create an adaptation plan with a licensed small instruction dataset, prompt-only baseline and held-out template groups. Deliver an optional LoRA training script, environment/memory requirements, measured evaluation when run and adapter/base manifests. Do not fabricate a training result.
-
-## Interview questions
-Why can a small adapter still require substantial memory? Answer: frozen model storage, activations and temporary compute remain. When prefer RAG? Answer: when reliable changing evidence should be supplied at inference.
-
-## Revision summary
-LoRA adds a factored correction; QLoRA quantizes frozen-base storage as part of a broader training recipe. Count each memory component and validate actual behavior.
-
-## Further reading
-- [LoRA paper](https://arxiv.org/abs/2106.09685).
-- [QLoRA paper](https://arxiv.org/abs/2305.14314).
-- [PEFT LoRA](https://huggingface.co/docs/peft/developer_guides/lora).
+```python
+import numpy as np
+W = np.eye(2)
+A = np.array([[3.0, 4.0]])
+B = np.array([[1.0], [2.0]])
+x = np.array([1.0, -1.0])
+scale = 0.5
+np.testing.assert_allclose((W + scale * B @ A) @ x, W @ x + scale * B @ (A @ x))
+assert np.linalg.matrix_rank(B @ A) == 1
+B0 = np.zeros((2, 1))
+np.testing.assert_allclose(W + B0 @ A, W)
+```

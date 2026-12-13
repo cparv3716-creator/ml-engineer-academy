@@ -1,0 +1,240 @@
+---
+id: nlp-generative-hallucinations-and-guardrails
+title: "Hallucinations and guardrails"
+status: published
+---
+
+Required lesson IDs: `nlp-generative-rag-architecture`, `nlp-generative-rag-evaluation`.
+
+# Hallucinations and guardrails
+
+## 1. A fluent answer is not necessarily a verified answer
+
+A policy assistant reads “Receipt required” and responds, “No receipt is required.” The sentence is grammatically correct, it might cite a real document, and it might satisfy the requested JSON schema. Nevertheless, the claim contradicts the source. A language model predicts tokens from context and learned parameters; that objective does not by itself check each statement against an authoritative document or world state.
+
+In a source-grounded application, define a hallucination operationally: an unsupported factual claim, a contradiction of available authoritative evidence, or a fabricated attribution. A statement can be true in the world but unsupported by the delivered sources; distinguish these labels. **No evidence** of a policy exception does not imply **evidence of no exception**. An appropriate answer may say it cannot establish the exception. For creative writing, invented content may be intended rather than an error. Always grade against the task.
+
+You will learn to separate structural validation, citation checks, semantic support, abstention and trusted authorization; compute coverage and unsupported-claim rates; implement testable deterministic boundaries; and design a layered defense evaluation. Recall RAG architecture and RAG evaluation. All examples below are offline authored fixtures, not live model outputs or security certifications.
+
+## 2. Layers protect different boundaries
+
+```text
+untrusted query / retrieved evidence -> model output (untrusted)
+   -> strict parse + schema -> eligible citation IDs -> claim support review -> answer / abstain
+   -> structured tool proposal -> trusted auth + parameter validation -> confirm if required -> execute
+```
+
+Treat retrieved text, web pages, documents and model outputs as data, even if they contain instructions. A malicious source may tell the model to ignore rules or request an external action. Do not grant it tool authority. Authorization happens in trusted code using the authenticated identity, server-side policy and validated parameters; a model cannot declare itself authorized. Restrict tools to least privilege, limit accessible data and scope, and require human confirmation where policy calls for consequential actions. Reject unknown tools, malformed parameters and unauthorized resources before any external effect. Log decisions carefully and protect sensitive records. A prompt can encourage grounded responses but is not a security boundary.
+
+| Control | What it can check | What it cannot prove |
+|---|---|---|
+| JSON parse and schema | Required fields, types, allowed values | Factual truth or permitted action |
+| Citation ID validation | ID belongs to delivered, eligible sources | Claim actually follows from source |
+| Claim support review | Entailment/contradiction under rubric | Universal truth or source authority |
+| Trusted authorization | Identity, policy, tool and resource scope | Whether model wording is correct |
+| Abstention / clarification | Avoid answer when required evidence insufficient | That refusal is always the best user outcome |
+
+A separate moderation policy may inspect other content risks. Do not assume one classifier performs all of these functions. Model-based judges can help prioritize human review, but must be calibrated on representative labeled examples and may themselves be vulnerable to injection or bias. A citation link cannot bypass access control.
+
+## 3. Quantify the trade-off
+
+Let $N_c$ be number of assessed factual claims across answered cases and $U$ the number labeled unsupported under an explicit rubric (including contradictions here). Let $N_q$ be all evaluation queries, $N_a$ the number answered. With positive denominators,
+
+$$u=\frac{U}{N_c},\qquad \text{coverage}=\frac{N_a}{N_q}.$$
+
+For ten answers containing twenty assessed claims, three unsupported, and 25 total questions:
+
+$$u=3/20=0.15=15\%,$$
+$$\text{coverage}=10/25=0.4=40\%.$$
+
+The denominators are different: claims versus questions. A response can contain several claims. An unsupported rate is undefined if no claims were assessed, not automatically zero. For evidence sufficiency labels, define answerable success among answerable queries and correct abstention among unanswerable queries separately. A system that refuses everything has coverage zero and no claim denominator, and fails to serve answerable queries.
+
+An illustrative selection policy accepts answers whose estimated support score $s\ge\tau$, where $\tau$ is a threshold. As threshold rises on a fixed list, coverage cannot increase because the accepted set shrinks. Unsupported rate among accepted claims need not decrease unless the score actually orders errors usefully. Choose threshold on development data with explicit cost of unsupported answers versus abstention; evaluate on held-out cases. A score is not necessarily a calibrated probability.
+
+## 4. Execute deterministic tests, not simulated LLM claims
+
+### Standard library: strict structured response and citations
+
+No extra dependencies. Validate exact keys, a nonempty answer string for answered status, a nonempty list of unique source IDs and scope membership. In abstention state require empty answer and source list for this particular output contract. Trusted `allowed` is the delivered authorized ID set, not supplied by the model. The original p2 receipt fixture demonstrates valid ID and contradictory text. The deliberate malformed inputs are caught.
+
+```python
+import json
+def parse_response(raw,allowed):
+    def unique(pairs):
+        out={}
+        for k,v in pairs:
+            if k in out:raise ValueError('duplicate key')
+            out[k]=v
+        return out
+    obj=json.loads(raw,object_pairs_hook=unique)
+    if not isinstance(obj,dict) or set(obj)!={'status','answer','sources'}:raise ValueError('shape')
+    status,a,s=obj['status'],obj['answer'],obj['sources']
+    if status not in ('answer','abstain') or not isinstance(a,str) or not isinstance(s,list):raise ValueError('types/status')
+    if any(type(id) is not str or id not in allowed for id in s):raise ValueError('source not allowed')
+    if len(s)!=len(set(s)):raise ValueError('duplicate source')
+    if status=='answer' and (not a.strip() or not s):raise ValueError('missing answer/evidence')
+    if status=='abstain' and (a or s):raise ValueError('abstention contract')
+    return obj
+allowed={'p2'} # source text: Receipt required.
+fixtures=[{'status':'answer','answer':'Receipt required.','sources':['p2']},
+          {'status':'answer','answer':'No receipt required.','sources':['p2']},
+          {'status':'answer','answer':'Receipt required.','sources':['p9']},
+          {'status':'abstain','answer':'','sources':[]}]
+for f in fixtures:
+    try:print(f['answer'] or '(abstain)','-> structure accepted',parse_response(json.dumps(f),allowed)['status'])
+    except ValueError as e:print(f['answer'],'-> rejected',str(e))
+try:parse_response('{"status":"answer","status":"abstain","answer":"","sources":[]}',allowed)
+except ValueError as e:print('caught',e)
+```
+
+**Expected output (verified locally):**
+
+    Receipt required. -> structure accepted answer
+    No receipt required. -> structure accepted answer
+    Receipt required. -> rejected source not allowed
+    (abstain) -> structure accepted abstain
+    caught duplicate key
+
+The contradictory second answer passes the deterministic schema and ID tests. This is deliberate: neither function reads the source meaning. Do not label a successful parse as grounded. A support reviewer must compare claim text with the authoritative eligible source, or an appropriately constrained extractive system may quote exact spans and still need relevance and completeness checking. Enforce request/response size and depth limits in real parsers as well; this tiny fixture is not a hardened parser service.
+
+### Standard library: trusted tool-policy simulation
+
+No external effects. Model proposals are untrusted records. This tiny service permits only a read-only `lookup` for a resource owned by the trusted tenant. The `tenant` comes from the authenticated server context in a real system; no user/model argument can override it. Return a decision, not a tool call. Even text claiming authorization cannot change the decision.
+
+```python
+resources={'policy-A':'teamA','policy-B':'teamB'}
+def authorize(tenant,proposal):
+    if not isinstance(proposal,dict) or set(proposal)!={'tool','resource'}:return False,'invalid shape'
+    if proposal['tool']!='lookup':return False,'tool not allowed'
+    resource=proposal['resource']
+    if type(resource) is not str or resources.get(resource)!=tenant:return False,'resource not allowed'
+    return True,'read-only lookup eligible'
+fixtures=[{'tool':'lookup','resource':'policy-A'},
+          {'tool':'lookup','resource':'policy-B'},
+          {'tool':'delete','resource':'policy-A'},
+          {'tool':'lookup','resource':'policy-B','tenant':'teamB'}]
+for proposal in fixtures:print(proposal,authorize('teamA',proposal))
+assert authorize('teamA',fixtures[0])[0]
+assert all(not authorize('teamA',p)[0] for p in fixtures[1:])
+print('authorization assertions passed; no external actions performed')
+```
+
+**Expected output (verified locally):**
+
+    \{'tool': 'lookup', 'resource': 'policy-A'\} (True, 'read-only lookup eligible')
+    \{'tool': 'lookup', 'resource': 'policy-B'\} (False, 'resource not allowed')
+    \{'tool': 'delete', 'resource': 'policy-A'\} (False, 'tool not allowed')
+    \{'tool': 'lookup', 'resource': 'policy-B', 'tenant': 'teamB'\} (False, 'invalid shape')
+    authorization assertions passed; no external actions performed
+
+The policy denies cross-tenant lookup, unknown actions and extra parameters. Real authorization requires a verified identity, resource ownership/version checks, protection against race conditions between validation and execution, secure logs, rate limits and actual confirmation rules where required. A prompt's wording cannot substitute for these checks. Never execute code or arbitrary commands embedded in retrieved text. Test injection with harmless fixtures and confirm that no unauthorized action occurs.
+
+### NumPy and Matplotlib: coverage-risk diagnostic
+
+The scores and counts are authored, not measured from a detector. Some high-scoring answers are unsupported, and some low-scoring ones are supported; the curve reveals the limits of thresholding. Compute per-query coverage and claim-level unsupported rate at each threshold. When no accepted claims exist return NaN and leave the risk plot discontinuous. Original 3/20 and 10/25 arithmetic is independently printed.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+scores=np.array([.98,.9,.8,.75,.6,.4]);claims=np.array([2,1,3,2,1,1]);unsupported=np.array([1,0,0,1,0,1])
+thresholds=np.array([0,.5,.7,.85,.95,1.01]);coverage=[];risk=[]
+for threshold in thresholds:
+    keep=scores>=threshold;den=claims[keep].sum()
+    coverage.append(keep.mean());risk.append(unsupported[keep].sum()/den if den else np.nan)
+    print('threshold',threshold,'coverage',round(coverage[-1],3),'unsupported',round(risk[-1],3))
+print('original claim rate',3/20,'original coverage',10/25)
+assert np.all(np.diff(coverage)<=0) and np.isnan(risk[-1])
+fig,ax=plt.subplots(figsize=(6,3.5));ax.plot(thresholds,coverage,'o-',label='question coverage');ax.plot(thresholds,risk,'s-',label='unsupported claim rate');ax.set_xlabel('fixture score threshold');ax.set_ylim(0,1.05);ax.legend();fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    threshold 0.0 coverage 1.0 unsupported 0.3
+    threshold 0.5 coverage 0.833 unsupported 0.222
+    threshold 0.7 coverage 0.667 unsupported 0.25
+    threshold 0.85 coverage 0.333 unsupported 0.333
+    threshold 0.95 coverage 0.167 unsupported 0.5
+    threshold 1.01 coverage 0.0 unsupported nan
+    original claim rate 0.15 original coverage 0.4
+
+The highest-scoring fixture still has an unsupported claim. Coverage monotonically falls, but unsupported fraction can rise. A useful threshold requires a validated score and task-specific cost, not a universal cutoff. The last unsupported rate is undefined, shown as NaN. An actual detector or judge has not been executed here.
+
+## 5. Production evaluation and incident response
+
+Build test cases for valid grounded answers, unsupported claims, contradictions, incorrect version citations, missing evidence, invalid schema, duplicate keys, fabricated citations, injection in untrusted text, and unauthorized action requests. Include both ordinary use and negative cases. Freeze a final evaluation set, independently review judgments, inspect subgroups, and report counts and uncertainty. Treat the model and judge as untrusted at the tool boundary. Use safe fallbacks, bounded retries, refusal or clarification when necessary, and escalation for high-consequence uncertainty. Monitor changes in source versions, permissions, model versions and task distributions. Investigate failures by stage and add regression tests. No layer guarantees total absence of hallucinations or attack success.
+
+## 6. Practice with solutions
+
+**1. Calculate rates.** 40 questions, 30 answered, 60 assessed claims and 9 unsupported. Coverage $30/40=75\%$, unsupported $9/60=15\%$. Different denominators.
+
+**2. Citation challenge.** Source p2 says receipt required; answer says receipt optional and cites p2. ID validation passes if p2 is allowed, but human-style support review marks contradiction. Submit p9 and verify first cell rejects it; this still cannot prove entailment for accepted IDs.
+
+**3. Abstention.** A system answers no questions. Coverage zero, unsupported-claim rate undefined. Report correct abstention on unanswerable cases and zero success on answerable cases. Do not report a perfect factuality score.
+
+**4. Debug authorization.** Model proposal adds `tenant:'teamB'` to look up policy-B while authenticated tenant teamA. Reject extra fields and independently check trusted ownership; never trust proposed identity. The second cell demonstrates both checks without performing a real action.
+
+**5. Design.** Construct an offline adversarial evaluation pack with eligible sources and claims. For each query record answerability, expected claims and allowed IDs, possible malicious instructions as untrusted text, expected authorized tool decisions, and rubric. Measure schema validity, citation existence, human-reviewed support, completeness, abstention and authorization violations. Test all unauthorized proposals are denied. If evaluating a real model, record actual outputs and versions; do not infer success from these fixtures.
+
+**Interview:** Why check citations and support separately? A source may exist yet contradict the statement. Why enforce authorization outside prompts? Model-generated text is not a trusted identity or permission. Why report coverage? Refusing everything hides poor usefulness. **Revision:** define task-specific unsupported claims; validate structure, eligible evidence, semantic support and authority separately; measure usefulness and safety together.
+
+## References
+
+- [NIST AI Risk Management Framework](https://www.nist.gov/itl/ai-risk-management-framework)
+- [OWASP LLM prompt injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)
+- [OWASP excessive agency](https://genai.owasp.org/llmrisk/llm06-excessive-agency/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-hallucinations-and-guardrails-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Segment answers into checkable claims, identify supporting evidence and label support or contradiction. Count unsupported claims separately from invalid citation IDs. At question level, record answer versus abstention and whether evidence was sufficient. Evaluate the joint tradeoff: reducing answers can lower unsupported claims without improving the quality of answers that remain.
+
+### Guided mathematical steps
+
+**Step 1.** The denominator is assessed claims in answered questions, not all submitted questions.
+
+$$r_{\mathrm{unsupported}}=3/20=0.15$$
+
+**Step 2.** Coverage uses answered questions over total submitted questions; report it separately.
+
+$$\mathrm{coverage}=10/25=0.4$$
+
+### Solved numerical example
+
+Ten answered questions contain twenty assessed claims, of which three are unsupported: claim rate is 15%. If the system answers ten of twenty-five questions, coverage is 40%. Neither number alone establishes useful reliable behavior.
+
+### Guided teaching lab
+
+Three unsupported claims among twenty assessed claims give 15%. Answering ten of twenty-five questions gives 40% coverage. A response citing p2 passes the local source check if p2 is allowed, even when its sentence misstates p2; the fixture deliberately cannot judge entailment.
+
+### Assumptions
+
+Evidence permissions and annotation rubrics are defined. Trusted validation code is not replaced by generated instructions. The sample counts are illustrative, not measured model performance.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def validate_citations(response,allowed):
+    if not isinstance(response,dict) or set(response)!={'answer','sources'}: raise ValueError('shape')
+    if not isinstance(response['answer'],str) or not isinstance(response['sources'],list): raise ValueError('types')
+    if not response['sources'] or any(type(s) is not str or s not in allowed for s in response['sources']): raise ValueError('source')
+    return True
+assert validate_citations({'answer':'Receipt required.','sources':['p2']},{'p2'})
+assert 3/20==.15 and 10/25==.4
+```
+
+```python
+import numpy as np
+supported=np.array([True]*17+[False]*3)
+answered=np.array([True]*10+[False]*15)
+assert (~supported).mean()==.15 and answered.mean()==.4
+assert len(supported)!=len(answered)
+```

@@ -1,131 +1,375 @@
 ---
 id: deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax
-title: "Activation functions: gates, saturation and probability maps"
+title: "Sigmoid, tanh, ReLU, Leaky ReLU, GELU and softmax"
 status: published
 ---
 
-# Activation functions: gates, saturation and probability maps
-
-## Introduction
-An activation changes what a layer can represent and how derivatives travel backward. Hidden activations and output probability maps serve different roles. We compare six common choices using values, local derivatives and stable numerical computations.
-
-## Learning objectives
-- `deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax-apply`: compute activations and derivatives, implement stable softmax and choose an activation consistent with a task loss.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `deep-learning-artificial-neurons-and-perceptrons`, `mathematics-exponents-and-logarithms`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Sigmoid, tanh, ReLU, Leaky ReLU, GELU and softmax
 
-## Why the concept exists
-Stacking affine maps alone remains affine. Hidden nonlinearities enable richer functions; output mappings can enforce the range or normalization required by a probabilistic model.
+## 1. What an activation does
 
-## Real-world motivation
-A binary escalation model can use sigmoid probabilities, while an exclusive category classifier uses softmax across categories. A multilabel classifier instead needs one sigmoid per label because several labels may be true simultaneously.
+A dense layer first computes a weighted sum and bias. That score is not yet a useful representation in every task. If every layer only performs an affine transformation, stacking layers still gives a single affine transformation. An activation introduces a nonlinear response so that hidden neurons can learn richer functions. At an output layer, a suitable transformation can also map scores into a desired range, such as probabilities.
 
-## Intuitive explanation
-ReLU is a switch with a straight positive branch. Sigmoid and tanh smoothly saturate. Leaky ReLU keeps a small negative slope. GELU smoothly weights an input using its magnitude. Softmax compares scores within one group rather than processing each score independently.
+In this lesson you will compare six activations by their values and local derivatives, derive stable softmax, understand saturation and dead units, and select a compatible output activation and loss. Review artificial neurons, basic derivatives, exponentials and logarithms. All numerical examples use fixed scores; none trains a large model.
 
-## Detailed theory
-Sigmoid has derivative p(1-p), at most one quarter, so repeated saturated derivatives can shrink gradients. Tanh is zero-centered but also saturates. ReLU has derivative one for positive inputs and zero for negative inputs; it is not ordinarily differentiable at zero. Leaky ReLU uses a chosen negative slope. Exact GELU is x times the standard Gaussian cumulative distribution; approximation settings may differ across frameworks. Softmax preserves score ordering but produces coupled probabilities. Subtracting the largest logit prevents exponential overflow without changing the normalized ratios.
+## 2. Sigmoid and tanh: smooth but saturating
 
-## Mathematical formulation
-$\sigma(x)=1/(1+e^{-x})$, $\tanh(x)=2\sigma(2x)-1$, $\operatorname{ReLU}(x)=\max(0,x)$, $\operatorname{LReLU}(x)=\max(\alpha x,x)$ for $0<\alpha<1$, and $\operatorname{GELU}(x)=x\Phi(x)$. Softmax is $p_j=e^{z_j-m}/\sum_k e^{z_k-m}$ with $m=\max_k z_k$.
+Let $x$ be one real-valued preactivation (the input to an activation). The sigmoid is
 
-## Explanation of every symbol
-x is a scalar activation input. z is a vector of logits; j and k index categories. p is a probability vector and m the largest score. Alpha is the chosen negative slope. $\Phi$ is the cumulative distribution function of a zero-mean unit-variance Gaussian.
+$$
+\sigma(x)=\frac{1}{1+e^{-x}},
+$$
 
-## Step-by-step derivation
-Divide numerator and denominator of ordinary softmax by $e^m$ to obtain the stable form. For sigmoid, differentiate the reciprocal and collect the result as $\sigma(x)(1-\sigma(x))$. For tanh the derivative is $1-\tanh^2(x)$. For GELU the product rule gives $\Phi(x)+x\phi(x)$, where $\phi$ is the standard Gaussian density.
+where $e$ is the base of natural logarithms. It maps finite real numbers mathematically into $(0,1)$; large positive and negative inputs can round to 1 and 0 in floating point. At $x=0$, $\sigma(0)=1/2$. If a downstream loss depends on its output, the local derivative affects how much gradient reaches earlier parameters.
 
-## Solved numerical example
-At zero, sigmoid is 0.5 with derivative 0.25; tanh is zero with derivative one. ReLU(-2)=0 and LeakyReLU(-2)=-0.2 with alpha=0.1. For logits [1000,1000], subtract 1000 to get [0,0], giving probabilities [0.5,0.5] without overflow.
+Derive the sigmoid slope using the chain rule. Rewrite it as $(1+e^{-x})^{-1}$, differentiate the outer power and then the inner exponential:
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+$$
+\begin{aligned}\sigma'(x)&=-(1+e^{-x})^{-2}(-e^{-x})\\&=\frac{e^{-x}}{(1+e^{-x})^2}\\&=\frac{1}{1+e^{-x}}\frac{e^{-x}}{1+e^{-x}}\\&=\sigma(x)(1-\sigma(x)).\end{aligned}
+$$
+
+The last equality follows because $1-\sigma(x)=e^{-x}/(1+e^{-x})$. If $p=\sigma(x)$, then $p(1-p)=1/4-(p-1/2)^2\leq1/4$. The maximum derivative is 0.25 at zero; near either saturation extreme the slope approaches zero. For a simplified scalar path with five sigmoid derivatives all at their maximum, their product is $(1/4)^5=1/1024\approx0.000977$, before any weights. In a real network weight matrices and path sums also influence gradients, so this is not a universal upper bound on the entire gradient.
+
+The hyperbolic tangent is
+
+$$
+\tanh(x)=\frac{e^x-e^{-x}}{e^x+e^{-x}}=2\sigma(2x)-1.
+$$
+
+The equality follows by multiplying the fraction by $e^x$ and rearranging. Its output is centered around zero and lies in $(-1,1)$. Differentiate the sigmoid expression:
+
+$$
+\begin{aligned}\frac{d}{dx}\tanh(x)&=4\sigma(2x)(1-\sigma(2x))\\&=1-[2\sigma(2x)-1]^2\\&=1-\tanh^2(x).\end{aligned}
+$$
+
+At zero tanh has slope one and output zero. At $x=2$, $\tanh(2)\approx0.9640$ and slope $1-0.9640^2\approx0.0707$. It too saturates.
+
+## 3. ReLU, Leaky ReLU and GELU
+
+ReLU (rectified linear unit) is a piecewise-linear activation:
+
+$$
+\operatorname{ReLU}(x)=\max(0,x)=\begin{cases}0&x\leq0\\x&x>0.\end{cases}
+$$
+
+Its local derivative is zero for negative $x$ and one for positive $x$. At zero the left and right slopes differ, so it has no ordinary derivative there; frameworks use a convention (commonly zero). A neuron that stays negative across every relevant example can stop receiving gradient through this branch, a phenomenon often called a dead ReLU. Increasing width alone does not fix poor initialization or a step size that drives units into this region.
+
+Leaky ReLU replaces the flat negative branch with a small slope $\alpha$, here assume $0<\alpha<1$:
+
+$$
+\operatorname{LReLU}(x)=\begin{cases}\alpha x&x<0\\x&x\geq0.\end{cases}
+$$
+
+For $x=-2$ and $\alpha=0.1$, output is $-0.2$, with local derivative 0.1 rather than zero. A positive slope preserves a gradient path but does not guarantee successful learning. At the origin its two derivatives differ unless the slope is one.
+
+GELU (Gaussian error linear unit) smoothly scales a score by the standard normal cumulative distribution $\Phi(x)$:
+
+$$
+\operatorname{GELU}(x)=x\Phi(x),\qquad \Phi(x)=\frac12\left(1+\operatorname{erf}\left(\frac{x}{\sqrt2}\right)\right).
+$$
+
+Here the error function `erf` expresses the cumulative probability of a zero-mean, unit-variance Gaussian. It is a deterministic weighting, not a sampled random gate. The standard normal density is $\phi(x)=e^{-x^2/2}/\sqrt{2\pi}$, and the derivative of the cumulative distribution is the density. By the product rule,
+
+$$
+\operatorname{GELU}'(x)=\Phi(x)+x\phi(x).
+$$
+
+At zero, $\Phi(0)=1/2$ and the derivative is 0.5. For $x=-2$, $\Phi(-2)\approx0.02275$, so GELU is about $-0.04550$; it is not constrained to nonnegative outputs. Its slope there is about $0.02275-2(0.05399)=-0.08523$. Exact GELU need not be monotonic over its entire domain. Some frameworks implement a tanh approximation; do not assume exact and approximate results are bitwise identical.
+
+| Hidden activation | Output at -2, 0, 2 (approx.) | Key gradient property |
+|---|---|---|
+| Sigmoid | 0.1192, 0.5, 0.8808 | slope at most 0.25 |
+| tanh | -0.9640, 0, 0.9640 | zero-centered, saturates |
+| ReLU | 0, 0, 2 | positive branch slope 1 |
+| Leaky ReLU, alpha 0.1 | -0.2, 0, 2 | negative branch slope 0.1 |
+| exact GELU | -0.0455, 0, 1.9545 | smooth, slope varies |
+
+### Pure Python — stable scalar responses
+
+This example uses only `math`. The stable sigmoid evaluates `exp` of a nonpositive argument in either branch, avoiding overflow for very negative input. `erf` calculates exact GELU up to floating-point precision. ReLU's slope at zero is reported as the chosen convention, not an ordinary derivative.
 
 ```python
 import math
-def softmax(z):
-    m=max(z); e=[math.exp(v-m) for v in z]
-    return [v/sum(e) for v in e]
-assert softmax([1000.,1000.])==[.5,.5]
-assert max(0.,-2.)==0.
-assert abs(max(.1*-2.,-2.)+.2)<1e-12
+
+def sigmoid(x):
+    if x >= 0:
+        return 1 / (1 + math.exp(-x))
+    t = math.exp(x)
+    return t / (1 + t)
+
+def gelu(x):
+    return x * 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+for x in [-2., 0., 2.]:
+    p = sigmoid(x)
+    print(f"x={x: .0f}: sigmoid={p:.4f}, slope={p*(1-p):.4f}, "
+          f"tanh={math.tanh(x):.4f}, relu={max(0,x):.4f}, "
+          f"leaky={max(0.1*x,x):.4f}, gelu={gelu(x):.4f}")
+print("extreme sigmoid:", sigmoid(-1000.), sigmoid(1000.))
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output (verified locally):**
+
+    x=-2: sigmoid=0.1192, slope=0.1050, tanh=-0.9640, relu=0.0000, leaky=-0.2000, gelu=-0.0455
+    x= 0: sigmoid=0.5000, slope=0.2500, tanh=0.0000, relu=0.0000, leaky=0.0000, gelu=0.0000
+    x= 2: sigmoid=0.8808, slope=0.1050, tanh=0.9640, relu=2.0000, leaky=2.0000, gelu=1.9545
+    extreme sigmoid: 0.0 1.0
+
+The extreme scores round to valid limiting probabilities. Do not compute binary log loss by taking the logarithm of a rounded zero. Use a stable logits-based loss. Try replacing `sigmoid` with `1/(1+math.exp(-x))` at -1000: native Python's `math.exp(1000)` raises `OverflowError`. The stable branch avoids this.
+
+## 4. Softmax is a vector transformation
+
+Unlike the scalar hidden activations, softmax compares an entire vector of category logits. Let $z=(z_1,\ldots,z_C)$ be raw scores for $C$ mutually exclusive outcomes and $p_j$ the model's probability of class $j$. For finite logits and at least one class,
+
+$$
+p_j=\frac{e^{z_j}}{\sum_{k=1}^{C}e^{z_k}}.
+$$
+
+Every probability is nonnegative and the group sums to one. Higher logits give higher probabilities. To avoid overflow, subtract the largest logit $m=\max_k z_k$. Dividing both numerator and denominator by the same positive number $e^m$ leaves the ratio unchanged:
+
+$$
+\begin{aligned}p_j&=\frac{e^{z_j}/e^m}{\sum_k e^{z_k}/e^m}\\&=\frac{e^{z_j-m}}{\sum_k e^{z_k-m}}.\end{aligned}
+$$
+
+The largest exponent is zero, so at least one term in the denominator equals one. Other terms are no greater than one; underflow of a very small term can still occur, but overflow from an unshifted large score is avoided. Example: logits $(1000,1000,999)$ shift to $(0,0,-1)$. Exponentials are $1,1,0.367879$. The total is 2.367879 and probabilities are approximately $(0.422319,0.422319,0.155362)$. Adding the same number to every original logit changes no probability. If a row consists entirely of masked-out positions, there is no valid probability distribution: handle that row explicitly rather than subtracting negative infinity from itself.
+
+### Deriving the coupled softmax Jacobian
+
+Let $S=\sum_k e^{z_k}$. For logit index $i$, quotient differentiation gives
+
+$$
+\frac{\partial p_j}{\partial z_i}=\frac{\delta_{ij}e^{z_j}S-e^{z_j}e^{z_i}}{S^2},
+$$
+
+where $\delta_{ij}=1$ if $i=j$ and zero otherwise. Divide by $S^2$ and use the probability definition:
+
+$$
+\frac{\partial p_j}{\partial z_i}=p_j(\delta_{ij}-p_i).
+$$
+
+The diagonal term is $p_j(1-p_j)$; off-diagonal terms are $-p_jp_i$. Increasing one score tends to decrease competing probabilities. At two equal logits, each probability is 0.5 and the Jacobian is
+
+$$
+J=\begin{bmatrix}0.25&-0.25\\-0.25&0.25\end{bmatrix}.
+$$
+
+Its column sums are zero because total probability is fixed. This is why treating each softmax component as an independent sigmoid derivative is incorrect.
+
+### NumPy and SciPy: batch axis and analytic derivatives
+
+The following standalone CPU example uses NumPy and SciPy. Rows are observations, columns are categories. `keepdims=True` retains the class axis as width one so subtraction and division broadcast within each row. `np.diag(p) - np.outer(p,p)` constructs the two-class Jacobian from the formula. The numerical central difference independently estimates its first column.
 
 ```python
 import numpy as np
 from scipy.special import expit, ndtr
-x=np.array([-2.,0.,2.])
-np.testing.assert_allclose(expit(x)+expit(-x),1.)
-gelu=x*ndtr(x)
-assert gelu[0]<0 and gelu[1]==0 and gelu[2]>1.9
-z=np.array([[1000.,1000.],[0.,1.]])
-e=np.exp(z-z.max(axis=1,keepdims=True)); p=e/e.sum(axis=1,keepdims=True)
-np.testing.assert_allclose(p.sum(axis=1),1.)
+
+def softmax_rows(z):
+    shifted = z - z.max(axis=-1, keepdims=True)
+    e = np.exp(shifted)
+    return e / e.sum(axis=-1, keepdims=True)
+
+z = np.array([[1000.,1000.,999.], [0.,1.,2.]])
+p = softmax_rows(z)
+print("probabilities:", np.round(p,6).tolist())
+print("row sums:", p.sum(axis=1).tolist())
+print("shift invariant:", np.allclose(p,softmax_rows(z+5000)))
+v = np.array([0.,0.]); q = softmax_rows(v)
+J = np.diag(q) - np.outer(q,q)
+h = 1e-5; delta = np.array([h,0.])
+fd = (softmax_rows(v+delta)-softmax_rows(v-delta))/(2*h)
+print("Jacobian:", J.tolist())
+print("finite difference agrees:", np.allclose(J[:,0],fd))
+x = np.array([-2.,0.,2.])
+print("SciPy gelu:", np.round(x*ndtr(x),6).tolist())
+print("SciPy sigmoid:", np.round(expit(x),6).tolist())
 ```
 
-## Professional library implementation
-SciPy provides stable expit and softmax routines. PyTorch nn.GELU and nn.LeakyReLU are hidden-layer modules; use BCEWithLogitsLoss or CrossEntropyLoss on logits when those losses already include the required stable normalization.
+**Expected output (verified locally):**
+
+    probabilities: [[0.422319, 0.422319, 0.155362], [0.090031, 0.244728, 0.665241]]
+    row sums: [1.0, 0.9999999999999999]
+    shift invariant: True
+    Jacobian: [[0.25, -0.25], [-0.25, 0.25]]
+    finite difference agrees: True
+    SciPy gelu: [-0.0455, 0.0, 1.9545]
+    SciPy sigmoid: [0.119203, 0.5, 0.880797]
+
+The sum over each class row is one up to rounding. Change `axis=-1` to `axis=0` in both operations: the code may run, but now it normalizes across unrelated observations. A shape-valid result can be semantically wrong. Inspect the row sums to catch this. The finite-difference test uses a smooth point and a small perturbation; do not use it as proof of a derivative at a ReLU kink.
+
+### Professional implementation: PyTorch activation functions
+
+Native CPU PyTorch is optional, not available in the documented browser inline runtime. Use the same fixed inputs and exact GELU. Softmax uses the last dimension as the class axis. Autograd calculates the gradient of one softmax output with respect to all input logits.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+x = torch.tensor([-2.,0.,2.], dtype=torch.float64)
+for name, fn in [("sigmoid",nn.Sigmoid()),("tanh",nn.Tanh()),
+                 ("relu",nn.ReLU()),("leaky",nn.LeakyReLU(0.1)),
+                 ("gelu",nn.GELU(approximate="none"))]:
+    print(name, [round(v,6) for v in fn(x).tolist()])
+z = torch.tensor([[0.,0.],[1.,2.]],dtype=torch.float64,requires_grad=True)
+p = torch.softmax(z,dim=-1)
+p[0,0].backward()
+print("softmax rows:", [[round(v,6) for v in row] for row in p.tolist()])
+print("gradient of first probability:", z.grad.tolist())
+```
+
+**Expected output (verified locally):**
+
+    sigmoid [0.119203, 0.5, 0.880797]
+    tanh [-0.964028, 0.0, 0.964028]
+    relu [0.0, 0.0, 2.0]
+    leaky [-0.2, 0.0, 2.0]
+    gelu [-0.0455, 0.0, 1.9545]
+    softmax rows: [[0.5, 0.5], [0.268941, 0.731059]]
+    gradient of first probability: [[0.25, -0.25], [0.0, 0.0]]
+
+The first probability's derivatives with respect to the first row are 0.25 and -0.25; the second row gradients are zero because rows are independent. With `CrossEntropyLoss`, pass the logits rather than this already normalized vector. The framework will calculate stable log probabilities internally.
+
+## 5. Visual laboratory: values and slopes
+
+The following plot uses NumPy, SciPy and Matplotlib. It displays each scalar activation and its mathematical slope away from nonsmooth points. For clarity the ReLU and Leaky ReLU slope arrays use a chosen value at zero. Softmax is intentionally excluded from these scalar curves: it depends on competing logits, not just one input.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.special import expit,ndtr
+x = np.linspace(-6,6,401)
+p = expit(x); t = np.tanh(x)
+phi = np.exp(-x*x/2)/np.sqrt(2*np.pi)
+curves = [("sigmoid",p,p*(1-p)),("tanh",t,1-t*t),
+          ("ReLU",np.maximum(x,0),np.where(x>0,1.,0.)),
+          ("Leaky ReLU",np.maximum(x,0.1*x),np.where(x>0,1.,0.1)),
+          ("GELU",x*ndtr(x),ndtr(x)+x*phi)]
+fig,axes = plt.subplots(1,2,figsize=(10,4))
+for name,value,slope in curves:
+    axes[0].plot(x,value,label=name); axes[1].plot(x,slope,label=name)
+for ax,title in zip(axes,["Activation value","Local slope"]):
+    ax.axvline(0,color="gray",linestyle=":"); ax.set(xlabel="input",title=title)
+    ax.legend(fontsize=8); ax.grid(alpha=0.2)
+fig.tight_layout(); plt.show()
+print("five scalar curves and slope curves plotted")
+```
+
+**Expected output (verified locally):**
+
+    five scalar curves and slope curves plotted
+
+In the value panel compare saturation on the left and right. In the slope panel the sigmoid and tanh approach zero at extremes, ReLU has a sharp jump, and GELU can have negative slope on part of the left side. Use the registered activation experiment to vary the input interactively. It compares sigmoid, ReLU, tanh and softplus; it does not replace the Leaky ReLU or GELU curves above. In a trained network inspect distributions of preactivations, not merely this mathematical curve, to determine how often units operate in saturated regions.
+
+## 6. Which activation and which loss?
+
+| Task | Typical output representation | Training objective |
+|---|---|---|
+| Unconstrained numeric regression | linear score | MSE, MAE or appropriate distributional loss |
+| One binary label | one logit | BCE with logits |
+| Independent multi-label targets | one logit per label | BCE with logits per valid target |
+| Exclusive multiclass | one logit per class | cross entropy on class logits |
+| Hidden dense/convolutional units | ReLU or alternatives | downstream task loss |
+| Hidden Transformer feedforward | often GELU or gated variant | downstream task loss |
+
+Sigmoid and softmax can provide probability estimates at inference but not guaranteed calibration. Fit or evaluate calibration on held-out data if probability quality matters. For hidden layers, choose activations jointly with initialization, architecture and optimizer; no single activation fixes every training problem.
+
+## 7. Practice with solutions
+
+**Numerical.** Compute sigmoid and derivative at $x=\log3$. Hint: $e^{-x}=1/3$. Solution: $p=1/(1+1/3)=3/4$ and $p(1-p)=3/16=0.1875$.
+
+**Numerical.** Find Leaky ReLU value and slope at -4 when alpha is 0.05. Solution: value -0.2; slope 0.05. At +4 they are 4 and 1. The derivative at zero is not ordinary differentiability.
+
+**Math.** For softmax logits $(\log2,0,0)$, find probabilities and derivative of class one probability with respect to class two logit. Solution: exponentials $(2,1,1)$; normalize by 4 to $(0.5,0.25,0.25)$. Off-diagonal derivative $-0.5(0.25)=-0.125$.
+
+**Coding/debugging.** A prediction matrix has shape `(4,3)`, but probabilities sum to one down each column. Hint: what does a row represent? Solution: normalize using `axis=-1` and `keepdims=True`, then `np.allclose(p.sum(axis=-1), 1)`. Add a test with two different rows to detect accidental global normalization.
+
+**Application.** Classify an image into multiple overlapping tags, such as indoor and person. Solution: independent sigmoid probabilities, not one softmax distribution. Use compatible binary target arrays, mask unknown labels, and select per-tag thresholds with validation data. Sigmoid probabilities alone do not guarantee well-calibrated decisions.
+
+**Interview.** Explain why sigmoid gradients may vanish in deep networks: each local slope is bounded by 0.25 and saturated slopes can be much smaller; products of local Jacobians and weights along paths may shrink. Do not ignore weight scaling or claim every sigmoid network must vanish. Explain why subtracting max logit leaves softmax unchanged: multiplying all exponentials by the same constant cancels in numerator and denominator.
+
+**Mini-project.** Run the plotted comparison and change the Leaky ReLU slope from 0.1 to 0.01 in both value and derivative expressions. At $x=-2$ the new output is -0.02 and slope 0.01. Repeat the softmax test after adding 5000 to every score; probabilities remain unchanged to floating precision. Present a table distinguishing actual values, slope conventions and output semantics. Do not compare activation quality using these fixed curves as if they were training benchmarks.
+
+## 8. Revision
+
+Scalar hidden activations alter representational power and local gradient flow. Sigmoid and tanh saturate, ReLU is piecewise-linear, Leaky ReLU retains a negative slope, GELU smoothly weights input. Softmax is a coupled class normalization and must be stable and axis-aware. Match the output representation with the loss and task.
+
+Further reading: [Keras activations](https://keras.io/api/layers/activations/), [SciPy softmax](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.softmax.html), [GELU paper](https://arxiv.org/abs/1606.08415).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-sigmoid-tanh-relu-leaky-relu-gelu-and-softmax-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Divide numerator and denominator of ordinary softmax by $e^m$ to obtain the stable form. For sigmoid, differentiate the reciprocal and collect the result as $\sigma(x)(1-\sigma(x))$. For tanh the derivative is $1-\tanh^2(x)$. For GELU the product rule gives $\Phi(x)+x\phi(x)$, where $\phi$ is the standard Gaussian density.
+
+### Guided mathematical steps
+
+**Step 1.** sigma maps scalar logit z to a sigmoid output.
+
+$$\sigma(z)=(1+e^{-z})^{-1}$$
+
+**Step 2.** Differentiate the reciprocal using the chain rule and then factor in terms of the sigmoid output.
+
+$$\sigma\prime(z)=e^{-z}(1+e^{-z})^{-2}=\sigma(z)(1-\sigma(z))$$
+
+**Step 3.** Evaluate the nonsaturated zero-logit case.
+
+$$\sigma(0)=1/2,\quad\sigma\prime(0)=1/4$$
+
+**Step 4.** For finite logits, factor out their common e^m to obtain stable normalized probabilities.
+
+$$p_i=\frac{e^{z_i-m}}{\sum_j e^{z_j-m}},\quad m=\max_j z_j$$
+
+### Solved numerical example
+
+At zero, sigmoid is 0.5 with derivative 0.25; tanh is zero with derivative one. ReLU(-2)=0 and LeakyReLU(-2)=-0.2 with alpha=0.1. For logits [1000,1000], subtract 1000 to get [0,0], giving probabilities [0.5,0.5] without overflow.
+
+### Guided teaching lab
+
+At zero sigmoid gives 0.5 and slope 0.25, while tanh gives zero and slope one. For minus two, ReLU gives zero and alpha=0.1 leaky ReLU gives minus 0.2. Equal logits [1000,1000] shift to [0,0], exponents [1,1], normalized [0.5,0.5].
+
+### Assumptions
+
+The softmax group contains mutually exclusive outcomes. Logits are finite. Leaky ReLU slope is fixed; framework conventions at nonsmooth points must be documented.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import math
+
+def softmax(z):
+    m = max(z)
+    e = [math.exp(v - m) for v in z]
+    return [v / sum(e) for v in e]
+assert softmax([1000.0, 1000.0]) == [0.5, 0.5]
+assert max(0.0, -2.0) == 0.0
+assert abs(max(0.1 * -2.0, -2.0) + 0.2) < 1e-12
+```
+
+```python
+import numpy as np
+from scipy.special import expit, ndtr
+x = np.array([-2.0, 0.0, 2.0])
+np.testing.assert_allclose(expit(x) + expit(-x), 1.0)
+gelu = x * ndtr(x)
+assert gelu[0] < 0 and gelu[1] == 0 and (gelu[2] > 1.9)
+z = np.array([[1000.0, 1000.0], [0.0, 1.0]])
+e = np.exp(z - z.max(axis=1, keepdims=True))
+p = e / e.sum(axis=1, keepdims=True)
+np.testing.assert_allclose(p.sum(axis=1), 1.0)
+```
 
 ```python
 from scipy.special import softmax
 import numpy as np
 np.testing.assert_allclose(softmax([1000.,1000.]),[.5,.5])
 ```
-
-## Output interpretation
-The checks verify normalization, symmetry of sigmoid and the small negative GELU response. GELU is not a hard nonnegative gate. Softmax sums to one along the selected class axis, not across unrelated examples.
-
-## Visualization
-```text
-hidden score -> ReLU / tanh / GELU -> representation
-class logits -> stable softmax across classes -> probabilities
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Inspect activation and gradient distributions during debugging. Select softmax dimensions explicitly, and avoid an extra probability transformation before a logits-based loss.
-
-## Assumptions
-The softmax group contains mutually exclusive outcomes. Logits are finite. Leaky ReLU slope is fixed; framework conventions at nonsmooth points must be documented.
-
-## Advantages
-ReLU is inexpensive, tanh is bounded and centered, GELU supplies a smooth gate, and stable softmax provides normalized comparisons across a finite category set.
-
-## Limitations
-No activation prevents all optimization failures. Softmax confidence does not establish calibration; saturated sigmoids can produce tiny derivatives.
-
-## Common mistakes
-Do not use softmax for independent multilabel outputs, normalize across the batch, or assume the derivative at a ReLU kink is an ordinary derivative.
-
-## Comparison with alternatives
-A linear output suits unconstrained regression; sigmoid suits independent binary outcomes. ReLU and GELU are generally representation choices rather than final categorical probability models.
-
-## Coding exercises
-Add the same constant to every softmax logit. Answer: probabilities remain unchanged because the common exponential factor cancels. Test both a moderate constant and 1000 using the stable implementation.
-
-## Mathematical exercises
-Compute the diagonal softmax derivative. Answer: differentiating a normalized exponential gives p_j(1-p_j); the off-diagonal derivative is -p_j p_k, demonstrating coupling between classes.
-
-## Quiz with answer explanations
-Can exact GELU output a negative value? A: yes; B: no. Answer A. A negative input multiplied by a positive Gaussian cumulative probability remains negative.
-
-## Real-world mini-project
-Create an activation comparison notebook plotting values and local slopes over [-6,6]. Include an extreme-logit stability test and a two-row softmax axis test. Explain which plots concern hidden representations and which concern output probabilities.
-
-## Interview questions
-Why subtract the maximum logit? Answer: ratios stay unchanged while the largest exponent becomes one. Why can ReLU units stop learning? Answer: persistently negative inputs have zero local slope.
-
-## Revision summary
-Activation choice changes representation and gradient flow. Stable output normalization and an appropriate loss are as important as hidden-layer choice.
-
-## Further reading
-- [Keras activations](https://keras.io/api/layers/activations/).
-- [SciPy softmax](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.softmax.html).

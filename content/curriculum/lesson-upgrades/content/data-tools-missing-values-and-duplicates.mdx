@@ -1,0 +1,280 @@
+---
+id: data-tools-missing-values-and-duplicates
+title: "Missing values and duplicates"
+status: published
+---
+
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+
+# Missing values and duplicates
+
+An empty study duration and a known duration of zero carry different information. A row repeated because a device retried an upload is different from a second valid session by the same learner. Cleaning a dataset requires deciding what each row represents before deciding what to remove or fill. This lesson teaches pandas operations and their audit trail, rather than prescribing a single cleaning rule for every dataset.
+
+## Learning objectives
+
+- Detect missing values across numeric and nullable pandas dtypes.
+- Distinguish exact duplicate rows, duplicate keys, repeated entities and conflicting measurements.
+- Quantify missing and duplicate rates before and after cleaning.
+- Apply deletion, explicit substitution or a train-fitted imputation rule without losing known zero values.
+- Preserve evidence and make data-quality decisions reversible.
+
+Prerequisites: DataFrames, filtering and inspection. Pandas is required for table examples, NumPy for one numeric example, and scikit-learn for the optional train-fitted imputer. All data are small synthetic fixtures.
+
+## 1. Define missingness, then count it
+
+| Event | Minutes | Meaning |
+|---|---:|---|
+| a | 0 | Known zero |
+| b | missing | Unknown duration |
+| b | missing | Exact repeated record |
+| c | 20 | Known positive duration |
+
+A missing value is an absent or unknown measurement under the source contract. Pandas recognizes common sentinels (`None`, `np.nan`, `pd.NA`, `NaT`) through `isna()`; `notna()` is its complement. An empty string, whitespace or a special numeric sentinel such as -999 may not be missing by default after data has been read. Normalize those only according to a documented source specification. Zero is not a missing sentinel unless the domain explicitly defines it as one.
+
+```python
+import numpy as np
+import pandas as pd
+x = np.array([0., np.nan, 20.])
+print(np.isnan(x).tolist(), (x == np.nan).tolist())
+s = pd.Series([0, None, 20], dtype='Int64')
+print(s.to_string())
+print(s.isna().tolist(), s.notna().tolist())
+print(s.count(), len(s))
+```
+
+Expected output:
+
+```text
+[False, True, False] [False, False, False]
+0       0
+1    <NA>
+2      20
+[False, True, False] [True, False, True]
+2 3
+```
+
+NaN is not equal to itself, so an equality comparison cannot identify it. `np.isnan` applies to appropriate numeric arrays; pandas `isna` handles a broader set of representations. A nullable `Int64` column retains integers and missingness. `count` returns two observed values, whereas `len` includes the missing event. Do not use `if value` to test missingness: zero is false in a Boolean context and `pd.NA` cannot be interpreted as a definite Boolean.
+
+For $N>0$ rows, define $M=\sum_i I_i$ where $I_i=1$ if row $i$ is missing a chosen field, 0 otherwise. The missing fraction is $M/N$. In the raw four-row table, two rows have missing durations, so $M/N=2/4=50\%$. After removing the exact duplicate copy, the missing fraction is $1/3$, not 50%. Both calculations are correct for their stated populations. Report the stage and denominator of every rate.
+
+## 2. Deduplicate only at the intended grain
+
+```text
+raw rows             deduplicate exact copies        select known durations
+ a  0                  a  0                            a  0
+ b  ?                  b  ?                            c 20
+ b  ?  (repeat)  -->   c 20                     -->
+ c 20                  3 rows                          2 rows
+ 4 rows
+```
+
+The repeated row b is an exact duplicate in this fixture. A declared event key is different from a person key: a learner may have multiple valid sessions. `duplicated()` compares all columns by default, while `duplicated(subset=['id'])` compares the event key. By default only occurrences after the first are marked. `keep=False` marks every member of a repeated-key group. A repeated key with different values needs a conflict policy, not arbitrary removal.
+
+```python
+import pandas as pd
+data = pd.DataFrame({'id':['a','b','b','c'],
+                     'minutes':pd.array([0,None,None,20], dtype='Int64')})
+print(data.to_string(index=False))
+print('raw missing:', int(data.minutes.isna().sum()))
+print('extra copies:', int(data.duplicated().sum()))
+print('all repeated keys:', data.id.duplicated(keep=False).tolist())
+unique = data.drop_duplicates()
+print(unique.to_string(index=False))
+observed = unique.dropna(subset=['minutes'])
+print(observed.to_string(index=False))
+print('counts:', len(data), len(unique), len(observed))
+```
+
+Expected output:
+
+```text
+id  minutes
+ a        0
+ b     <NA>
+ b     <NA>
+ c       20
+raw missing: 2
+extra copies: 1
+all repeated keys: [False, True, True, False]
+id  minutes
+ a        0
+ b     <NA>
+ c       20
+id  minutes
+ a        0
+ c       20
+counts: 4 3 2
+```
+
+The count invariant is $4-1-1=2$: first remove one exact copy, then remove one distinct event with unknown duration for an observed-duration-only analysis. Do not subtract both raw missing count and duplicate count from four; those categories overlap. The original `data` is unchanged. A complete-case subset can be useful for a report, but if missingness relates to observed or unobserved values, deletion can bias estimation or model evaluation. The EDA and missingness lessons develop this distinction.
+
+## 3. Conflicting duplicates and provenance
+
+```python
+import pandas as pd
+df = pd.DataFrame({'id':['a','a','b','c','c'], 'value':[2,3,4,5,5]})
+counts = df.groupby('id').value.nunique(dropna=False)
+print(counts.to_dict())
+conflicts = counts[counts > 1].index
+print(df.loc[df.id.isin(conflicts)].to_string(index=False))
+print('exact extra copies:', int(df.duplicated().sum()))
+```
+
+Expected output:
+
+```text
+{'a': 2, 'b': 1, 'c': 1}
+id  value
+ a      2
+ a      3
+exact extra copies: 1
+```
+
+`nunique(dropna=False)` treats a missing value as a distinct representation for conflict inspection; choose a different policy if a known value should supersede a missing version. Key a has contradictory known values. Key c has exact duplicate values. If the records are versioned, a verified update timestamp and source priority can resolve conflicts. If those metadata are missing, quarantine the conflicting event and investigate. Keep raw input and record the selected policy, affected IDs, original and retained counts. A duplicate that appears on both train and test sides can create evaluation leakage; split by entity or deduplicate at the correct grain before splitting.
+
+## 4. Deletion versus imputation
+
+Deletion restricts the analysis to observed rows. Imputation replaces a missing entry with a chosen estimate; a missing indicator can preserve the fact that the original value was absent. Neither creates the original measurement. For a model, fit any data-dependent imputation value on training rows only.
+
+Suppose training values are 2,4,missing. The median of the two observed values is $(2+4)/2=3$. Held-out values are 100 and missing. The correct train-fitted substitution is 3 for the second held-out row. If all known values were combined, the median of 2,4,100 would be 4; this uses held-out information and changes the model's preprocessing contract.
+
+```python
+import pandas as pd
+train = pd.Series([2.,4.,None], dtype='Float64')
+test = pd.Series([100.,None], dtype='Float64')
+median = train.median()
+report = pd.DataFrame({'before':test, 'was_missing':test.isna(),
+                       'after':test.fillna(median)})
+print('training median:', float(median))
+print(report.to_string(index=False))
+print('combined median (do not fit this):', float(pd.concat([train,test]).median()))
+```
+
+Expected output:
+
+```text
+training median: 3.0
+ before  was_missing  after
+  100.0        False  100.0
+   <NA>         True    3.0
+combined median (do not fit this): 4.0
+```
+
+The filled values are 100 and 3; the indicator identifies the imputed entry. A constant such as zero is appropriate only when the domain establishes that unknown means zero. An all-missing training column has no observed median, so use an explicit fallback, discard that feature with justification, or obtain better data. Never silently convert the entire column into a fabricated measurement.
+
+```python
+from sklearn.impute import SimpleImputer
+import numpy as np
+train = np.array([[2.],[4.],[np.nan]])
+test = np.array([[100.],[np.nan]])
+imp = SimpleImputer(strategy='median', add_indicator=True).fit(train)
+print(imp.statistics_.tolist())
+print(imp.transform(test).tolist())
+```
+
+Expected output:
+
+```text
+[3.0]
+[[100.0, 0.0], [3.0, 1.0]]
+```
+
+`fit` saves the training median; `transform` uses it and appends a missingness indicator for features observed missing at fit time. Indicator availability at fit time matters if new missingness appears only after deployment. A pipeline can fit this separately within each training fold. Evaluate imputation on held-out data; a plausible filled value is not proof of improved prediction.
+
+## 5. Practice and worked solutions
+
+**Conceptual.** Are two records for the same learner necessarily duplicates? Hint: what does a row represent? Solution: no. Two distinct session IDs represent two sessions; the entity can repeat. Deduplicate by event identity when the domain requires one row per event.
+
+**Numerical.** Eight rows contain two exact extra copies. After removing copies, two of the six unique events have missing duration. Calculate the final count for an observed-only report and post-dedup missing rate. Solution: $8-2=6$, then $6-2=4$ retained. Missing rate is $2/6=1/3$. The raw missing rate cannot be recovered without knowing which copies were missing.
+
+**Coding.** Flag repeated keys and conflicts without dropping rows. Solution:
+
+```python
+import pandas as pd
+df = pd.DataFrame({'id':['x','x','y','y'], 'value':[1,1,2,3]})
+report = df.assign(repeated=df.id.duplicated(keep=False),
+                   conflict=df.groupby('id').value.transform('nunique') > 1)
+print(report.to_string(index=False))
+```
+
+Expected output:
+
+```text
+id  value  repeated  conflict
+ x      1      True     False
+ x      1      True     False
+ y      2      True      True
+ y      3      True      True
+```
+
+`transform` repeats the distinct observed count onto each original row. Both keys repeat, but only y conflicts. For mixed missing/known records, specify whether missing counts as a distinct representation; this fixture contains no missing value.
+
+**Debugging.** `df.dropna()` removes a large fraction of a table because an irrelevant comment column is blank. Solution: choose `subset=['required_field']` for the actual eligibility policy, inspect how many and which rows are excluded, and preserve optional comment missingness. Do not delete rows just because any one column is blank.
+
+**Applied mini-project.** Audit the four-event fixture: preserve the raw table; mark exact copies and repeated keys; deduplicate to three events; report one missing duration; create an observed-only two-row report with mean $(0+20)/2=10$. For a predictive dataset, instead split at the appropriate entity/time boundary, fit the imputer on training data, and compare held-out model metrics. Record both policies and why they answer different questions.
+
+**Interview.** Why can filling missing values before cross-validation inflate scores? The imputation statistic can incorporate validation rows, violating the independence of the evaluation. Fit within each training fold, including any indicator or encoding decisions that depend on observed data.
+
+## Revision and references
+
+Detect, count and document before changing data. Missingness is not zero, repeated entities are not necessarily duplicate events, and conflicting keys require explicit adjudication. Separate descriptive complete-case analysis from predictive train-fitted imputation.
+
+- [Pandas missing data](https://pandas.pydata.org/docs/user_guide/missing_data.html)
+- [Pandas duplicated](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.duplicated.html)
+- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-missing-values-and-duplicates-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Four rows contain one duplicate copy. Deduplication leaves three rows; dropping the one remaining missing-duration event leaves two, including the observed zero. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+Four rows contain one duplicate copy. Deduplication leaves three rows; dropping the one remaining missing-duration event leaves two, including the observed zero.
+
+### Guided teaching lab
+
+The four rows are a:0, b:missing, b:missing, c:20. Missing count is two; full-row duplicate count is one. Deduplication leaves three rows, then dropping missing durations leaves a and c. Their durations are zero and twenty. In the independent imputation example, training median (2+4)/2 is three, so test becomes [100,3].
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+data = pd.DataFrame({"id":["a","b","b","c"],"minutes":[0.,None,None,20.]})
+assert data["minutes"].isna().sum() == 2
+assert data.duplicated().sum() == 1
+clean = data.drop_duplicates().dropna(subset=["minutes"])
+assert clean["id"].tolist() == ["a","c"]
+assert clean["minutes"].tolist() == [0.,20.]
+```
+
+```python
+import pandas as pd
+train = pd.Series([2.,4.,None], dtype="Float64")
+test = pd.Series([100.,None], dtype="Float64")
+training_median = train.median()
+filled = test.fillna(training_median)
+assert training_median == 3 and filled.tolist() == [100.,3.]
+ids = pd.Series(["a","a","b"])
+assert ids.duplicated(keep=False).tolist() == [True,True,False]
+```
+
+```python
+import pandas as pd
+data = pd.DataFrame({"id":["a","a","b"],"value":[2,3,4]})
+conflicts = data.groupby("id")["value"].nunique()
+assert conflicts[conflicts > 1].index.tolist() == ["a"]
+```

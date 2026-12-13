@@ -1,135 +1,238 @@
 ---
 id: software-engineering-git-and-github
-title: "Git and GitHub: reviewable model-development history"
+title: "Git and GitHub"
 status: published
 ---
 
-# Git and GitHub: reviewable model-development history
-
-## Introduction
-Git records snapshots connected by parent relationships. Branches name positions in that history; GitHub hosts repositories and review workflows. A safe ML collaboration preserves source history while keeping data, generated artifacts and secrets under explicit policies.
-
-## Learning objectives
-- `software-engineering-git-and-github-apply`: explain working tree, index and commits, interpret branch ancestry and prepare a concrete reviewable change.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `development-git-and-github`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Git and GitHub
 
-## Why the concept exists
-Experiments and code evolve across people and machines. Reproducible collaboration needs identifiable source revisions, reviewable differences and a way to preserve parallel work without overwriting it.
+## Git for collaborative engineering, not just personal history
 
-## Real-world motivation
-A model release should identify the training-code commit, configuration and data/model artifact versions. A notebook saved locally without a source revision is difficult for another engineer to reproduce or review.
+In a team, you must change model code without accidentally overwriting a colleague's work, explain precisely what changed, and provide evidence that the change is safe to integrate. The earlier development Git lesson introduced working tree, staging and local commits. This lesson builds on that foundation: reason about commit ancestry, compare branch differences, distinguish integration operations, and write a focused review for ML code.
 
-## Intuitive explanation
-The working tree is your editable desk, the index is the next snapshot you selected and a commit is a recorded snapshot with parent links. A branch label can move forward without changing what an older commit contains.
+All native labs create disposable repositories in temporary directories. They make local commits and a local merge only. No remote, academy repository, or real GitHub account is modified.
 
-## Detailed theory
-status reports staged, unstaged and untracked changes. diff and diff --cached inspect different boundaries. A commit records staged content, not every visible file. Fetch updates remote-tracking references without merging into the current branch. Merge preserves multiple ancestry lines; rebase creates new commits by replaying changes and can disrupt shared history if used carelessly. A remote is a named repository location, not automatically GitHub. Pull requests provide review around a branch difference. Large datasets and model binaries usually need dedicated artifact/data versioning rather than ordinary Git history; .gitignore prevents future accidental tracking but does not remove secrets already committed.
+## Commit graph and ancestry
 
-## Mathematical formulation
-No numerical model is needed. Treat commit history as a directed acyclic graph: a child commit references its parents. An ancestry query asks whether following parent links from one commit can reach another. A merge commit can have more than one parent.
-
-## Explanation of every symbol
-In the diagram and code, short names A,B,C,M are teaching node labels, not real Git hashes. parent lists point toward older commits. HEAD identifies the currently checked-out commit or branch position.
-
-## Step-by-step derivation
-Inspect current status and branch, then inspect the intended baseline. Create or reuse a branch without resetting unrelated work. Edit a focused change, review the working diff, stage selected paths, review the staged diff, run appropriate checks and commit. Fetch and inspect remote ancestry before integrating. Publish or merge only under the repository's collaboration policy.
-
-## Solved numerical example
-Suppose B and C both descend from A, then merge M has parents B and C. A is an ancestor of M through either path, while B is not an ancestor of C. The example demonstrates topology rather than fabricated repository operations.
-
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
-
-```python
-parents={'A':[],'B':['A'],'C':['A'],'M':['B','C']}
-def ancestor(older,newer):
-    pending=[newer]; seen=set()
-    while pending:
-        node=pending.pop()
-        if node==older: return True
-        if node not in seen: seen.add(node); pending.extend(parents[node])
-    return False
-assert ancestor('A','M') and ancestor('B','M')
-assert not ancestor('B','C')
-```
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
-```python
-import numpy as np
-# A simple file-change count is a review aid, not a quality metric.
-added=np.array([3,0,2]); removed=np.array([1,4,0])
-assert added.sum()==5 and removed.sum()==5
-assert (added+removed).sum()==10
-```
-
-## Professional library implementation
-Use Git itself for repository truth. The following read-only commands are a suggested inspection sequence, not commands claimed to have run inside this lesson. Review outputs before any mutation.
+A commit records a snapshot plus parent references and metadata. A normal commit has one parent; a merge commit can have multiple parents. A branch points at a commit, and a commit can be reachable from several branch names. An ancestor is a commit reachable by following zero or more parent links from the newer commit (including itself in this definition).
 
 ```text
+A ---- B ---- M   main
+ \           /
+  C ---------     feature history
+
+parents(B) = A; parents(C) = A; parents(M) = B and C
+```
+
+A is an ancestor of M via either path. B is an ancestor of M but not of C. Git uses ancestry for many operations, including identifying merge bases and deciding whether a fast-forward is possible. A fast-forward moves a branch pointer to a descendant when the histories permit it; no merge commit is required. A non-fast-forward merge can record two parent lines and a combined snapshot.
+
+The following graph is an in-memory model of ancestry, not a substitute for Git repository inspection.
+
+### Traverse parents in a toy commit graph
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+parents = {"A": [], "B": ["A"], "C": ["A"], "M": ["B", "C"]}
+
+def ancestor(older, newer):
+    pending = [newer]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if node == older:
+            return True
+        if node not in seen:
+            seen.add(node)
+            pending.extend(parents[node])
+    return False
+
+print(ancestor("A", "M"), ancestor("B", "M"))
+print(ancestor("B", "C"))
+print(ancestor("C", "C"))
+```
+
+**Expected stdout:**
+
+```text
+True True
+False
+True
+```
+
+A stack explores parent links while seen avoids repeated processing at shared ancestors. The function assumes all referenced nodes exist in the supplied finite graph. Following M reaches B, C and A; following C reaches A but never B. A commit is its own ancestor under the stated reflexive definition.
+
+## Inspect before integrating
+
+Run read-only inspection commands in the intended repository, not a random directory:
+
+```bash
 git status --short
 git branch --show-current
 git diff
 git diff --cached
-git log --oneline --graph -10
+git log --oneline --graph --all -10
 ```
 
-On GitHub, attach the concrete change, motivation and actual validation evidence to a pull request. Never place API keys in examples or commit bodies.
+The working tree and index are distinct. `git diff --cached` (or `--staged`) shows staged differences relative to the selected commit, normally HEAD. `git diff` shows unstaged tracked differences relative to the index. Untracked files may appear in status without appearing in either ordinary diff. Review new files and ignored artifacts explicitly. A commit records only the staged snapshot, not every visible edit.
 
-## Output interpretation
-The graph traversal correctly distinguishes shared ancestry from sibling history. It is a teaching model of reachability, not an implementation of Git object storage or a report about a live remote.
+Fetch downloads available remote objects and updates remote-tracking information; it does not integrate them into your branch. Merge combines histories and snapshots, preserving ancestry lines. Rebase replays changes onto another base and typically creates new commit identities; avoid rewriting shared history without explicit team policy. A remote is just a named repository location; GitHub is one possible host. A pull request is a collaboration/review mechanism, not the same operation as `git pull`.
 
-## Visualization
+## Execute a real local nonconflicting merge
+
+The next lab creates a base commit, makes one commit on each of two divergent branches using different files, then merges them. It checks ancestry and the merged snapshot without relying on varying commit hashes. The temporary repository is isolated from global config for the teaching run.
+
+### Create divergent branches and inspect the merge result
+
+**Requires:** native Git executable.
+
+**Runtime:** Native CPython, Git on PATH, temporary filesystem and subprocess access; no network or remote.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os
+import subprocess
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, env=env,
+                              text=True, capture_output=True, check=True, timeout=20).stdout
+    def commit_file(name, text, message):
+        (root / name).write_text(text, encoding="utf-8")
+        git("add", name)
+        git("-c", "commit.gpgsign=false", "commit", "-m", message)
+        return git("rev-parse", "HEAD").strip()
+    git("init", "-b", "main")
+    git("config", "user.name", "Teaching User")
+    git("config", "user.email", "learner@example.invalid")
+    git("config", "core.hooksPath", str(root / "no-hooks"))
+    base = commit_file("README.txt", "base", "Base")
+    git("switch", "-c", "feature")
+    feature = commit_file("features.txt", "feature", "Feature")
+    git("switch", "main")
+    main = commit_file("tests.txt", "test", "Tests")
+    git("-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-edit", "feature")
+    merge_parents = git("show", "-s", "--format=%P", "HEAD").strip().split()
+    print("two parents:", len(merge_parents) == 2)
+    print("both branch tips:", set(merge_parents) == {main, feature})
+    print("merged files:", (root / "features.txt").is_file() and (root / "tests.txt").is_file())
+    print("clean:", git("status", "--porcelain") == "")
+    git("merge-base", "--is-ancestor", base, "HEAD")
+    print("base ancestor: True")
+```
+
+**Expected stdout:**
+
 ```text
-A -> B -> M
- \-> C ->/
-working changes -> selected index -> commit -> reviewed branch difference
+two parents: True
+both branch tips: True
+merged files: True
+clean: True
+base ancestor: True
 ```
 
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+Each branch commits a distinct file, so the merge is deliberately nonconflicting. --no-ff requests a merge commit. Parent hashes match the two branch tips, the result contains both files, and the checked ancestry command succeeds. Status is clean after the merge. This is actual local Git evidence, not a remote pull request or production validation.
 
-## Practical implications
-Keep commits focused, inspect staged paths and record actual test commands. Resolve conflicts by understanding both intended changes, then rerun relevant checks.
+### Conflicts and review boundaries
 
-## Assumptions
+If two branches make incompatible changes to the same lines, Git may stop and report a merge conflict. Inspect status and conflicted files, understand both intended changes, edit a correct combined result, run tests, stage the resolution, and complete the merge under the documented workflow. Do not blindly select one side or commit conflict markers. If you are not authorized to resolve a shared change, coordinate with the owner. For a local practice merge, Git provides an abort workflow when appropriate; inspect the working state first because unrelated edits complicate recovery.
+
+A pull request should contain a focused change, purpose, scope, test commands and observed results, relevant limitations, and a reviewer-friendly diff. Avoid mixing model refactors, unrelated formatting, dependency updates and large generated files in one review. If a numerical result changes intentionally, document old and new expected behavior and migration implications. Do not claim tests ran if only code was authored.
+
+Large data and model binaries usually belong in approved data/artifact versioning stores, not indiscriminate Git history. Store identifiers, manifests, code and synthetic fixtures as appropriate. .gitignore helps exclude future untracked files; it does not erase already tracked secrets. If a credential is exposed, rotate/revoke it under the incident process rather than assuming deletion suffices.
+
+## Practice with full solutions
+
+### 1. Reason about ancestry
+
+Given A as parent of B and C and M with parents B and C, is B an ancestor of C? Is C an ancestor of M?
+
+**Solution.** Following C's parents reaches A, not B, so B is not an ancestor of C. M directly lists C as parent, so C is an ancestor of M. The toy traversal and actual local merge illustrate these different levels of evidence.
+
+### 2. Review the intended snapshot
+
+A file has staged edits and newer unstaged edits. Which commands reveal each boundary before commit?
+
+**Solution.** `git diff --cached` compares staged content with HEAD; `git diff` compares working content with index. Use `git status --short` to identify staged, unstaged and untracked files. Stage only reviewed changes and run relevant tests on the intended source snapshot. A test of a working tree with unstaged changes may not establish the behavior of the staged snapshot alone.
+
+### 3. Decide whether a rebase is appropriate
+
+A colleague has already based work on your published feature branch. You want to rewrite its history. What should you do?
+
+**Solution.** Do not assume rewriting is safe. Inspect the team policy and coordinate with collaborators. Rebase may create different commit identities and disrupt their history. A merge preserves ancestry and may be more appropriate when history is shared. Any remote update requires authorization and review; never force-update shared history casually.
+
+### 4. ML mini-project: draft a review
+
+**Worked review.** Title: Validate nonpositive batch sizes. Motivation: invalid input previously reached the training loop. Scope: one parser and tests; no model, dataset or deployment changes. Test plan: normal batch size 4, boundary 0, negative -1 and malformed text; expect one valid result and three explicit rejections. Attach actual command/output when executed and note platforms not tested. Explain whether the new error policy changes caller behavior. Keep a synthetic fixture and dependency note; exclude real credentials and large model files. In a disposable repo create a feature branch, review diffs and merge nonconflicting local work as in the lab. If using GitHub later, follow branch protection and reviewer requirements; this exercise does not send a pull request.
+
+## Interview and revision
+
+- Commit ancestry is a graph; a branch names a tip and a merge may have multiple parents.
+- Staged, unstaged and untracked content require distinct review steps.
+- Fetch updates remote-tracking information; merge and rebase integrate histories differently.
+- A good pull request explains motivation, focused changes, actual evidence and limitations.
+- Data/artifact governance and credential handling are separate from Git history management.
+
+References: [Pro Git: branching](https://git-scm.com/book/en/v2/Git-Branching-Branches-in-a-Nutshell), [git merge](https://git-scm.com/docs/git-merge), [git rebase](https://git-scm.com/docs/git-rebase), [GitHub pull requests](https://docs.github.com/en/pull-requests).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-git-and-github-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Inspect current status and branch, then inspect the intended baseline. Create or reuse a branch without resetting unrelated work. Edit a focused change, review the working diff, stage selected paths, review the staged diff, run appropriate checks and commit. Fetch and inspect remote ancestry before integrating. Publish or merge only under the repository's collaboration policy.
+
+### Solved numerical example
+
+Suppose B and C both descend from A, then merge M has parents B and C. A is an ancestor of M through either path, while B is not an ancestor of C. The example demonstrates topology rather than fabricated repository operations.
+
+### Guided teaching lab
+
+A is parent of B and C; merge M has parents B,C. Traversal from M can reach both branches and A, so A/B/C are ancestors of M. Traversing from C reaches A but not B. A merge does not make sibling B an ancestor of C retroactively.
+
+### Assumptions
+
 Repository ownership and branch policies are known. The graph example is acyclic and its labels exist. Real Git may contain additional object and reference types.
 
-## Advantages
-Content-addressed snapshots and ancestry make changes inspectable and support parallel development and rollback planning.
+## Retained executable regression lab
 
-## Limitations
-Git does not reproduce data or environments by itself. Binary artifacts and notebook output can make review difficult.
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
-## Common mistakes
-Assuming fetch merges, committing unstaged edits unintentionally, force-updating shared history without agreement and believing .gitignore erases tracked secrets cause collaboration failures.
+```python
+parents = {'A': [], 'B': ['A'], 'C': ['A'], 'M': ['B', 'C']}
 
-## Comparison with alternatives
-Git manages source snapshots; GitHub adds hosting and review. Dataset and experiment registries record other artifacts and should link back to source revisions.
+def ancestor(older, newer):
+    pending = [newer]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if node == older:
+            return True
+        if node not in seen:
+            seen.add(node)
+            pending.extend(parents[node])
+    return False
+assert ancestor('A', 'M') and ancestor('B', 'M')
+assert not ancestor('B', 'C')
+```
 
-## Coding exercises
-Identify which changes git diff --cached reviews. Answer: staged differences between the index and the selected commit, not all unstaged or untracked work.
-
-## Mathematical exercises
-Can a branch and its remote-tracking reference point to different commits? Answer: yes. They are distinct references updated by different operations; inspect divergence before integrating.
-
-## Quiz with answer explanations
-Does git fetch automatically merge remote changes into the current branch? A: yes; B: no. Answer B. It updates fetched references and objects; integration is separate.
-
-## Real-world mini-project
-Create a separate disposable practice repository, make two branches and a nonconflicting merge, then inspect history. Deliver commands and observed outputs, a focused review description and a policy for ignoring generated ML artifacts. Never use destructive practice on the main project.
-
-## Interview questions
-What is the index? Answer: the selected next snapshot. Why include source commit in a model record? Answer: it identifies training/inference code but must be paired with data and environment versions.
-
-## Revision summary
-Git history is snapshots plus ancestry; branches and remotes are references. Inspect, stage deliberately, validate and preserve collaborators' work.
-
-## Further reading
-- [Pro Git branching](https://git-scm.com/book/en/v2/Git-Branching-Branches-in-a-Nutshell).
-- [Git status](https://git-scm.com/docs/git-status).
+```python
+# A simple file-change count is a review aid, not a quality metric.
+import numpy as np
+added = np.array([3, 0, 2])
+removed = np.array([1, 4, 0])
+assert added.sum() == 5 and removed.sum() == 5
+assert (added + removed).sum() == 10
+```

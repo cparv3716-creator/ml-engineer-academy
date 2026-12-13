@@ -1,0 +1,293 @@
+---
+id: evaluation-cross-validation
+title: "Cross-validation"
+status: published
+---
+
+# Cross-validation
+
+## Introduction
+Cross-validation estimates a development procedure by repeatedly fitting the whole pipeline on training subsets. Hyperparameter selection must be separated from an outer assessment of the selected procedure.
+
+## Learning objectives
+- `evaluation-cross-validation-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `evaluation-k-fold-and-stratified-k-fold`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+A CV score belongs to a specified splitter, scoring rule and training size.
+
+## Real-world motivation
+Run a small nested Iris search and retain outer predictions and each fold’s selected C. Interpret variation in choices without reporting inner-best scores as unbiased assessment.
+
+## Intuitive explanation
+An inner loop chooses the recipe; an outer loop asks how that choice works on cases that did not influence it.
+
+If practice judges select a recipe, the same judges cannot independently certify the winning recipe. Nested CV adds a hidden outer judge. Each outer fold runs its own fresh inner search and refit, so the outcome evaluates the entire selection procedure, not a universal fixed hyperparameter.
+
+## Detailed theory
+A CV score belongs to a specified splitter, scoring rule and training size. Reusing the same folds to choose and report the best candidate introduces selection optimism. Nested CV evaluates the selection algorithm, not a mythical single set of universally best hyperparameters.
+
+| Protocol | Meaning of score |
+|---|---|
+| Fixed recipe CV | Expected performance of the recipe at fold training size |
+| Non-nested grid search | Development selection evidence; best score consumed for selection |
+| Nested CV | Outer estimate of the inner search and refit procedure |
+
+The inner splitter receives only the outer training rows. Indices generated on a sliced array are relative to that slice; map them back to original rows when auditing. `GridSearchCV` with refit enabled refits the chosen complete pipeline on supplied outer training data. Outer labels cannot determine scaling, feature selection, thresholds, grid or search budget. Different outer folds can select different configurations. To release a model, choose the frozen procedure on all development data, refit, and use an untouched final test when available. Revising the entire procedure after seeing outer scores consumes them as development feedback.
+
+## Mathematical formulation
+$\hat\lambda_k=\arg\min_\lambda\hat R_{inner,k}(\lambda)$ and $\hat R_{nested}=\sum_k(n_k/n)\hat R_{outer,k}(\hat\lambda_k)$.
+
+## Explanation of every symbol
+lambda is a tuning choice, k an outer fold, n k its validation size and inner/outer scores use different held-out information.
+
+## Step-by-step derivation
+1. For outer fold k, remove its validation rows before all tuning.
+
+2. Inside remaining rows compare candidates by inner CV.
+
+3. Refit the chosen complete pipeline on that outer training set.
+
+4. Score once on outer validation; pool outer predictions before summarizing the selection procedure.
+
+### Separate inner search, outer loss and fitting budget
+
+**Step 1.** V_k is the outer validation set; its complement T_k is the only input to search.
+
+$$
+T_k=\{1,\ldots,n\}\setminus V_k
+$$
+
+**Step 2.** Lambda is the fixed candidate set; inner loss selects one candidate on T_k.
+
+$$
+\widehat\lambda_k=\arg\min_{\lambda\in\Lambda}\widehat R_{\mathrm{inner},k}(\lambda)
+$$
+
+**Step 3.** Refit chosen complete pipeline on all outer training rows.
+
+$$
+f_k=\mathrm{Fit}(T_k,\widehat\lambda_k)
+$$
+
+**Step 4.** Pool losses from the outer held-out rows. K_o is the outer fold count.
+
+$$
+\widehat R_{\mathrm{nested}}=\frac1n\sum_{k=1}^{K_o}\sum_{i\in V_k}\ell(f_k(x_i),y_i)
+$$
+
+**Step 5.** M candidates, K_i inner folds, plus one refit for each outer fold. Excludes any final search on full development.
+
+$$
+N_{\mathrm{fits}}=K_o(MK_i+1)=3(2\cdot3+1)=21
+$$
+
+## Solved numerical example
+Two inner candidates with losses 0.1 and 0.2 select the first. If its outer loss is 0.3, report 0.3 for that outer fold, not its winning inner loss 0.1. These are hypothetical arithmetic values, not model benchmarks.
+
+Original inner losses select A=0.10 in fold 1 and B=0.30 in fold 2, mean winner 0.20. Outer losses 0.30 and 0.35 on equally sized folds average 0.325. Do not report 0.20 as independent outer loss. Outer loss can sometimes be lower than inner loss due to training-size and sampling effects; they are different estimands.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+inner = np.array([[.1, .2], [.4, .3]])
+chosen = inner.argmin(axis=1)
+np.testing.assert_array_equal(chosen, [0, 1])
+outer = np.array([.3, .35])
+np.testing.assert_allclose(outer.mean(), .325)
+```
+
+**Code walkthrough.** Each row represents one outer training set and its inner candidate scores. Argmin selects a candidate separately in each outer fold. The final array contains independently obtained outer losses; averaging those evaluates selection rather than recycling the winning inner scores.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–2: Define illustrative candidate losses by outer fold.
+- Lines 3–4: Select the minimum within each row.
+- Lines 5–6: Average independent hypothetical outer losses.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The inner loss matrix has shape `(outer_folds,candidates)`. `argmin(axis=1)` selects one index in each outer training set. Keep inner scores, outer scores and outer fold sizes separate. An OOF ledger indexed by original row stores predictions, not candidate IDs.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import GridSearchCV, StratifiedKFold, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+X, y = load_iris(return_X_y=True)
+search = GridSearchCV(make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)), {'logisticregression__C':[.1, 1.]}, cv=3)
+scores = cross_val_score(search, X, y, cv=StratifiedKFold(3, shuffle=True, random_state=7))
+assert scores.shape == (3,) and np.isfinite(scores).all()
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–6: Import splitter, search and complete scaler/logistic pipeline.
+- Lines 7–8: Create two C choices and three inner folds on Iris.
+- Lines 9–10: Run outer CV on the search object; check three finite accuracy scores.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Nested CV with explicit prediction ledger
+
+Iris, fixed two-candidate grid and three inner/outer folds. Accuracy is maximized, unlike the loss-minimizing derivation.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import GridSearchCV,StratifiedKFold
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score
+X,y=load_iris(return_X_y=True)
+outer=StratifiedKFold(3,shuffle=True,random_state=7)
+ledger=np.full(len(y),-1);seen=np.zeros(len(y),int)
+ins=[];outs=[];sizes=[]
+for k,(tr,va) in enumerate(outer.split(X,y)):
+    inner=StratifiedKFold(3,shuffle=True,random_state=17+k)
+    for a,b in inner.split(X[tr],y[tr]):
+        assert set(tr[a]).isdisjoint(va) and set(tr[b]).isdisjoint(va)
+    pipe=make_pipeline(StandardScaler(),LogisticRegression(max_iter=1000))
+    search=GridSearchCV(pipe,{'logisticregression__C':[.1,1.]},cv=inner,scoring='accuracy').fit(X[tr],y[tr])
+    ledger[va]=search.predict(X[va]);seen[va]+=1
+    ins.append(search.best_score_);outs.append(accuracy_score(y[va],ledger[va]));sizes.append(len(va))
+    print(f'Outer {k+1}: C={search.best_params_["logisticregression__C"]}, inner={ins[-1]:.3f}, outer={outs[-1]:.3f}')
+assert np.all(seen==1) and np.all(ledger>=0)
+pooled=accuracy_score(y,ledger);assert np.isclose(pooled,np.average(outs,weights=sizes))
+print(f'Pooled outer accuracy={pooled:.3f}; fits={3*(2*3+1)}')
+fig,ax=plt.subplots(figsize=(6.5,3.6));p=np.arange(1,4)
+ax.bar(p-.18,ins,.36,label='Winning inner CV');ax.bar(p+.18,outs,.36,label='Outer assessment')
+ax.set(xticks=p,ylim=(0,1.05),xlabel='Outer fold',ylabel='Accuracy',title='Selection and assessment are distinct');ax.legend();fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–12: Initialize fixed outer folds and ledgers.
+- Lines 13–18: Audit relative inner indices, build fresh pipeline and tune/refit solely on outer train.
+- Lines 19–24: Write predictions at original IDs, retain separate inner/outer scores and verify coverage and pooled accuracy.
+- Lines 25–27: Visualize different score roles on the same metric scale.
+
+**Observed output in the recorded environment.**
+
+```text
+Outer 1: C=1.0, inner=0.940, outer=0.980
+Outer 2: C=1.0, inner=0.970, outer=0.920
+Outer 3: C=1.0, inner=0.930, outer=1.000
+Pooled outer accuracy=0.967; fits=21
+```
+
+The 21 fits are counted from the specified grid and refits. Outer results may select different C, and do not certify a production release. Changing the grid based on these results consumes them as development evidence.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Run a small nested Iris search and retain outer predictions and each fold’s selected C. Interpret variation in choices without reporting inner-best scores as unbiased assessment.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Split at the appropriate sampling unit and refit all data-dependent stages within each fit. Keep an external final test untouched if one is part of the release protocol.
+
+## Advantages
+Nested validation accounts for adaptive tuning.
+
+## Limitations
+Nested validation accounts for adaptive tuning; it costs many fits and still relies on representative outer samples.
+
+## Common mistakes
+Avoid global feature selection and scaling, tuning the grid from outer labels, reporting only inner winners or expecting identical outer choices. Match inner and outer group/time boundaries to deployment.
+
+## Comparison with alternatives
+Nested validation accounts for adaptive tuning; it costs many fits and still relies on representative outer samples. **Computational cost:** Approximately K outer times J candidates times H inner fits, plus refits.
+
+## Coding exercises
+Count fits for three outer folds, two candidates and three inner folds. Hint: Include one refit per outer fold. Answer: There are 18 inner fits and 3 refits, for 21 model fits.
+
+## Mathematical exercises
+Can each outer fold choose a different hyperparameter? Hint: The training samples differ. Answer: Yes; that variability is part of the evaluated selection procedure.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: count fits
+
+**Hint 1.** Outer 5, inner 4, candidates 6.
+
+**Hint 2.** Include refits.
+
+**Worked solution.** 5×(6×4+1)=125 fits. A final full-development inner search adds 25; total 150 assuming no extra fits.
+
+### 2. Calculation: pooled outer loss
+
+**Hint 1.** Multiply each loss by fold size.
+
+**Hint 2.** Sizes 10,15,25 and losses .2,.4,.1.
+
+**Worked solution.** (2+6+2.5)/50=0.21; unweighted mean≈0.2333. Neither is the winning inner score.
+
+### 3. Debug: feature selection before nested CV
+
+**Hint 1.** Find every label-dependent transformation.
+
+**Hint 2.** A global selector already saw outer labels.
+
+**Worked solution.** Place selector, scaler and estimator in one Pipeline. Fit them through the inner search on outer training only. Evaluate the chosen refitted pipeline once on outer validation; record choices and preserve an independent test if revising procedure.
+
+## Quiz with answer explanations
+Should the inner best score replace the outer score?
+
+A: Yes
+
+B: No
+
+Answer: B. The inner score was consumed by selection and can be optimistic.
+
+## Real-world mini-project
+Run a small nested Iris search and retain outer predictions and each fold’s selected C. Interpret variation in choices without reporting inner-best scores as unbiased assessment. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Should the inner best score replace the outer score? Answer: The inner score was consumed by selection and can be optimistic. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Cross-validation estimates a development procedure by repeatedly fitting the whole pipeline on training subsets. Hyperparameter selection must be separated from an outer assessment of the selected procedure. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Freeze outer boundary, search inside train, refit selected pipeline, predict outer fold once, pool by intended metric and record budget.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/model_selection.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

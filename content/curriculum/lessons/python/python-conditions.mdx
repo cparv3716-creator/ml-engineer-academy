@@ -4,46 +4,213 @@ title: "Conditions"
 status: published
 ---
 
-# Conditions
-
-## Introduction
-Input validation and model thresholds turn numeric values into actions. Boundary choices change how many cases are accepted.
-
-## Learning objectives
-- Write mutually exclusive branches and test boundary cases for a decision rule. Objective ID: `python-conditions-apply`.
-- Explain the expected output before running the example, then change one input and predict the effect.
-
-## Prerequisites
 Required lesson IDs: `python-operators`.
 
-## Why the concept exists
-Input validation and model thresholds turn numeric values into actions. Boundary choices change how many cases are accepted.
+# Conditions
 
-## Real-world motivation
-Implement a rule that routes invalid measurements for correction and valid measurements into low/medium/high bands. Use the result as a small auditable step in an ML workflow, and keep raw inputs available for investigation.
+## Introduction and objectives
 
-## Intuitive explanation
-A decision tree in code asks questions in order and follows the first true branch.
+A data pipeline cannot treat every input identically. It may reject an invalid reading, flag a high value for review, or accept an ordinary observation. A conditional statement selects an action based on a test. Unlike a prediction model, the rule here is written by the engineer and is not learned from data.
 
-## Detailed theory
-if condition: starts a block. elif adds another test only when earlier tests failed; else handles all remaining cases. Four spaces are the conventional indentation. Truthiness treats zero, empty collections, None and False as false. Prefer explicit comparisons when zero is a meaningful observation. Validate preconditions before applying a business rule.
+You should understand Python comparisons and Boolean operators. This lesson teaches `if`, `elif`, `else`, indentation, branch priority, validation and boundary tests. You will implement a three-band decision rule and distinguish an illustrative threshold from a calibrated probability.
 
-## Mathematical formulation
-This is a programming lesson. Its relevant numerical or logical question is: If the review threshold changes from 0.7 to 0.6, can the review count decrease on fixed valid scores? No unrelated calculus is required.
+## Branches and indentation
 
-## Explanation of every symbol
-Code names refer to the values shown in the example. `=` binds a name, `==` compares values, parentheses call functions or group expressions, and square brackets construct or index sequences. Topic-specific notation is explained in the theory above.
+An `if` evaluates its condition; if truthy, Python executes the indented block. `elif` means else-if: Python evaluates it only if no earlier branch matched. `else` is optional and runs if all preceding tests failed. The colon introduces a block; four spaces is the common indentation convention. Mixing inconsistent indentation can prevent the program from parsing.
 
-## Step-by-step derivation
+Separate `if` statements are independent. A value of 0.8 satisfies both `score >= 0.3` and `score >= 0.7`. If each writes the same decision variable, a later branch might accidentally overwrite the earlier decision. An `if`/`elif` chain makes priority explicit. A nested `if` is useful when a second question only makes sense inside a first decision, but too much nesting hides the main flow.
+
+Truthiness treats 0, 0.0, empty strings/collections, False and None as false. A valid probability of 0 is not missing. `if score:` does not validate a number. Test `score is None` for absence and use a domain check for a numeric range. IEEE NaN is not equal to itself and ordinary ordered comparisons with it are false; check finiteness explicitly when validating measurements.
+
+## Define the decision policy before writing code
+
+Let s be a finite score in the closed interval [0,1]. Use the following nonoverlapping ranges:
+
+```text
+ 0                 0.3                0.7                 1
+ |------ PASS ------|------ WATCH ------|------ REVIEW -----|
+ [0,0.3)              [0.3,0.7)           [0.7,1]
+ outside [0,1], missing, or nonfinite --> INVALID
+```
+
+Square brackets include a boundary; round parentheses exclude it. The inclusive comparisons at 0.3 and 0.7 remove ambiguity. Check validity first. In production, confirm accepted types and units separately; a number between zero and one is not automatically a meaningful probability.
+
+For a finite valid s, define the review indicator
+
+$$
+I_t(s)=\begin{cases}1 & s\ge t,\\0 & s<t.\end{cases}
+$$
+
+Here t is the review threshold and I is 1 exactly when the score qualifies. For a fixed list of n valid scores, the review count is the sum of the indicators. If the threshold moves from 0.7 to 0.6, every old qualifying score still qualifies, and some scores between 0.6 and 0.7 may join. With the fixed scores 0.2, 0.6, 0.7, 0.9, the old indicators are 0,0,1,1 (sum 2); the new ones are 0,1,1,1 (sum 3). The count cannot decrease. This does not establish that lowering the threshold improves a model; evaluating false positives and negatives requires labels and an appropriate validation split.
+
+### Trace one score
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+score = 0.7
+if not math.isfinite(score) or not 0 <= score <= 1:
+    decision = "invalid"
+elif score >= 0.7:
+    decision = "review"
+elif score >= 0.3:
+    decision = "watch"
+else:
+    decision = "pass"
+print(decision)
+```
+
+**Expected stdout:**
+
+```text
+review
+```
+
+The first branch checks finiteness and range. With 0.7 it is false; the review comparison is true, so Python assigns `review` and skips the remaining branches. The watch comparison would also be true if evaluated, which is why branch order matters.
+
+## Test the boundaries instead of guessing
+
+The following loop and function are previews of later Python lessons. `def` defines a reusable decision operation; `return` immediately exits that call with its result. The loop runs the same policy for several inputs. The function accepts built-in ints/floats only, rejecting bool and strings rather than coercing them. For large integers, the range check short-circuits before `math.isfinite` tries converting to float.
+
+### Boundary and malformed-input checks
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+def decide(score):
+    if type(score) not in (int, float):
+        return "invalid"
+    if not 0 <= score <= 1 or not math.isfinite(score):
+        return "invalid"
+    if score >= 0.7:
+        return "review"
+    elif score >= 0.3:
+        return "watch"
+    else:
+        return "pass"
+
+for score in [0, 0.299, 0.3, 0.699, 0.7, 1, 1.1, None, float("nan")]:
+    print(score, decide(score))
+```
+
+**Expected stdout:**
+
+```text
+0 pass
+0.299 pass
+0.3 watch
+0.699 watch
+0.7 review
+1 review
+1.1 invalid
+None invalid
+nan invalid
+```
+
+The first return catches non-numeric input. The second checks the numeric domain. Early returns make the policy easy to inspect. The test values immediately below, at, and above both thresholds show exactly which branch owns each boundary. In a real pipeline also include malformed strings, Boolean values and out-of-domain values.
+
+## Array-oriented comparison (optional NumPy preview)
+
+For already-validated, homogeneous numeric arrays, a vectorized condition can return one label per value. This is not a replacement for understanding scalar branches. `np.select` uses the first true condition, just like the intended priority order. It does not prevent evaluating expressions used to construct masks, so do not rely on scalar short-circuit behavior.
+
+### Apply the same policy to a small numeric array
+
+**Requires:** numpy.
+
+```python
+import numpy as np
+scores = np.array([0.2, 0.3, 0.7, 1.1, np.nan])
+invalid = ~np.isfinite(scores) | (scores < 0) | (scores > 1)
+labels = np.select([invalid, scores >= 0.7, scores >= 0.3],
+                   ["invalid", "review", "watch"], default="pass")
+print(labels.tolist())
+```
+
+**Expected stdout:**
+
+```text
+['pass', 'watch', 'review', 'invalid', 'invalid']
+```
+
+Each comparison produces one Boolean per score. Bitwise operators combine these Boolean arrays elementwise; parentheses protect precedence. The invalid mask appears first, so even 1.1 (which also satisfies review) is rejected. The result has five entries in original order. This is CPU NumPy, no GPU. Use the native version when data includes arbitrary text or heterogeneous objects.
+
+## Practice and full solutions
+
+1. **Boundary:** what decision does 0.7 receive? Hint: inspect equality in the first threshold. Solution: review; `>=` includes equality. 0.699 is watch.
+2. **Numerical:** for 0.1, 0.65, 0.8, 0.99, compare thresholds 0.7 and 0.6. Solution: at 0.7 only 0.8 and 0.99 qualify, so 2. At 0.6, 0.65 also qualifies, so 3. The fixed dataset and same validity policy are essential assumptions.
+3. **Debug:** a program checks `if s >= 0.3` before `elif s >= 0.7`. Hint: try s=0.9. Solution: it returns watch and never checks review. Reverse the two tests and reject invalid scores first. Add a test at 0.7.
+4. **Application:** route an invalid score, a low score and a high score to separate counters. The solution is an adaptation of the decision function, with one counter increment per input.
+
+### Worked routing exercise
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+passed = 0
+reviewed = 0
+invalid = 0
+for s in [0.0, 0.8, -0.1, 0.7]:
+    if not 0 <= s <= 1:
+        invalid += 1
+    elif s >= 0.7:
+        reviewed += 1
+    else:
+        passed += 1
+print(passed, reviewed, invalid)
+print(passed + reviewed + invalid)
+```
+
+**Expected stdout:**
+
+```text
+1 2 1
+4
+```
+
+This exercise intentionally has only two valid bands and assumes numeric inputs. Exactly one counter is updated per item, so the counts sum to four. For heterogeneous inputs, reuse the explicit type and finiteness checks from the prior example.
+
+5. **Interview:** how do you prove a decision rule has no uncovered boundary? Solution: write the ranges with explicit open/closed endpoints, reject out-of-range inputs first, then test below/at/above each threshold. Review the order of overlapping tests. This verifies the rule, not its business utility or statistical accuracy.
+
+## Revision and references
+
+`if`/`elif` chooses one branch; independent `if` statements may choose many. Validate types and domains before comparing thresholds. Include boundary and invalid cases. Keep a written threshold policy separate from model evaluation.
+
+- [Python control flow](https://docs.python.org/3/tutorial/controlflow.html)
+- [math.isfinite](https://docs.python.org/3/library/math.html#math.isfinite)
+- [NumPy select](https://numpy.org/doc/stable/reference/generated/numpy.select.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-conditions-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Trace the input, evaluate the expression on the right of each assignment, then update the binding or object. At a branch choose the first matching block; at a loop repeat its body per visited item. The numerical reasoning for this lesson is: No. Every score at least 0.7 is also at least 0.6; the selected set can only grow or stay unchanged.
 
-## Solved numerical example
+### Solved numerical example
+
 Question: If the review threshold changes from 0.7 to 0.6, can the review count decrease on fixed valid scores?
 
 Solution: No. Every score at least 0.7 is also at least 0.6; the selected set can only grow or stay unchanged.
 
-## Python implementation from scratch
-Run this complete block under Python 3. It has no third-party dependencies.
+### Guided teaching lab
+
+At 0.7 the result is review because equality is included. At 0.699 it is watch; at 0.3 watch; at 0.299 pass; at 1.1 invalid. Lowering a threshold can only enlarge the selected set on fixed valid scores.
+
+### Assumptions
+
+Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 score = 0.7
@@ -57,78 +224,3 @@ else:
     decision = "pass"
 print(decision)
 ```
-
-Expected standard output:
-
-```text
-review
-```
-
-## NumPy implementation
-NumPy is unnecessary for this language feature. First learn the Python semantics here; compare numeric lists with typed arrays in `data-tools-broadcasting-and-vectorization`. Do not replace heterogeneous records with an array merely to use NumPy.
-
-## Professional library implementation
-The example uses Python's supported language and standard-library interfaces. Use a dictionary for exact category lookup; use branches for ranges and overlapping predicates with intentional priority. For this lesson a third-party framework adds no useful abstraction.
-
-## Output interpretation
-The score 0.7 belongs to review because the comparison includes equality. Change score to 0.2, 0.3 and 1.1 and rerun: expected decisions are pass, watch and invalid. These are illustrative policy outputs, not calibrated risk predictions.
-
-## Visualization
-```text
-[0,0.3) pass | [0.3,0.7) watch | [0.7,1] review
-```
-Read the diagram alongside the example; reproduce each intermediate state on paper.
-
-## Practical implications
-Write mutually exclusive branches and test boundary cases for a decision rule. In a real pipeline, record the input contract and test the boundary conditions before processing a full dataset.
-
-## Assumptions
-Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
-
-## Advantages
-A decision tree in code asks questions in order and follows the first true branch. Making these semantics explicit helps explain and debug the program rather than relying on trial and error.
-
-## Limitations
-Use a dictionary for exact category lookup; use branches for ranges and overlapping predicates with intentional priority. The example demonstrates one bounded task; it does not validate arbitrary external input.
-
-## Common mistakes
-Independent if blocks can all run; an if/elif chain selects one branch. IndentationErrors prevent execution. A NaN requires an explicit policy in production.
-
-## Comparison with alternatives
-Use a dictionary for exact category lookup; use branches for ranges and overlapping predicates with intentional priority.
-
-## Coding exercises
-1. `python-conditions-coding`: Add tests for scores 0, 0.299, 0.3, 0.699, 0.7 and 1.
-2. `python-conditions-debug`: Change one line in the example to trigger the mistake described above. Explain the cause and repair it. Preserve the original passing example.
-
-Worked solution for exercise 1: Expected results are pass, pass, watch, watch, review, review. Test just below, exactly at and just above each threshold.
-
-Debugging guidance: Independent if blocks can all run; an if/elif chain selects one branch. IndentationErrors prevent execution. A NaN requires an explicit policy in production. Your repair must preserve the stated input/output contract; include the failing case and a corrected assertion.
-
-## Mathematical exercises
-`python-conditions-reasoning`: If the review threshold changes from 0.7 to 0.6, can the review count decrease on fixed valid scores?
-
-Answer and reasoning: No. Every score at least 0.7 is also at least 0.6; the selected set can only grow or stay unchanged.
-
-## Quiz with answer explanations
-`python-conditions-quiz`: Why can if score: be wrong when validating a probability?
-
-Answer: A valid score of 0 is falsey.
-
-Explanation: Truthiness does not enforce the required range or distinguish valid zero from missingness.
-
-## Real-world mini-project
-Implement a rule that routes invalid measurements for correction and valid measurements into low/medium/high bands. Deliver a runnable script, one normal input, one boundary input and a paragraph explaining the result. Assessment: correct result (40%), edge handling (30%), clarity (20%), reproducibility (10%). This is a practice brief, not a completed library project.
-
-## Interview questions
-How would you test a decision boundary?
-
-Answer guidance: use the exact behavior in this lesson, give a concrete counterexample and describe a test that would catch the mistake.
-
-## Revision summary
-Write mutually exclusive branches and test boundary cases for a decision rule. Independent if blocks can all run; an if/elif chain selects one branch. IndentationErrors prevent execution. A NaN requires an explicit policy in production.
-
-## Further reading
-- [Official Python tutorial](https://docs.python.org/3/tutorial/): authoritative syntax and language behavior; consult the relevant control-flow, data-structures or input/output chapter.
-- [Built-in functions](https://docs.python.org/3/library/functions.html): signatures and return contracts.
-- Local reference: `references/python-builtins.md`.

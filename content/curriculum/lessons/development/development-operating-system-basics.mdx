@@ -4,138 +4,278 @@ title: "Operating system basics"
 status: published
 ---
 
-# Operating system basics
-
-## Introduction
-The operating system manages processes, files, permissions and environment configuration. Understand which settings a Python process inherits and what it can change locally.
-
-## Learning objectives
-- `development-operating-system-basics-apply`: apply operating system basics to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `development-computer-fundamentals`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Operating system basics
 
-## Why the concept exists
-Make a preprocessing command report its exit status, working directory contract and explicit configuration inputs. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+## Why an operating system matters to an ML engineer
 
-## Real-world motivation
-Make a preprocessing command report its exit status, working directory contract and explicit configuration inputs.
+Your Python code needs to read a dataset, allocate memory, access a network or GPU device, and write an output. The operating system (OS) provides controlled interfaces for these operations. Windows, Linux and macOS differ in commands and filesystem details, but they share the core ideas of processes, resources, permissions and device access.
 
-## Intuitive explanation
-A process runs inside a managed workspace with its own current directory, environment and resource handles.
+By the end you will understand what the OS coordinates, how a process obtains its working directory and environment, how to interpret exit status, and how to launch a child process without confusing its configuration with the parent's. This lesson builds on the computer and hardware fundamentals.
 
-## Detailed theory
-A process has a current working directory used to resolve relative paths, and environment variables inherited when it starts. Updating a child process’s environment does not automatically change the parent shell. A process exit code is separate from text printed to stdout or stderr; zero conventionally signals success, while nonzero indicates a failure under the program’s contract. Permissions control access but differ across operating systems; a successful read on one machine does not prove portable access elsewhere. Prefer Python APIs and explicit argument arrays over shell-dependent command strings. Use timeouts for child processes and capture diagnostic streams deliberately. Avoid relying on a developer’s current directory, PATH or secret-bearing environment variables without configuration. A child process is not automatically a security sandbox for untrusted code.
+## OS services and process context
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: One child can emit zero stdout characters and still fail with exit code 3. Output length is therefore not a valid success predicate.
+```text
+user program / Python interpreter
+        | file I/O, process, memory requests
+        v
+operating-system interfaces and kernel
+        | scheduler / virtual memory / files / drivers
+        v
+CPU       RAM       storage       network/device
+```
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+The kernel schedules execution, manages memory and access to resources, and communicates with devices through drivers. User-space processes use system calls or libraries built on them. Virtual memory gives processes address spaces managed by the OS; physical memory, caching, paging and allocation limits influence actual performance. A process is not a security sandbox simply because it has a separate address space. Programs can still access resources that their OS identity and configuration permit.
 
-## Step-by-step derivation
+Each process has context. Important pieces include an executable and arguments, a current working directory (cwd), environment variables, OS identity/permissions, and standard streams. Relative paths are interpreted using the cwd unless an API specifies another base. The environment is a mapping of strings that can carry settings such as PATH or application configuration. Child processes generally inherit a copy of the environment at creation unless the caller supplies another environment. Setting a variable in a child does not automatically change the parent shell.
+
+Permissions are rules about which operations an identity may perform. On Unix-like systems user/group/other modes are common; access control lists and other policies can also apply. Windows uses different ACL and account semantics. A successful read on one system does not prove another user's access or the portability of a path. Do not bypass access restrictions or run routine data work with unnecessary administrator privileges.
+
+## Three standard streams and a status code
+
+| Channel | Purpose |
+|---|---|
+| stdin | Input stream, e.g. piped input |
+| stdout | Ordinary result data or output |
+| stderr | Diagnostics, often error messages |
+| exit status | Machine-readable result of process termination |
+
+Zero conventionally means success and nonzero a failure or other documented condition. The specific nonzero meanings depend on the command. Some successful commands write diagnostics to stderr; some failed commands print nothing. Always interpret status according to the program's contract.
+
+A command may produce no stdout and exit with code 3. A script that tests only whether output is empty cannot tell success from failure. Capturing the status is essential to reliable automation.
+
+## Run a child Python interpreter safely
+
+A subprocess starts another process. In Python, prefer an argument list and the default `shell=False` for ordinary commands: each element is passed as an argument without asking a shell to parse it. Avoid constructing shell commands with interpolated external data. `sys.executable` identifies the running interpreter in an ordinary native environment. `capture_output=True` captures stdout and stderr separately, `text=True` decodes them, and a timeout bounds waiting for the child. `check=True` can raise CalledProcessError when a child returns nonzero; it is not enabled in the first lab because we intentionally inspect a failure.
+
+### Observe a child failure independently of stdout
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython with subprocess creation; browser execution not applicable.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import subprocess
+import sys
+
+result = subprocess.run(
+    [sys.executable, "-I", "-c", "import sys; sys.stderr.write('diagnostic'); sys.exit(3)"],
+    capture_output=True, text=True, timeout=20,
+)
+print("status:", result.returncode)
+print("stdout empty:", result.stdout == "")
+print("stderr:", result.stderr)
+```
+
+**Expected stdout:**
+
+```text
+status: 3
+stdout empty: True
+stderr: diagnostic
+```
+
+The child runs a fixed, trusted inline script; -I requests Python isolated mode, which is not an OS security sandbox. It writes a diagnostic and exits with 3. The parent itself succeeds after inspecting the expected child failure. A production job should handle nonzero status explicitly rather than treat silence as success.
+
+## Environment inheritance
+
+Do not print a complete environment when debugging. It may contain API keys or credentials. Choose a specific synthetic flag, copy the environment for the child and change only the intended key. The next example checks that the parent retains its original value, regardless of what it was before the lab.
+
+### Pass explicit child configuration
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython subprocess and environment variables.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import os
+import subprocess
+import sys
+
+key = "ACADEMY_DEMO_FLAG"
+original = os.environ.get(key)
+child_environment = dict(os.environ)
+child_environment[key] = "visible-to-child"
+result = subprocess.run(
+    [sys.executable, "-I", "-c", "import os; print(os.environ['ACADEMY_DEMO_FLAG'])"],
+    env=child_environment, capture_output=True, text=True, timeout=20, check=True,
+)
+print(result.stdout.strip())
+print("parent unchanged:", os.environ.get(key) == original)
+```
+
+**Expected stdout:**
+
+```text
+visible-to-child
+parent unchanged: True
+```
+
+Copying the environment preserves variables the interpreter or OS may need while allowing an explicit override for this child. The parent does not modify os.environ. In production, forward only necessary variables according to policy; a child inherits secrets and permissions unless appropriately restricted.
+
+## Cwd, paths and reproducibility
+
+The terminal's current directory is not automatically the directory containing a script. When an automation runs from a scheduler or IDE, its cwd may differ from a manual launch. Use explicit base-directory contracts. Pass a child's cwd through subprocess rather than changing the parent's cwd, which could affect unrelated code and threads.
+
+To inspect your current directory in a POSIX shell, run `pwd`; in PowerShell run `Get-Location`. To list files, use `ls` or `Get-ChildItem`. A command's exit status is available immediately after execution as `$?` in typical POSIX shells; PowerShell's `$LASTEXITCODE` reports the last native executable's exit code. PowerShell also has a different `$?` Boolean success indicator. These commands are shell-specific; do not type them at the Python prompt.
+
+### Change only the child working directory
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython with local temporary filesystem and subprocess access.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import subprocess
+import sys
+
+parent = Path.cwd()
+with TemporaryDirectory() as directory:
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", "from pathlib import Path; print(Path.cwd())"],
+        cwd=directory, capture_output=True, text=True, timeout=20, check=True,
+    )
+    print("child directory correct:", Path(result.stdout.strip()).resolve() == Path(directory).resolve())
+print("parent unchanged:", Path.cwd() == parent)
+```
+
+**Expected stdout:**
+
+```text
+child directory correct: True
+parent unchanged: True
+```
+
+The temporary path varies by environment, so we compare its normalized Path rather than hard-coding it. The child inherits the selected cwd; the parent still has the original working directory. The temporary directory disappears when the context ends.
+
+## Practice with full solutions
+
+### 1. Interpret process outcomes
+
+A command prints `done` on stdout, writes `invalid schema` to stderr, and exits with 2. Another command prints nothing and exits with 0. Which completed successfully according to the ordinary exit-status convention?
+
+**Solution.** The second command. The first has a nonzero status; its text does not override that status. The second may have produced an expected artifact without printing anything. Check its contract and artifact separately.
+
+### 2. Investigate path failures
+
+A script reads `data/train.csv` successfully in one terminal but fails when started from an IDE. What should you examine?
+
+**Solution.** Compare the process cwd, actual file path, and permissions. Relative paths resolve against cwd, not necessarily the script location. Configure a data root or provide an explicit path argument. Use a synthetic fixture to verify both launch modes; avoid hard-coding an absolute path that exists only on your machine.
+
+### 3. Exercise: check failure using subprocess
+
+Run a child that exits with 4. Use `check=True` and handle the expected CalledProcessError at the caller boundary.
+
+### Worked status-check solution
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython subprocess access.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import subprocess
+import sys
+
+try:
+    subprocess.run([sys.executable, "-c", "import sys; sys.exit(4)"],
+                   check=True, capture_output=True, text=True, timeout=20)
+except subprocess.CalledProcessError as error:
+    print("failed:", error.returncode)
+else:
+    raise AssertionError("expected failure")
+```
+
+**Expected stdout:**
+
+```text
+failed: 4
+```
+
+The subprocess library raises when check=True sees a nonzero exit. The parent catches the specific expected error for the demonstration and checks its status. A timeout or inability to start the executable is a different failure.
+
+### 4. ML job design
+
+Specify a preprocessing job that reads a known input root, receives a non-secret mode flag, and produces one summary artifact. How would you make the launcher reliable?
+
+**Solution.** Use an explicit executable and argument list, set a known cwd or pass absolute input/output paths, validate the flag at startup, and capture bounded diagnostic output. Check return status, enforce a suitable timeout, and confirm the intended artifact exists and conforms to its schema. Give the process only required permissions. Never assume a subprocess is safe for arbitrary untrusted code; isolation requires OS or service-level controls beyond this lesson.
+
+## Interview and revision
+
+- What does the OS do? Manage execution, memory, files, permissions and device interfaces.
+- Why does changing a child environment not change the parent? Each process has its own context.
+- Why separate stdout, stderr and status? Diagnostics and results are data channels; status is the program's completion signal.
+- Why pass an argument list? It avoids unnecessary shell parsing and preserves argument boundaries.
+- What makes a relative path reproducible? An explicit, tested base-directory contract.
+
+References: [Python subprocess](https://docs.python.org/3/library/subprocess.html), [Python os](https://docs.python.org/3/library/os.html), [pathlib](https://docs.python.org/3/library/pathlib.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `development-operating-system-basics-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 One child can emit zero stdout characters and still fail with exit code 3. Output length is therefore not a valid success predicate. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 One child can emit zero stdout characters and still fail with exit code 3. Output length is therefore not a valid success predicate.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Guided teaching lab
+
+The first child sees LESSON_FLAG and returns zero with empty stdout; the parent’s environment mapping was not mutated. The second writes diagnostic to stderr, emits no stdout and exits three. Empty output therefore does not imply success.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Native CPU regression fixture: this checked program requires local Git or CPython subprocesses. It is tested in a disposable Linux guest, not claimed to run in browser Pyodide.
 
 ```python
 import os, sys, subprocess
 environment = dict(os.environ)
-environment["LESSON_FLAG"] = "visible-to-child"
-result = subprocess.run([sys.executable,"-I","-c","import os; assert os.environ['LESSON_FLAG']=='visible-to-child'"], env=environment, capture_output=True, text=True, timeout=20)
-assert result.returncode == 0 and result.stdout == ""
-assert os.environ.get("LESSON_FLAG") != "visible-to-child"
+environment['LESSON_FLAG'] = 'visible-to-child'
+result = subprocess.run([sys.executable, '-I', '-c', "import os; assert os.environ['LESSON_FLAG']=='visible-to-child'"], env=environment, capture_output=True, text=True, timeout=20)
+assert result.returncode == 0 and result.stdout == ''
+assert os.environ.get('LESSON_FLAG') != 'visible-to-child'
 ```
 
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-A function call shares the process; a subprocess has a separate process context; a hardened execution service adds controls beyond either mechanism. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
+Native CPU regression fixture: this checked program requires local Git or CPython subprocesses. It is tested in a disposable Linux guest, not claimed to run in browser Pyodide.
 
 ```python
 import subprocess, sys
-result = subprocess.run([sys.executable,"-I","-c","import sys; sys.stderr.write('diagnostic'); sys.exit(3)"], capture_output=True, text=True, timeout=20)
-assert result.returncode == 3 and result.stderr == "diagnostic"
-assert result.stdout == ""
+result = subprocess.run([sys.executable, '-I', '-c', "import sys; sys.stderr.write('diagnostic'); sys.exit(3)"], capture_output=True, text=True, timeout=20)
+assert result.returncode == 3 and result.stderr == 'diagnostic'
+assert result.stdout == ''
 ```
 
-## Output interpretation
-The child receives its explicitly supplied environment value without changing the parent. A separate child returns exit code 3 and stderr diagnostic.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-One child can emit zero stdout characters and still fail with exit code 3. Output length is therefore not a valid success predicate. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Make a preprocessing command report its exit status, working directory contract and explicit configuration inputs. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A process runs inside a managed workspace with its own current directory, environment and resource handles. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-The examples run trusted Python commands only and do not certify operating-system permissions or isolation policies.
-
-## Common mistakes
-Do not assume changing a child’s environment changes the shell. Avoid shell=True for simple argument passing and never treat a subprocess as untrusted-code isolation.
-
-## Comparison with alternatives
-A function call shares the process; a subprocess has a separate process context; a hardened execution service adds controls beyond either mechanism.
-
-## Coding exercises
-Run a child interpreter in a temporary working directory and verify its current path.
-
-Answer: Pass cwd explicitly rather than changing the parent process’s directory.
-
-Run this worked solution and then change one boundary input:
+Native CPU regression fixture: this checked program requires local Git or CPython subprocesses. It is tested in a disposable Linux guest, not claimed to run in browser Pyodide.
 
 ```python
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import subprocess, sys
 with TemporaryDirectory() as directory:
-    result = subprocess.run([sys.executable,"-I","-c","from pathlib import Path; print(Path.cwd())"], cwd=directory, capture_output=True, text=True, timeout=20)
+    result = subprocess.run([sys.executable, '-I', '-c', 'from pathlib import Path; print(Path.cwd())'], cwd=directory, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0
     assert Path(result.stdout.strip()).resolve() == Path(directory).resolve()
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: One child can emit zero stdout characters and still fail with exit code 3. Output length is therefore not a valid success predicate.
-
-Answer: One child can emit zero stdout characters and still fail with exit code 3. Output length is therefore not a valid success predicate. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Does an empty stdout stream prove successful execution? A: yes; B: no.
-
-Answer B. Inspect exit status and relevant errors; many successful programs are silent and failed programs can print plausible text.
-
-## Real-world mini-project
-Make a preprocessing command report its exit status, working directory contract and explicit configuration inputs. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not assume changing a child’s environment changes the shell. Avoid shell=True for simple argument passing and never treat a subprocess as untrusted-code isolation. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-The operating system manages processes, files, permissions and environment configuration. Understand which settings a Python process inherits and what it can change locally. Remember the checked outcome: The child receives its explicitly supplied environment value without changing the parent. A separate child returns exit code 3 and stderr diagnostic. The main caution is: The examples run trusted Python commands only and do not certify operating-system permissions or isolation policies.
-
-## Further reading
-- [Python standard library](https://docs.python.org/3.12/library/index.html).

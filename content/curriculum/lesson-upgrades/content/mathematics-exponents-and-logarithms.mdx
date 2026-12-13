@@ -1,0 +1,274 @@
+---
+id: mathematics-exponents-and-logarithms
+title: "Exponents and logarithms"
+status: published
+---
+
+Required lesson IDs: `mathematics-basic-algebra-and-functions`.
+
+# Exponents and logarithms
+
+## 1. Why ML works in logarithms
+
+Suppose a classifier assigns a small likelihood to each observed feature. Multiplying hundreds of such values may produce a number so small that a computer stores zero. Taking logarithms turns those multiplications into additions. The ordering of positive likelihoods remains the same, while much of the computation stays in a usable numerical range. The same mathematical tools help interpret exponential learning curves, log loss and softmax normalization.
+
+**Learning objectives:** explain powers and inverse logarithms, derive their laws, distinguish log base and domain, derive stable log-sum-exp and implement and test normalization. **Prerequisites:** basic algebra and functions.
+
+## 2. Powers, exponential functions and inverse logarithms
+
+For a positive base $b$, $b^n$ is repeated multiplication when $n$ is a positive integer. Define $b^0=1$ and $b^{-n}=1/b^n$. Positive real powers extend these definitions consistently: $b^{1/2}$ is the positive square root. For instance $2^3=8$, $2^{-3}=1/8$, and $16^{1/2}=4$. Negative bases cannot in general be raised to arbitrary real powers and remain real, so throughout the exponential discussion require $b>0$ and $b\ne1$.
+
+An exponential $f(t)=b^t$ maps real exponents to positive outputs; its inverse is the logarithm $\log_b x=t$ exactly when $b^t=x$. The base controls how big one exponent step is. Base $e\approx2.71828$ gives the natural logarithm $\ln x$; base 2 counts bits in information theory; base 10 is common in orders of magnitude. The log of 1 is zero because any positive base raised to zero is 1. $\ln 0$ is not a finite real value; as $x\to0^+$, $\ln x\to-\infty$. Real logs of negative arguments are undefined. For $0<b<1$ the exponential and log are decreasing; the natural logarithm is increasing.
+
+## 3. Derive the laws rather than memorize them
+
+Let $x,y>0$, $u=\ln x$ and $v=\ln y$. Because exponentials invert the log, $x=e^u$ and $y=e^v$. Multiplying gives
+
+$$
+xy=e^u e^v=e^{u+v}.
+$$
+
+Apply the natural log on both sides:
+
+$$
+\ln(xy)=\ln(e^{u+v})=u+v
+$$
+$$
+\boxed{\ln(xy)=\ln x+\ln y.}
+$$
+
+Using $y^{-1}$ gives $\ln(x/y)=\ln x-\ln y$. For a real exponent $r$, $x^r=(e^u)^r=e^{ru}$, hence $\ln(x^r)=r\ln x$. To change base, start from $b^t=x$ and take natural logs: $t\ln b=\ln x$, so
+
+$$
+\log_b x=\frac{\ln x}{\ln b}.
+$$
+
+The denominator is nonzero since $b\ne1$. As a numerical example, $\log_2(8\cdot4)=\log_2 32=5=3+2$. The rule applies to products, not addition: $\ln(2+3)=\ln5$ but $\ln2+\ln3=\ln6$.
+
+## 4. Likelihood and the log domain
+
+Let $p_i$ be positive probabilities or density contributions, with index $i=1,\ldots,n$. For independent observations under a model, the likelihood is their product $L=\prod_i p_i$. Repeated application of the product law yields $\ln L=\sum_i\ln p_i$. A maximizer of a positive likelihood is a maximizer of its natural logarithm because the logarithm is strictly increasing. This does not preserve derivative sizes: for differentiable positive $L(\theta)$, the chain rule gives $d\ln L/d\theta=L'(\theta)/L(\theta)$. You will derive differentiation rules later. Treat a zero likelihood as log likelihood $-\infty$ when using extended-real conventions, not as a small positive probability unless smoothing is a deliberate model choice.
+
+For 400 factors of 0.1, the exact product is $10^{-400}$. Ordinary float64 cannot store that tiny positive number and rounds it to zero. Its natural log is $400\ln(0.1)\approx-921.034$. Storing the log avoids that underflow. If a later conversion back to probability is required, underflow can still occur.
+
+## 5. Stable log-sum-exp and softmax
+
+Logarithms do not magically simplify sums. For finite real scores $z_1,\ldots,z_n$ with $n\ge1$, define the log-sum-exp $S=\ln\sum_i e^{z_i}$. Directly exponentiating scores near 1000 overflows. Let $m=\max_i z_i$. Rewrite each score as $m+(z_i-m)$:
+
+$$
+\sum_i e^{z_i}=\sum_i e^m e^{z_i-m}
+$$
+$$
+=e^m\sum_i e^{z_i-m}.
+$$
+
+Take the log and apply the product rule:
+
+$$
+\boxed{S=m+\ln\sum_i e^{z_i-m}.}
+$$
+
+Every shifted exponent is nonpositive; its exponential is in $(0,1]$ in exact arithmetic. At least one equals 1, so the inner sum lies between 1 and $n$. Therefore $m\le S\le m+\ln n$. No huge positive exponential is needed. The normalized weights are
+
+$$
+p_i=\frac{e^{z_i}}{\sum_j e^{z_j}}=\frac{e^{z_i-m}}{\sum_j e^{z_j-m}}=e^{z_i-S}.
+$$
+
+The second expression is preferable in floating point when scores have very large common offsets, because subtracting the rounded value $S$ from $z_i$ can lose a small normalization term. Adding a constant $c$ to every score increases the exact $S$ by $c$ while leaving probabilities unchanged.
+
+Worked example: $z=(1000,1000)$, $m=1000$. Then $z-m=(0,0)$, the shifted exponentials are $(1,1)$, their sum is 2, $S=1000+\ln2\approx1000.6931$, and both probabilities are $1/2$. A second case $z=(1000,999)$ gives $p_1=1/(1+e^{-1})\approx0.7311$ and $p_2\approx0.2689$. Relative score differences determine normalized probabilities.
+
+## 6. Native Python: stable implementation
+
+**Purpose and requirements.** Use only the standard math module for finite nonempty scores.
+
+```python
+import math
+
+def normalize(z):
+    if not z or not all(math.isfinite(v) for v in z):
+        raise ValueError("expected nonempty finite scores")
+    m = max(z)
+    weights = [math.exp(v-m) for v in z]
+    total = math.fsum(weights)
+    return m + math.log(total), [w/total for w in weights]
+
+z = [1000.0, 1000.0]
+s, p = normalize(z)
+print(f"LSE: {s:.4f}")
+print(p)
+print(f"Log product: {400*math.log(.1):.3f}")
+print("Direct product:", .1**400)
+```
+
+**Expected printed output**
+
+```text
+LSE: 1000.6931
+[0.5, 0.5]
+Log product: -921.034
+Direct product: 0.0
+```
+
+The maximum is subtracted before any exponential. `fsum` accurately accumulates positive terms. Returning the normalized shifted weights avoids exponentiating the original scores. The final zero is a floating-point underflow, not the mathematical product.
+
+## 7. NumPy and a visual experiment
+
+**Purpose and requirements.** Evaluate vectorized stable normalization and graph inverse functions and normalized scores.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+x = np.linspace(-2, 2, 200)
+z = np.array([1000., 999.])
+w = np.exp(z-z.max())
+p = w/w.sum()
+fig, ax = plt.subplots(1, 2, figsize=(9,4))
+ax[0].plot(x, np.exp(x), label="exp")
+ax[0].plot(np.exp(x), x, label="log")
+ax[0].plot([-2,3], [-2,3], "--", label="identity")
+ax[0].set(xlim=(-2,3), ylim=(-2,3), aspect="equal", xlabel="input", ylabel="output")
+ax[0].legend()
+ax[1].bar(["1000", "999"], p)
+ax[1].set(ylim=(0,1), ylabel="Normalized probability", xlabel="Original score")
+fig.tight_layout()
+print(f"Probabilities: {p[0]:.4f}, {p[1]:.4f}")
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Probabilities: 0.7311, 0.2689
+```
+
+The exponential is evaluated on a small safe grid for the first plot. The second uses two very large scores but exponentiates only their differences. Try making the scores equal or swapping their values.
+
+The left panel contrasts the inverse exponential and logarithm; the right panel shows normalized weights after subtracting the maximum from two large scores; the library example above verifies invariance to a common shift. For a separate optional interactive lab, use the registered softmax experiment. Vary one input score while holding the others fixed, observe how every normalized probability responds and check that their sum remains one. Predict which probability will grow before changing the score. The experiment is an illustration, not a trained classifier.
+
+## 8. Professional implementation and numerical boundary cases
+
+**Purpose and requirements.** Use SciPy on bundled Iris rows with illustrative negative sepal-length scores.
+
+```python
+import numpy as np
+from scipy.special import logsumexp, softmax
+from sklearn.datasets import load_iris
+z = -load_iris().data[:, 0]
+p = softmax(z)
+print(f"Sum: {p.sum():.6f}")
+print("Same normalization:", np.allclose(p, np.exp(z-logsumexp(z))))
+print("Shift invariant:", np.allclose(p, softmax(z+17)))
+```
+
+**Expected printed output**
+
+```text
+Sum: 1.000000
+Same normalization: True
+Shift invariant: True
+```
+
+`softmax` returns normalized weights; `logsumexp` is the log of the unnormalized total. The two routes agree on these modest finite scores. In production pass the correct axis for independent batches.
+
+SciPy handles more cases than the small native implementation. For an empty set, log-sum-exp has a natural extended-real value of negative infinity, but no normalized distribution. If every log weight is negative infinity, all unnormalized weights are zero and normalization is undefined. Positive infinity and NaN likewise need an explicit input policy. Even after shifting, sufficiently negative relative weights can underflow to zero. `math.log1p(x)` and NumPy's `log1p` are useful for tiny increments near one, where forming `1+x` first may lose precision. Never silently replace zeros by an arbitrary epsilon in probability training without explaining the objective change.
+
+## 9. Practice and solutions
+
+**1. Change base:** calculate $\log_2(8\cdot4)$. Hint: turn factors into powers. Solution: $8=2^3$, $4=2^2$, product $2^5$, answer 5.
+
+**2. Numerical stability:** calculate stable $S$ for $(800,800,800)$. Solution: subtract 800, exponentiate three zeros, sum 3, add back $800+\ln3\approx801.0986$. Each probability is $1/3$.
+
+**3. Coding challenge:** add 17 to every entry of the native example. Hint: use a list comprehension. Solution: `shifted = [v+17 for v in z]`; evaluate `normalize(shifted)`. Subtract the old log-sum-exp from the new value to obtain approximately 17, and compare corresponding probabilities using `math.isclose`. Exact invariance is derived above; floating-point comparisons use tolerances.
+
+**4. Debugging:** a program returns `math.log(p1+p2) == math.log(p1)+math.log(p2)` for $p_1=p_2=0.5$. Solution: left side $\ln1=0$; right side $\ln0.25\approx-1.3863$. The claimed identity is false. Use log-sum-exp for adding positive weights represented as logs.
+
+**5. Application:** a measured data row receives illustrative log weight minus its sepal length. In the professional example, the sum is one. Does this establish a class probability? No. The rule is chosen by us, not fitted to labels or calibrated. It is a distribution over rows, not a prediction of species.
+
+**6. Interview:** why does subtracting the maximum preserve softmax? The common multiplier $e^{-m}$ cancels between each numerator and the denominator; it prevents positive overflow without changing exact probabilities. Why do entropy units depend on base? Change-of-base divides all logs by the constant $\ln b$.
+
+## 10. Revision
+
+Use logs for products of positive quantities. Do not apply the product law to sums. Stable log-sum-exp factors out the maximum; stable normalization divides shifted exponentials directly. Monotonicity preserves ordering but does not preserve gradient scale. Specify how zeros and nonfinite inputs are handled.
+
+
+## Further reading
+
+- [SciPy logsumexp](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.logsumexp.html)
+- [Python math module](https://docs.python.org/3/library/math.html)
+- [Original curriculum lesson](https://raw.githubusercontent.com/cparv3716-creator/ml-engineer-academy/main/content/curriculum/lessons/mathematics/mathematics-exponents-and-logarithms.mdx)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mathematics-exponents-and-logarithms-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Write $a=e^u$ and $b=e^v$. Then $ab=e^{u+v}$, so applying the inverse log gives $\log(ab)=u+v$.
+2. Factor $e^m$ out of a sum of exponentials: $\sum_i e^{z_i}=e^m\sum_i e^{z_i-m}$.
+3. Take the logarithm of the product to obtain the stable formula. Every shifted exponent is nonpositive, so its exponential cannot overflow.
+4. For normalized log-weights subtract this log-sum-exp from each $z_i$; exponentiating then sums to one.
+
+### Guided mathematical steps
+
+**Step 1.** Let z_i be finite log-weights, n their positive count, S their unnormalized weight sum, and m the largest log-weight.
+
+$$S=\sum_{i=1}^n e^{z_i},\quad m=\max_i z_i$$
+
+**Step 2.** Factor out the same positive e^m from every term.
+
+$$S=e^m\sum_i e^{z_i-m}$$
+
+**Step 3.** Use log of a product to avoid directly forming the large factor.
+
+$$\log S=m+\log\sum_i e^{z_i-m}$$
+
+**Step 4.** The two shifted teaching logits are zero, so both exponentials are one.
+
+$$\log S=1000+\log(1+1)\approx1000.693147$$
+
+**Step 5.** Each p_i is a normalized probability; equal weights share the total equally.
+
+$$p_i=e^{z_i-\log S}=1/2$$
+
+### Solved numerical example
+
+With $z=(1000,1000)$, direct exponentiation overflows ordinary floating point. Shift by $m=1000$: the inner sum is $e^0+e^0=2$, so the log-sum-exp is $1000+\log2$, approximately 1000.6931. Each normalized probability is $1/2$.
+
+### Guided teaching lab
+
+For [1000,1000], subtracting the maximum yields [0,0]. Their exponentials are [1,1], sum two; add the maximum back after taking log, giving 1000+log(2), approximately 1000.693147. Subtracting this normalizer from each log-weight and exponentiating gives [0.5,0.5].
+
+### Assumptions
+
+The scratch function accepts a nonempty vector of finite log-weights. The product identities require positive arguments. The real logarithm is undefined for negative inputs; zero has a limiting log of negative infinity.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+def stable_lse(z):
+    z = np.asarray(z, dtype=float)
+    m = z.max()
+    return m + np.log(np.exp(z-m).sum())
+z = np.array([1000., 1000.])
+np.testing.assert_allclose(stable_lse(z), 1000. + np.log(2.))
+np.testing.assert_allclose(np.exp(z-stable_lse(z)), [.5, .5])
+np.testing.assert_allclose(np.log(2.*3.), np.log(2.)+np.log(3.))
+```
+
+```python
+import numpy as np
+from scipy.special import logsumexp
+from sklearn.datasets import load_iris
+z = -load_iris().data[:, 0]
+p = np.exp(z - logsumexp(z))
+np.testing.assert_allclose(p.sum(), 1.)
+assert np.all(p > 0)
+```

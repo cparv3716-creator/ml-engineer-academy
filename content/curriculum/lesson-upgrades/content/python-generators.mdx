@@ -1,0 +1,255 @@
+---
+id: python-generators
+title: "Generators"
+status: published
+---
+
+Required lesson IDs: `python-iterables-and-iterators`, `python-file-handling-and-context-managers`.
+
+# Generators
+
+## Introduction and objectives
+
+A million transformed rows do not necessarily need to be stored before the first row can be used. A generator is an iterator produced by a function containing `yield`, allowing work to pause between items. It is useful for incremental preprocessing, file streaming and minibatch construction.
+
+You know iterators and file context managers. Learn lazy execution, yield versus return, generator expressions, delegation, one-shot consumption, resource ownership and batch remainders. We will stream a small CSV fixture with explicit invalid-row handling. This lesson reasons about stored state; it does not claim measured memory savings.
+
+## How yield changes a function
+
+Calling a generator function creates a generator object. Its ordinary body begins only when the caller requests the first item. `yield value` produces a value and suspends execution while preserving the frame; next resumes execution after the yield. A normal `return` ends the generator; exhaustion raises StopIteration to the caller. Do not manually raise StopIteration inside a generator to signal completion, because Python can convert it to RuntimeError. An unhandled exception also ends the generator. A function containing yield anywhere is a generator function even if a branch never reaches yield.
+
+```text
+call squares(values) --> suspended before body
+ next() --> run until yield 4 --> suspend
+ next() --> resume, yield 9 --> suspend
+ next() --> resume, yield 16 --> suspend
+ next() --> end --> StopIteration
+```
+
+A list comprehension is eager; a generator expression computes values on demand. In `(x*x for x in values)`, the outermost iterable expression is evaluated when the generator expression is created, but item computation is deferred. Mutating an underlying list before consumption can affect results; laziness does not make a snapshot. A generator is one-shot; re-create it from a reusable source to repeat work. `yield from iterable` delegates item production to another iterable without first materializing every result. `send`, `throw` and asynchronous generators are advanced topics; ordinary iteration and close are sufficient here.
+
+### Observe exactly when work happens
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def squares(values, events):
+    events.append("started")
+    for value in values:
+        events.append(value)
+        yield value * value
+
+events = []
+stream = squares([2, 3, 4], events)
+print(events)
+print(next(stream), events)
+print(list(stream), events)
+print(list(stream))
+print(sum(value * value for value in [2, 3, 4]))
+```
+
+**Expected stdout:**
+
+```text
+[]
+4 ['started', 2]
+[9, 16] ['started', 2, 3, 4]
+[]
+29
+```
+
+Calling squares does not append anything yet. next begins the body, records started and the first item, then yields 4. list resumes twice and exhausts the stream. The last line creates a fresh generator expression and consumes its squares to calculate 4+9+16=29. The events list deliberately records every visit for teaching; remove it in a real streaming operation.
+
+## Memory and resource lifetime
+
+For n input items and a batch capacity b, materializing all transformed rows requires storage proportional to n result objects. A batch generator may keep at most b transformed items at a time, plus parser state, the generator frame and any data retained by the consumer. The source itself could already occupy memory; a consumer that calls `list(generator)` stores every output. Thus lazy code does not automatically imply constant total memory. Measure realistic memory separately.
+
+A generator that opens a file should keep its context alive while yielding lines. If iteration stops early, explicitly close the generator or use `contextlib.closing`. Closing an already-started generator runs its cleanup under ordinary execution. A generator that never starts need not open the file at all. Do not return a lazy file iterator from inside a context that has already closed its handle.
+
+### Close a partially consumed file generator
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native Python or a compatible virtual filesystem; temporary fixture only.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from contextlib import closing
+
+def read_numbers(path, events):
+    handle = None
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                yield int(line)
+    finally:
+        events.append(handle is None or handle.closed)
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "numbers.txt"
+    path.write_text("2\n3\n4\n", encoding="utf-8")
+    events = []
+    with closing(read_numbers(path, events)) as stream:
+        print(next(stream), events)
+    print("closed:", events)
+```
+
+**Expected stdout:**
+
+```text
+2 []
+closed: [True]
+```
+
+The with inside read_numbers owns the file while the generator is suspended. The outer closing calls close when its block exits early, causing the inner file context to exit. Finally records that the handle is closed. This deterministic cleanup is preferable to depending on garbage-collection timing.
+
+## Worked streaming mini-project: validated batches
+
+A CSV file has one `value` column. Each row is either a finite bounded numeric value or a rejected row. This exercise treats blank as rejected, unlike a previous observed-mean task; policies differ because the batch consumer requires a number. Yield a new tuple for each completed batch, then yield the nonempty remainder. For five valid rows and b=2, q=2 and r=1, so batch lengths are 2,2,1. Rejected rows are counted separately and not silently replaced by zero. This is a preprocessing demonstration, not a fitted model. If data includes labels and record IDs, filter the whole record together, not features alone.
+
+### Complete CSV generator and batch solution
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import csv
+import io
+import math
+
+def valid_values(source, counts):
+    reader = csv.DictReader(source)
+    if reader.fieldnames != ["value"]:
+        raise ValueError("expected value column")
+    for row in reader:
+        try:
+            if None in row or row["value"] is None:
+                raise ValueError("wrong row width")
+            value = float(row["value"])
+            if not math.isfinite(value) or abs(value) > 1e6:
+                raise ValueError("invalid domain")
+        except ValueError:
+            counts["rejected"] += 1
+            continue
+        counts["accepted"] += 1
+        yield value
+
+def batches(values, size):
+    if type(size) is not int or size <= 0:
+        raise ValueError("positive batch size required")
+    batch = []
+    for value in values:
+        batch.append(value)
+        if len(batch) == size:
+            yield tuple(batch)
+            batch = []
+    if batch:
+        yield tuple(batch)
+
+counts = {"accepted": 0, "rejected": 0}
+with io.StringIO("value\n0\n2\nbad\n4\n6\n8\n") as source:
+    stream = valid_values(source, counts)
+    for batch in batches(stream, 2):
+        print(batch)
+print(counts)
+print(list(batches([], 2)))
+try:
+    list(batches([1], 0))
+except ValueError as error:
+    print(error)
+```
+
+**Expected stdout:**
+
+```text
+(0.0, 2.0)
+(4.0, 6.0)
+(8.0,)
+{'accepted': 5, 'rejected': 1}
+[]
+positive batch size required
+```
+
+The parser owns no stream; its caller keeps the StringIO context alive throughout iteration. It validates row width and numeric domain and counts only rows visited. The batch generator builds a fresh immutable tuple and resets its buffer; later additions cannot mutate earlier yielded tuples. The remainder is emitted once. The zero-size check occurs when the generator is first consumed, not at construction. Empty input yields no batches. For early-stop production use, close any owned generators explicitly and label counts as partial. CSV syntax/IO failures outside the intended row validation propagate.
+
+## Practice with worked solutions
+
+1. Predict the result if `yield value*value` is replaced by `return value*value` inside the first loop and no yield remains. Solution: the function becomes an ordinary function returning only the first square immediately (or None for an empty loop); it no longer yields multiple values lazily. If a yield remains elsewhere, return terminates that generator instead.
+2. Compute batch lengths for n=7,b=3. Solution: 7=2×3+1; sizes 3,3,1 when keeping remainder. Dropping the remainder processes six rather than seven items. The batch code above keeps it.
+3. Debug a generator that yields the same mutable list repeatedly and later clears it. Solution: make an independent snapshot (`yield tuple(batch)` or a new list), then reset the buffer. Otherwise previously retained results can change.
+4. Adapt valid_values to count missing separately. Hint: check blank text before float. Solution: add `missing` to counts; if a present field strips to empty, increment missing and continue. For rows `0`, blank, `oops`, `4`, the accepted count is 2, missing 1, rejected 1, outputs 0.0 and 4.0. Ensure all row-width errors still count as rejected rather than missing. For an all-blank stream no batches are yielded.
+5. **Interview:** how can you stop early without leaking a file? Solution: if the generator owns the file, keep `with` inside its body and explicitly close on early stop via closing; if the caller owns the stream, keep the caller's context open until iteration ends. Distinguish complete counts from partial ones.
+
+## Revision and references
+
+Yield suspends a generator; next resumes it. Generators are lazy, not inherently repeatable or snapshots. Manage resource lifetimes explicitly, bound batches, define remainder policy, and measure memory rather than assuming a performance improvement.
+
+- [Generators](https://docs.python.org/3/tutorial/classes.html#generators)
+- [Generator expressions](https://docs.python.org/3/reference/expressions.html#generator-expressions)
+- [contextlib.closing](https://docs.python.org/3/library/contextlib.html#contextlib.closing)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-generators-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Create the generator, which initializes traversal state without producing a square. The first next request enters the body and computes the first square. Yield returns that value and suspends the loop. Subsequent requests resume after yield. When the loop ends, the generator signals exhaustion automatically.
+
+### Solved numerical example
+
+For [2,3,4], no squares are computed merely by calling the function. The first request produces 4; consuming the remainder produces [9,16]. A later pass returns no items. A fresh call with the original list yields [4,9,16] again.
+
+### Guided teaching lab
+
+Creation leaves events empty. First next adds started and two, then emits four. Consuming the rest emits nine and sixteen while appending three and four to events. A later list(stream) is empty. The separate sum expression computes 4+9+16=29.
+
+### Assumptions
+
+Teaching sources are finite, deterministic and locally controlled. Memory claims concern the generator's own incremental state, excluding inputs already stored and outputs retained by the caller. The file example uses an existing valid UTF-8 source.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def squares(values, events):
+    events.append('started')
+    for value in values:
+        events.append(value)
+        yield value * value
+events = []
+stream = squares([2, 3, 4], events)
+assert events == []
+assert next(stream) == 4
+assert events == ['started', 2]
+assert list(stream) == [9, 16]
+assert list(stream) == []
+assert sum(value * value for value in [2, 3, 4]) == 29
+```
+
+```python
+import tempfile
+from pathlib import Path
+def read_numbers(path, events):
+    handle = None
+    try:
+        with path.open(encoding='utf-8') as handle:
+            for line in handle:
+                yield int(line)
+    finally:
+        events.append(handle is None or handle.closed)
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / 'numbers.txt'
+    path.write_text('2\n3\n4\n', encoding='utf-8')
+    events = []
+    stream = read_numbers(path, events)
+    assert next(stream) == 2
+    assert events == []
+    stream.close()
+    assert events == [True]
+```

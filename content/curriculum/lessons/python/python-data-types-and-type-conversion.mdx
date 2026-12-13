@@ -4,46 +4,203 @@ title: "Data types and type conversion"
 status: published
 ---
 
-# Data types and type conversion
-
-## Introduction
-CSV fields and user input arrive as strings. Numeric algorithms require valid numbers, and missingness requires a deliberate representation.
-
-## Learning objectives
-- Choose core scalar types and convert textual data with explicit failure handling. Objective ID: `python-data-types-and-type-conversion-apply`.
-- Explain the expected output before running the example, then change one input and predict the effect.
-
-## Prerequisites
 Required lesson IDs: `python-variables`.
 
-## Why the concept exists
-CSV fields and user input arrive as strings. Numeric algorithms require valid numbers, and missingness requires a deliberate representation.
+# Data types and type conversion
 
-## Real-world motivation
-Build a parser that distinguishes an empty measurement from a valid zero; reject malformed input with a useful message. Use the result as a small auditable step in an ML workflow, and keep raw inputs available for investigation.
+## Introduction and goals
 
-## Intuitive explanation
-"12" is a sequence of two characters; 12 is an integer. They look similar when printed but permit different operations.
+When a CSV file contains the characters `12`, a parser may give you text rather than the number twelve. Adding another number then fails or behaves differently from what you intend. Before training a model, distinguish the meaning of data from its representation in Python.
 
-## Detailed theory
-int represents arbitrary-size integers subject to available memory. float is finite-precision binary floating point. bool has True and False; None represents absence. str is immutable Unicode text. int(text) parses integer syntax and raises ValueError on invalid input; float(text) parses floating-point syntax. str(value) returns text. bool(value) tests truthiness, not the meaning of an English word. int(3.9) truncates toward zero.
+This lesson builds on assignment. You will identify common types, convert them safely, understand floating-point approximation, and preserve the difference between zero, missing and invalid data. The examples are native Python; a later collections lesson covers lists and dictionaries in more depth.
 
-## Mathematical formulation
-This is a programming lesson. Its relevant numerical or logical question is: What does int(-3.9) return? No unrelated calculus is required.
+## Values and operations
 
-## Explanation of every symbol
-Code names refer to the values shown in the example. `=` binds a name, `==` compares values, parentheses call functions or group expressions, and square brackets construct or index sequences. Topic-specific notation is explained in the theory above.
+| Type | Example | Use and caution |
+|---|---|---|
+| `int` | `42`, `-3` | Counts and exact integer arithmetic; size limited by available memory |
+| `float` | `0.25`, `1e-3` | Approximate real measurements; binary representation has finite precision |
+| `bool` | `True`, `False` | Logical decisions; a subclass of int but should represent truth, not an arbitrary count |
+| `str` | `"42"` | Unicode text, including identifiers with leading zeros |
+| `NoneType` | `None` | Explicit absence, not a number and not an empty string |
+| `complex` | `2+3j` | Real and imaginary components; specialized numerical work |
 
-## Step-by-step derivation
+Python is dynamically typed: `value = 12` then `value = "12"` is allowed, but the object changes and supported operations change. `type(value).__name__` shows the actual type. `isinstance(value, int)` tests whether it belongs to a type or subclass; it also accepts booleans, so a strict integer-only field may explicitly reject bool.
+
+Conversions such as `int`, `float` and `str` construct a value of the requested type or raise an error. They do not mutate the original string. `int("12")` succeeds, `int("3.5")` raises `ValueError`, and `float("3.5")` succeeds. Converting the float 3.5 to int discards the fractional part; that is not rounding to the nearest integer. `bool` evaluates truthiness: the nonempty string `"False"` is True, as is `"0"`. Only parse documented true/false tokens when interpreting text fields.
+
+```text
+raw field "0" ---int/float---> numeric zero (valid reading)
+raw field ""  ---policy------> None (missing reading)
+raw field "oops" --parse-----> ValueError (invalid reading)
+```
+
+Do not collapse all three cases to zero. That invents measurements and can bias a model or a summary statistic.
+
+## Numerical reasoning: truncation and precision
+
+For a finite real number x, Python's `int(x)` truncates toward zero. For x = -3.9, discard the fractional magnitude 0.9; the integer becomes -3. The floor function instead finds the greatest integer not exceeding x, which is -4. The difference matters for negative coordinates and binning. For x = 3.9, both truncation and floor produce 3.
+
+Binary floating point cannot represent most decimal fractions exactly. One tenth has a repeating binary expansion; its nearest representable approximation is used. Adding two approximations can introduce another rounding difference. Therefore `0.1 + 0.2 == 0.3` is generally False in CPython. For approximate measurements, compare a justified tolerance; `math.isclose` combines relative and absolute tolerances, the latter particularly important near zero. For exact decimal quantities, use `decimal.Decimal` constructed from text, not from an already approximate float.
+
+### Inspect and convert values
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+from decimal import Decimal
+
+raw = "12"
+value = int(raw)
+print(value + 3, type(value).__name__)
+print(bool("False"), bool(""))
+print(int(-3.9), math.floor(-3.9))
+print(0.1 + 0.2 == 0.3)
+print(math.isclose(0.1 + 0.2, 0.3))
+print(Decimal("0.1") + Decimal("0.2"))
+print(None is None)
+```
+
+**Expected stdout:**
+
+```text
+15 int
+True False
+-3 -4
+False
+True
+0.3
+True
+```
+
+The integer conversion enables arithmetic instead of text concatenation. The second print demonstrates truthiness, not language interpretation. Truncation and floor diverge for negatives. `math.isclose` checks approximate equality; Decimal performs decimal arithmetic under its configured precision. The sentinel comparison identifies absence.
+
+## A deliberate parsing policy
+
+Use the following worked measurement parser as a preview of conditions, exceptions and functions. A function is a named reusable operation (`def`); `return` sends a value back to its caller. `try` attempts an operation; `except ValueError` handles a failed numerical conversion. Here the contract accepts text, strips surrounding whitespace, maps only empty text to None and rejects nonfinite values (NaN and positive/negative infinity). Catching only the intended error keeps programming mistakes visible. `float("nan")` is accepted by Python but is not a finite measurement.
+
+### Parse measurement text
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+def parse_measurement(text):
+    cleaned = text.strip()
+    if cleaned == "":
+        return None
+    number = float(cleaned)
+    if not math.isfinite(number):
+        raise ValueError("measurement must be finite")
+    return number
+
+for raw in [" 2.5 ", "0", "", "oops", "nan"]:
+    try:
+        print(repr(raw), "->", parse_measurement(raw))
+    except ValueError:
+        print(repr(raw), "-> invalid")
+```
+
+**Expected stdout:**
+
+```text
+' 2.5 ' -> 2.5
+'0' -> 0.0
+'' -> None
+'oops' -> invalid
+'nan' -> invalid
+```
+
+The blank test precedes conversion, so absence is not an exception or a fabricated zero. `float` raises on malformed syntax, and `isfinite` rejects special nonfinite values. The loop (covered later) tries each input independently. A production parser should additionally record rejected row IDs and the expected measurement units. This function assumes text input.
+
+## Worked numerical exercise: mean after conversion
+
+Let n be the number of valid observations, and x₁, …, xₙ their numeric values. The arithmetic mean is
+
+$$
+\bar{x}=\frac{\sum_{i=1}^{n}x_i}{n},\quad n>0.
+$$
+
+The numerator adds all observations, and the denominator counts observations in that sum. For text values `"2"`, `"4"`, `"6"`, convert to integers before adding:
+
+$$
+\bar{x}=\frac{2+4+6}{3}=\frac{12}{3}=4.
+$$
+
+Do not divide by the number of raw fields if missing entries were excluded from the numerator. With zero valid values the mean is undefined, so report absence or a clear error instead of dividing by zero. This is the arithmetic mean, not a model prediction.
+
+## Practice and worked solutions
+
+1. Predict `bool("0")`, `int(-3.9)` and `str(12)`. Hint: truthiness looks at emptiness; int truncates; str makes text. Solution: True, -3 and `"12"` respectively.
+2. Debug `int("3.5")`. Hint: inspect the input grammar. Solution: if decimal measurements are valid, parse with `float("3.5")`; if an integer field is required, reject it. Do not silently truncate because that changes the contract.
+3. Why preserve `"0012"` as text for an identifier? Solution: `int("0012")` gives 12, discarding significant formatting and possibly merging distinct IDs. Numeric operations are not appropriate for labels merely because they contain digits.
+4. Implement the mean exercise with three textual inputs. The solution uses a loop preview and counts only parsed numbers.
+
+### Worked mean exercise
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+texts = ["2", "4", "6"]
+total = 0
+count = 0
+for text in texts:
+    total += int(text)
+    count += 1
+print(total / count)
+```
+
+**Expected stdout:**
+
+```text
+4.0
+```
+
+Each conversion contributes one integer to the running total. The count matches the denominator. This fixed example has three valid records; an empty or malformed collection would need the explicit policy discussed above.
+
+5. **Interview.** Why is replacing missing values with zero risky? Solution: it asserts an observed value of zero without evidence. For measurements 2 and 4 plus one blank, the observed mean is 3; replacing the blank by 0 produces 2. A domain-approved imputation strategy must be learned from training data only, documented, and tested separately from validation/test data.
+
+## Revision
+
+Types describe objects and allowed operations. Parse text deliberately, use `is None` for absence, choose a finite-number policy, and distinguish approximate float arithmetic from exact decimal arithmetic. NumPy's fixed-width dtypes introduce additional overflow and casting rules; do not assume Python's arbitrary-size integers apply to every array.
+
+## References
+
+- [Built-in types](https://docs.python.org/3/library/stdtypes.html)
+- [Floating-point arithmetic](https://docs.python.org/3/tutorial/floatingpoint.html)
+- [decimal](https://docs.python.org/3/library/decimal.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-data-types-and-type-conversion-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Trace the input, evaluate the expression on the right of each assignment, then update the binding or object. At a branch choose the first matching block; at a loop repeat its body per visited item. The numerical reasoning for this lesson is: -3: truncation toward zero differs from floor, which would be -4.
 
-## Solved numerical example
+### Solved numerical example
+
 Question: What does int(-3.9) return?
 
 Solution: -3: truncation toward zero differs from floor, which would be -4.
 
-## Python implementation from scratch
-Run this complete block under Python 3. It has no third-party dependencies.
+### Guided teaching lab
+
+int("12") produces twelve, then adding three gives fifteen. bool("False") is True because that string is nonempty; bool("") is False. int(-3.9) is -3, not -4. None remains an explicit absence marker.
+
+### Assumptions
+
+Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 raw = "12"
@@ -53,81 +210,3 @@ print(bool("False"), bool(""))
 print(round(0.1 + 0.2, 2))
 print(None is None)
 ```
-
-Expected standard output:
-
-```text
-15
-True False
-0.3
-True
-```
-
-## NumPy implementation
-NumPy is unnecessary for this language feature. First learn the Python semantics here; compare numeric lists with typed arrays in `data-tools-broadcasting-and-vectorization`. Do not replace heterogeneous records with an array merely to use NumPy.
-
-## Professional library implementation
-The example uses Python's supported language and standard-library interfaces. Integers suit counts; floats suit approximate measurements; decimal.Decimal is useful when exact decimal arithmetic is required. None and zero express different facts. For this lesson a third-party framework adds no useful abstraction.
-
-## Output interpretation
-A nonempty string is truthy even when its characters spell False. Rounded display does not make binary floating-point arithmetic exact.
-
-## Visualization
-```text
-CSV text → validation → numeric value or explicit missing value
-```
-Read the diagram alongside the example; reproduce each intermediate state on paper.
-
-## Practical implications
-Choose core scalar types and convert textual data with explicit failure handling. In a real pipeline, record the input contract and test the boundary conditions before processing a full dataset.
-
-## Assumptions
-Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
-
-## Advantages
-"12" is a sequence of two characters; 12 is an integer. They look similar when printed but permit different operations. Making these semantics explicit helps explain and debug the program rather than relying on trial and error.
-
-## Limitations
-Integers suit counts; floats suit approximate measurements; decimal.Decimal is useful when exact decimal arithmetic is required. None and zero express different facts. The example demonstrates one bounded task; it does not validate arbitrary external input.
-
-## Common mistakes
-int("3.5") raises ValueError. bool("0") is True. Use is None for an absence check; do not treat every zero as missing.
-
-## Comparison with alternatives
-Integers suit counts; floats suit approximate measurements; decimal.Decimal is useful when exact decimal arithmetic is required. None and zero express different facts.
-
-## Coding exercises
-1. `python-data-types-and-type-conversion-coding`: Convert the strings "2", "4", "6" to integers and compute their mean.
-2. `python-data-types-and-type-conversion-debug`: Change one line in the example to trigger the mistake described above. Explain the cause and repair it. Preserve the original passing example.
-
-Worked solution for exercise 1: values = [int(x) for x in ["2", "4", "6"]]; sum(values) / len(values) returns 4.0.
-
-Debugging guidance: int("3.5") raises ValueError. bool("0") is True. Use is None for an absence check; do not treat every zero as missing. Your repair must preserve the stated input/output contract; include the failing case and a corrected assertion.
-
-## Mathematical exercises
-`python-data-types-and-type-conversion-reasoning`: What does int(-3.9) return?
-
-Answer and reasoning: -3: truncation toward zero differs from floor, which would be -4.
-
-## Quiz with answer explanations
-`python-data-types-and-type-conversion-quiz`: Why is 0.1 + 0.2 == 0.3 generally False?
-
-Answer: The binary floating-point representations are rounded.
-
-Explanation: Most decimal fractions have no finite binary representation. Compare computed measurements with a justified tolerance, for example math.isclose.
-
-## Real-world mini-project
-Build a parser that distinguishes an empty measurement from a valid zero; reject malformed input with a useful message. Deliver a runnable script, one normal input, one boundary input and a paragraph explaining the result. Assessment: correct result (40%), edge handling (30%), clarity (20%), reproducibility (10%). This is a practice brief, not a completed library project.
-
-## Interview questions
-Why can silently converting a missing value to zero damage a model?
-
-Answer guidance: use the exact behavior in this lesson, give a concrete counterexample and describe a test that would catch the mistake.
-
-## Revision summary
-Choose core scalar types and convert textual data with explicit failure handling. int("3.5") raises ValueError. bool("0") is True. Use is None for an absence check; do not treat every zero as missing.
-
-## Further reading
-- [Official Python tutorial](https://docs.python.org/3/tutorial/): authoritative syntax and language behavior; consult the relevant control-flow, data-structures or input/output chapter.
-- [Built-in functions](https://docs.python.org/3/library/functions.html): signatures and return contracts.
-- Local reference: `references/python-builtins.md`.

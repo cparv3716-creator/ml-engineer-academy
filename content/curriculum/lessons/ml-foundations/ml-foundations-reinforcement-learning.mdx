@@ -4,57 +4,331 @@ title: "Reinforcement learning"
 status: published
 ---
 
-# Reinforcement learning
-
-## Introduction
-
-Reinforcement learning studies decisions whose actions affect rewards and future states. Unlike a fixed supervised dataset, data collection depends on the policy being evaluated and improved.
-
-## Learning objectives
-
-- `ml-foundations-reinforcement-learning-apply`: derive a Bellman backup and execute a deterministic temporal-difference update
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: none.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Reinforcement learning
 
-## Why the concept exists
+## 1. Decisions have consequences beyond the current moment
 
-A locally attractive action can lead to poor future outcomes. Sequential decisions require assigning credit through time and considering what observations an action will make possible.
+A warehouse controller can sell its remaining stock now or reserve some to avoid a future stockout. An immediate sale may bring revenue, but today's action changes tomorrow's inventory. This is the central difference between reinforcement learning (RL) and ordinary supervised prediction: an agent chooses actions, receives feedback, and those actions can change what it sees and earns later.
 
-## Real-world motivation
+We will study a tiny, fully specified simulated environment, not real-world exploration. The aim is to understand return, Bellman recursion and a Q-learning update. Actual consequential systems need safety constraints, validated simulation or appropriately designed offline data, and careful independent evaluation.
 
-An inventory policy trades current sales against future stockouts. The learner must consider delayed consequences and avoid treating an immediate reward as the entire objective.
+**Learning objectives:** identify state, action, reward, policy and return; calculate discounted rewards; derive a Bellman optimality relation; compute a temporal-difference update including terminal transitions; implement a two-state control example; distinguish RL, bandits and supervised prediction.
 
-## Intuitive explanation
+## 2. Agent-environment interaction
 
-A policy chooses actions. A value estimates what follows if that policy is used. Exploration gathers information; exploitation uses current estimates. Neither is equivalent to guessing a class label in a fixed table.
+```text
+           state s_t
+Environment -----------> Agent / policy
+     ^                      |
+     |                      | action a_t
+     +----------------------+
+     |
+     +---- reward r_(t+1), next state s_(t+1) ----> next decision
+```
 
-## Detailed theory
+A **state** summarizes information needed for future dynamics, an **action** is an allowed choice, a **reward** is the numeric feedback after a transition, and a **policy** maps states to action probabilities (or one deterministic action). An episode ends at a genuine terminal state, such as finishing a task. A continuing task may not have terminal states. A data-collection time limit is not necessarily a terminal state in the underlying task.
 
-A Markov decision process specifies states, actions, transition probabilities and reward distributions. The Markov assumption says current state contains the information needed for the transition model. Discounting bounds continuing returns when rewards are bounded and the discount is below one. Off-policy control can learn an optimal-action value from exploratory behavior, but convergence requires conditions beyond one update formula.
+A Markov decision process (MDP) describes a set of states $\mathcal S$, allowed actions $\mathcal A(s)$, transition/reward probabilities and a reward objective. The Markov assumption is that conditional on current state and action, the modeled next state and reward distribution do not depend on earlier history. If inventory state omits outstanding replenishment orders, it may not be Markov. Partial observability can require a history or belief state. This modeling choice precedes algorithm selection.
 
-## Mathematical formulation
+## 3. Discounted return
 
-$G_t=\sum_{k=0}^{\infty}\gamma^kr_{t+k+1}$ and $Q^*(s,a)=E[r+\gamma\max_bQ^*(s\prime,b)\mid s,a]$. A Q-learning update is $Q(s,a)\leftarrow Q(s,a)+\alpha[r+\gamma\max_bQ(s\prime,b)-Q(s,a)]$.
+Write $r_{t+1}$ for the reward received after acting at time $t$. The discount factor $\gamma\in[0,1)$ controls the contribution of later rewards in a continuing discounted problem. The return from time $t$ is
 
-## Explanation of every symbol
+$$
+G_t=\sum_{k=0}^{\infty}\gamma^k r_{t+k+1}.
+$$
 
-$s,a$ are current state/action, $s\prime$ next state, r immediate reward, $\gamma$ discount, $G_t$ discounted return from time t, k time offset, b a candidate next action, $Q^*$ optimal action value and $\alpha$ learning rate.
+The index $k$ is the reward delay. Bounded rewards and $\gamma<1$ ensure the absolute sum is finite. In a finite episode the sum stops at termination; $\gamma=1$ can be appropriate if returns are finite. Do not confuse discount with a learning rate. Discount defines the objective; learning rate defines how quickly estimates update.
 
-## Step-by-step derivation
+Expand the first terms:
+
+$$
+G_t=r_{t+1}+\gamma r_{t+2}+\gamma^2r_{t+3}+\cdots.
+$$
+
+Factor $\gamma$ from the remaining terms:
+
+$$
+G_t=r_{t+1}+\gamma(r_{t+2}+\gamma r_{t+3}+\cdots)
+$$
+
+$$
+\boxed{G_t=r_{t+1}+\gamma G_{t+1}.}
+$$
+
+This recursive expression is the basis of value learning. For a continuing reward of 1 and $\gamma=0.5$, the return is $1+0.5+0.25+\cdots$. Let $G$ denote its sum. Since $G=1+0.5G$, rearrange $0.5G=1$, so $G=2$. For a finite reward sequence 2, 0, 4 with $\gamma=0.9$, return is $2+0.9(0)+0.9^2(4)=2+3.24=5.24$. An agent optimizing only the immediate reward ignores the later 3.24 contribution.
+
+**Purpose and requirements.** Native Python; compute finite-horizon return using backward recursion.
+
+```python
+def discounted_return(rewards,gamma):
+    total=0.0
+    for reward in reversed(rewards):
+        total=reward+gamma*total
+    return total
+print(f"Finite example: {discounted_return([2,0,4],.9):.2f}")
+print(f"Exercise: {discounted_return([1,2,3],.5):.2f}")
+print(f"100 rewards of one: {discounted_return([1]*100,.5):.6f}")
+```
+
+**Expected printed output**
+
+```text
+Finite example: 5.24
+Exercise: 2.75
+100 rewards of one: 2.000000
+```
+
+The last reward has no future value, so initialize the accumulator at zero. Traverse backward and discount the accumulated future return once at each step. The 100-step example rounds to the continuing geometric-series limit; it is still a finite sum.
+
+## 4. Value functions and the Bellman equation
+
+A state-action value under policy $\pi$ is the expected return from starting at state $s$, taking action $a$, then following $\pi$:
+
+$$
+Q^\pi(s,a)=E_\pi[G_t\mid S_t=s,A_t=a].
+$$
+
+Capital $S_t,A_t$ denote random state and action; lowercase $s,a$ their realized values. Substitute the recursive return and use conditional expectation. The distribution of $(r,s')$ depends on $(s,a)$. The next policy action $b$ is sampled from $\pi(b\mid s')$. Thus
+
+$$
+Q^\pi(s,a)=E\left[r+\gamma\sum_{b\in\mathcal A(s')}\pi(b\mid s')Q^\pi(s',b)\mid s,a\right].
+$$
+
+At a genuine terminal transition, define future value as zero. For optimal control in a finite discounted MDP, after the next state is observed, an optimal policy may choose a maximizing allowed action. Replace the next policy average with its maximum:
+
+$$
+\boxed{Q^*(s,a)=E[r+\gamma\max_b Q^*(s',b)\mid s,a].}
+$$
+
+This is the Bellman optimality relation; $Q^*$ represents the best expected discounted return attainable from each state-action pair. The expectation is over transition randomness. The maximum lies inside the expectation because the next state is observed before selecting the next action. A model-based planner with known dynamics can compute expectations. A model-free learning method may estimate them using sampled transitions.
+
+## 5. Q-learning: one sampled Bellman backup
+
+Suppose current estimates are stored in table $Q$. On observing a transition $(s,a,r,s')$, define the target for a nonterminal transition as
+
+$$
+y=r+\gamma\max_b Q(s',b).
+$$
+
+The temporal-difference (TD) error is $\delta=y-Q(s,a)$. For learning rate $\alpha\in(0,1]$, move the old estimate toward the sampled target:
+
+$$
+Q_{new}(s,a)=(1-\alpha)Q(s,a)+\alpha y
+$$
+
+$$
+\boxed{Q_{new}(s,a)=Q(s,a)+\alpha[r+\gamma\max_b Q(s',b)-Q(s,a)].}
+$$
+
+The target itself uses current estimates, so it is not a known correct label. Learning from a sampled target is bootstrapping and stochastic approximation. On a terminal transition, $y=r$, regardless of any table entry indexed as terminal. The formula does not guarantee convergence from one observation. Classical tabular Q-learning convergence under appropriate finite discounted MDP conditions needs sufficient visits to each state-action pair and suitable learning-rate schedules (e.g. sums of step sizes diverge, sums of squared step sizes converge per pair), bounded rewards and related assumptions. Deep function approximation and off-policy learning introduce additional instability; the tabular guarantee does not automatically carry over.
+
+### 5.1 Numerical update
+
+Current $Q(s,a)=1$, reward $r=2$, discount $\gamma=0.9$, best next-action value 4, learning rate $\alpha=0.5$.
+
+$$
+y=2+0.9(4)=5.6,
+$$
+
+$$
+\delta=5.6-1=4.6,
+$$
+
+$$
+Q_{new}=1+0.5(4.6)=\boxed{3.3}.
+$$
+
+If the transition is terminal, the target becomes 2 and the update is $1+0.5(2-1)=1.5$. A time-limit truncation in a continuing task may still require bootstrapping; it is not automatically a true terminal. Check environment API semantics.
+
+**Purpose and requirements.** Optional NumPy; reproduce the single-transition update and the terminal alternative.
+
+```python
+import numpy as np
+Q=np.array([[1.,0.],[2.,4.]])
+r,gamma,alpha=2.,.9,.5
+old=Q[0,0]
+target=r+gamma*Q[1].max()
+delta=target-old
+Q[0,0]=old+alpha*delta
+terminal=old+alpha*(r-old)
+print(f"Target: {target:.1f}")
+print(f"TD error: {delta:.1f}")
+print(f"Updated Q: {Q[0,0]:.1f}")
+print(f"Terminal update: {terminal:.1f}")
+```
+
+**Expected printed output**
+
+```text
+Target: 5.6
+TD error: 4.6
+Updated Q: 3.3
+Terminal update: 1.5
+```
+
+Rows are states and columns are actions. Take the maximum only over allowed actions; all columns in this small table are allowed for the next state. Preserve the old value for the terminal comparison rather than updating the already modified value.
+
+## 6. Tiny two-state environment: verify exact optimal values
+
+Consider states A and B and terminal T. At A, the agent can `stop` for reward 2 and terminate, or `go` for immediate reward 0 and move to B. At B, `finish` gives reward 4 and terminates. Set $\gamma=0.9$. No other transitions are allowed. The table is:
+
+| State | Action | Reward | Next state |
+| --- | --- | ---: | --- |
+| A | stop | 2 | T |
+| A | go | 0 | B |
+| B | finish | 4 | T |
+
+Bellman equations give $Q^*(B,finish)=4$, $Q^*(A,stop)=2$, and $Q^*(A,go)=0+0.9(4)=3.6$. The optimal action at A is `go`, despite its lower immediate reward. At $\gamma=0.4$, the future action is worth 1.6, so `stop` is better. The switch occurs at $4\gamma=2$, or $\gamma=0.5$. This illustrates that discount is part of the objective, not simply an optimizer setting.
+
+**Purpose and requirements.** Native Python learning arithmetic with optional Matplotlib visualization; repeatedly visit every transition of the specified toy simulator.
+
+```python
+import matplotlib.pyplot as plt
+transitions=[("A","stop",2.,None),("A","go",0.,"B"),("B","finish",4.,None)]
+Q={(s,a):0. for s,a,_,_ in transitions}
+allowed={"A":["stop","go"],"B":["finish"]}
+gamma,alpha=.9,.5
+history=[]
+for _ in range(25):
+    for s,a,r,next_s in transitions:
+        future=0. if next_s is None else max(Q[next_s,b] for b in allowed[next_s])
+        target=r+gamma*future
+        Q[s,a]+=alpha*(target-Q[s,a])
+    history.append([Q["A","stop"],Q["A","go"],Q["B","finish"]])
+for key in Q:
+    print(f"{key[0]} {key[1]}: {Q[key]:.4f}")
+print("Greedy action at A:",max(allowed["A"],key=lambda a:Q["A",a]))
+for series,label in zip(zip(*history),["A stop","A go","B finish"]):
+    plt.plot(range(1,26),series,label=label)
+plt.xlabel("Complete transition sweep"); plt.ylabel("Q estimate")
+plt.legend(); plt.tight_layout(); plt.show()
+```
+
+**Expected printed output**
+
+```text
+A stop: 2.0000
+A go: 3.6000
+B finish: 4.0000
+Greedy action at A: go
+```
+
+The dictionary keys are valid state-action pairs, avoiding maxima over nonexistent actions. Each transition is observed under the fixed schedule, and terminal targets have no future contribution. After 25 sweeps the printed rounded values match the analytic solution; the plot shows convergence of this particular example.
+
+The code uses a documented deterministic schedule that visits each available transition repeatedly. It illustrates Q-learning backups on a finite toy environment with fixed learning rate; observed approximation to the analytically solved values is not a general convergence proof. An epsilon-greedy behavior policy in a larger environment chooses a random allowed action with probability $\epsilon$ and otherwise a greedy action. Exploration obtains new information but may be costly or unsafe. Here every transition is fully specified in a harmless simulation.
+
+## 7. RL versus supervised classification and bandits
+
+The Iris dataset gives a known species label for each flower. If a decision chooses one of three species and receives reward 1 when correct and 0 otherwise, we can compute a full-information one-step reward table. This is not a sequential RL environment because our actions do not influence future flowers. A contextual bandit typically sees only the reward of its selected action, whereas the labeled table reveals the correct class and lets us compute all action rewards. Full RL additionally models effects on future state and reward.
+
+**Purpose and requirements.** Optional NumPy and scikit-learn; construct a full-information one-step decision table from measured dataset labels.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+y=load_iris().target
+actions=np.arange(3)
+rewards=(actions[None,:]==y[:,None]).astype(float)
+print("Reward table shape:",rewards.shape)
+print("Mean reward per fixed action:",np.round(rewards.mean(axis=0),3).tolist())
+```
+
+**Expected printed output**
+
+```text
+Reward table shape: (150, 3)
+Mean reward per fixed action: [0.333, 0.333, 0.333]
+```
+
+Each row corresponds to an observed flower label and each column to a possible action. The equality operation reveals all counterfactual correctness rewards because labels are supplied. The uniform class counts give mean reward one third for every fixed action; this is not a learned sequential policy.
+
+The table calculation uses a professional dataset library, not an RL agent. scikit-learn has no general-purpose sequential control environment. For future work, Gymnasium provides environment interfaces including separate termination and truncation flags; RL libraries implement agents. These examples require no Gymnasium, GPU, external APIs or live controls.
+
+## 8. Evaluation and engineering risks
+
+Define allowed actions, state representation, reward scale, horizon, terminal semantics and constraints before optimization. Reward misspecification can incentivize unintended behavior: a warehouse agent rewarded solely for sales could ignore future shortages, damaged products or service rules. Explicit constraints should not be replaced by a reward penalty when violations are unacceptable. Historical data is generated by a behavior policy and may lack coverage of alternate actions. Offline policy evaluation requires assumptions and suitable methods; evaluating arbitrary policies by simply averaging historical rewards is not valid. Use independent simulated episodes, appropriate baselines, varied seeds and uncertainty estimates. The Q table uses $O(|\mathcal S||\mathcal A|)$ memory for a common fixed action set, and computing a next-action maximum costs $O(|\mathcal A(s')|)$ per update.
+
+## 9. Exercises and solutions
+
+### A. Calculate return
+
+Rewards are 1, 2, 3, discount 0.5. **Solution:** $G=1+0.5(2)+0.25(3)=1+1+0.75=2.75$. The third reward receives weight $0.5^2$, not $0.5^3$.
+
+### B. Terminal update
+
+Old Q = 2, observed reward = -1, learning rate 0.25, terminal transition. **Solution:** target is -1; TD error $-1-2=-3$; updated estimate $2+0.25(-3)=1.25$. No next-state maximum enters.
+
+### C. Compare delayed choices
+
+Choose immediate terminal reward 5 or next-step terminal reward 8 after a zero-reward transition. At what discount are they equal? **Solution:** compare $5$ with $8\gamma$; equality at $\gamma=5/8=0.625$. Higher discounts favor the delayed action and lower discounts favor immediate reward under this task definition.
+
+### D. Debug terminal handling
+
+A programmer calculates `reward + gamma * max(q[next_state])` even after a true terminal event. **Solution:** define terminal future value as zero and bypass the table lookup. Otherwise arbitrary terminal entries contaminate estimates. For time-limit truncation, separately reason about the intended continuing objective.
+
+### E. Policy versus value
+
+An agent has $Q(s,0)=1$, $Q(s,1)=4$. A two-action epsilon-greedy policy uses $\epsilon=0.2$, sampling uniformly over both actions when exploring. **Solution:** action 1 receives $0.8+0.2/2=0.9$ probability; action 0 receives $0.1$. The Q values estimate returns, not action probabilities. A different exploration convention may use different probabilities, so state it explicitly.
+
+### F. Interview / design question
+
+Why can a classifier trained on historical expert actions be inadequate for RL? **Solution:** imitation learns to reproduce observed choices, not necessarily to optimize delayed outcomes. Historical actions may be suboptimal or cover only some states. RL needs a reward objective and evidence about consequences; safe offline or simulated learning must address coverage and distribution shift. Neither method justifies arbitrary live exploration.
+
+## 10. Revision and reading
+
+State summarizes dynamics, policy chooses actions, reward supplies feedback, return aggregates reward through time. Bellman recursion separates immediate reward from future value. A TD update moves an estimate toward a sampled target; terminal transitions do not bootstrap. Distinguish learning rate from discount and model-free learning from planning. Use safe simulations and evaluate complete policies rather than a single update.
+
+- [Sutton and Barto, Reinforcement Learning: An Introduction](http://incompleteideas.net/book/the-book-2nd.html)
+- [Gymnasium time-limit handling](https://gymnasium.farama.org/tutorials/gymnasium_basics/handling_time_limits/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `ml-foundations-reinforcement-learning-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
 
 Separate the return into immediate reward plus discounted remaining return. Conditioning on the current state and action and taking expectations gives a recursive value relation. For optimal control, the next decision chooses the action with greatest future value. The sample backup replaces that expectation with one observed transition. Subtracting the current estimate gives temporal-difference error; moving partway toward the target is a stochastic approximation, not a proof that one observed target is correct.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** T is the nonterminal backup target, r reward, gamma discount and Q the current next-action estimates.
+
+$$T=r+\gamma\max_{a\prime}Q(s\prime,a\prime)=2+0.9(4)=5.6$$
+
+**Step 2.** delta is the temporal-difference error for the chosen state/action pair.
+
+$$\delta=T-Q(s,a)=5.6-1=4.6$$
+
+**Step 3.** alpha is learning rate; update only the chosen entry.
+
+$$Q_{\mathrm{new}}(s,a)=Q(s,a)+\alpha\delta=1+0.5(4.6)=3.3$$
+
+**Step 4.** For the separate terminal scenario, start again from the same old value and omit continuation.
+
+$$T_{\mathrm{terminal}}=r=2\Longrightarrow Q_{\mathrm{new}}=1+0.5(2-1)=1.5$$
+
+### Solved numerical example
 
 Suppose current Q is 1, reward is 2, discount is 0.9 and the best estimated next-action value is 4. The backup target is $2+0.9(4)=5.6$. With learning rate 0.5, the temporal-difference error is 4.6 and updated Q is $1+0.5(4.6)=3.3$. A terminal transition instead has no next-state bootstrap term.
 
-## Python implementation from scratch
+### Guided teaching lab
 
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+Current value one, reward two, discount 0.9 and next maximum four give target 5.6. Temporal-difference error is 4.6; half-rate update adds 2.3 to produce 3.3. For a true terminal transition the target is only two, so the same old entry becomes 1.5.
+
+### Assumptions
+
+Bellman optimality assumes the modeled Markov state and allowed policy class. The finite discounted example uses discount below one. Classical tabular convergence needs sufficient exploration and suitable learning-rate schedules.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -68,14 +342,6 @@ terminal_target = reward
 assert terminal_target == 2.
 ```
 
-## NumPy implementation
-
-The NumPy scratch block makes the objective or update explicit. Check shapes before reducing across observations, preserve a separate feature axis, and compare a small hand-computed result before using a larger dataset. Vectorization is an implementation technique, not a different learning principle.
-
-## Professional library implementation
-
-Scikit-learn does not supply a general RL environment or agent. The following library example uses Iris as a finite, one-step full-information decision table. It illustrates expected reward only; it is explicitly not an interactive RL benchmark or trained control policy.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -86,69 +352,3 @@ expected_reward = reward_table.mean(axis=0)
 np.testing.assert_allclose(expected_reward, np.full(3, 1/3))
 assert reward_table.shape == (150, 3)
 ```
-
-## Output interpretation
-
-The scratch block verifies one exact update, including a separate terminal target. The library block is a labeled decision-table calculation, not evidence that a sequential policy learns or performs well.
-
-## Visualization
-
-Draw a loop from state to policy action to environment transition and reward to next state. Label the feedback delay and distinguish true terminal states from an experiment stopped by a time limit.
-
-## Practical implications
-
-Specify environment dynamics, horizon, reward semantics and safety constraints before training. Evaluate with independent episodes and varied seeds. A time-limit truncation may require a bootstrap value; it is not automatically a terminal outcome.
-
-## Assumptions
-
-Bellman optimality assumes the modeled Markov state and allowed policy class. The finite discounted example uses discount below one. Classical tabular convergence needs sufficient exploration and suitable learning-rate schedules.
-
-## Advantages
-
-Sequential objectives capture delayed consequences. A tabular backup over A available next actions costs $O(A)$ and a Q table costs $O(SA)$ for S states.
-
-## Limitations
-
-Exploration can be costly or unsafe. Reward misspecification can optimize unintended behavior. Off-policy and function-approximation combinations can be unstable.
-
-## Common mistakes
-
-Do not bootstrap beyond a genuine terminal state. Do not confuse a learning rate with a discount. Do not claim a supervised decision table demonstrates sequential RL performance.
-
-## Comparison with alternatives
-
-Supervised learning learns from provided targets; bandits have action-dependent rewards without state transitions; full RL includes effects on future states. Planning assumes a model of those dynamics.
-
-## Coding exercises
-
-Recompute the numerical update for a terminal transition. Answer: target is 2 and the updated value is $1+0.5(2-1)=1.5$. Verify that no next-state maximum is used.
-
-## Mathematical exercises
-
-For constant reward 1 and discount 0.5 in a continuing process, compute return. Answer: the geometric series sums to $1/(1-0.5)=2$.
-
-## Quiz with answer explanations
-
-What does the discount primarily control?
-
-A: How future rewards contribute
-
-B: The amount of parameter update per sample
-
-Answer: A. The learning rate controls the update amount; discount weights delayed rewards.
-
-## Real-world mini-project
-
-Construct a two-state deterministic environment with documented transition and reward tables. Solve values by direct equations and verify iterative Bellman backups. Do not connect exploratory actions to a real consequential system.
-
-## Interview questions
-
-Why is state definition important? Answer: missing history can violate the Markov model. How do terminal and truncated episodes differ? Answer: a true terminal has no future return; an artificial cutoff may still have one.
-
-## Revision summary
-
-Model states, actions and delayed rewards, derive recursive values, and separate a numerical update demonstration from a validated learning agent.
-
-## Further reading
-
-- [Scikit-learn user guide](https://scikit-learn.org/stable/user_guide.html)

@@ -1,0 +1,302 @@
+---
+id: ensembles-entropy-gini-and-information-gain
+title: "Entropy, Gini and Information Gain"
+status: published
+---
+
+# Entropy, Gini and Information Gain
+
+## Introduction
+Gini and entropy quantify categorical mixture inside a node. Information gain measures the reduction in weighted uncertainty after a split, with units set by the entropy log base.
+
+## Learning objectives
+- `ensembles-entropy-gini-and-information-gain-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ensembles-decision-trees`, `mathematics-entropy-and-cross-entropy`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Gini equals the disagreement probability of two independent labels drawn from the node’s class distribution.
+
+## Real-world motivation
+Compare shallow Iris trees under Gini and entropy on the same training folds. Inspect split choices and validation stability rather than declaring one universally superior from training impurity.
+
+## Intuitive explanation
+A node containing a single class is predictable; a balanced mixture is uncertain. A useful question separates that mixture into more predictable groups.
+
+Impurity describes how mixed labels are inside a node, not how spread out feature values are. Gini asks how often two independent draws from the node's class distribution disagree. Entropy asks how surprising a drawn class is on average. Information gain asks how much learning the branch reduces uncertainty about the class. A split into two tiny pure leaves might look good, but the branch-weighted calculation accounts for their support.
+
+## Detailed theory
+Gini equals the disagreement probability of two independent labels drawn from the node’s class distribution. Entropy is expected log surprise. Both are concave impurities, so valid weighted child distributions give nonnegative population split improvement, but greedy training improvement can still overfit sample noise.
+
+For a binary positive fraction p, Gini is 2p(1-p); it peaks at p=.5 with value .5. Entropy in bits is minus p log2 p minus (1-p) log2(1-p), with limit zero for zero-mass terms; it peaks at one bit. For C equally probable classes, Gini is 1−1/C and entropy log2 C. Do not compare their raw magnitudes as if both used the same units. Entropy and Gini can rank candidate splits differently even though both reward purity.
+
+A parent distribution is the weighted mixture of its child distributions. Gini gain equals weighted squared distance between child and parent class distributions. Entropy gain is empirical mutual information between branch and class, equivalently a weighted KL divergence from child distributions to the parent. Both are nonnegative for a valid empirical partition; sample noise, small child support and many searched thresholds can still create misleading training gains. Use count/weight-consistent definitions and evaluate actual predictions on held-out data.
+
+## Mathematical formulation
+$G(p)=1-\sum_cp_c^2$, $H(p)=-\sum_cp_c\log_2p_c$, $IG=H(parent)-\sum_b(n_b/n)H(b)$.
+
+## Explanation of every symbol
+p c class probability, b child branch, n b branch count and n parent count. Entropy here uses bits; zero-probability terms contribute zero.
+
+## Step-by-step derivation
+1. Two independent class draws agree with probability sum of p c squared.
+
+2. Subtract agreement from one to derive Gini disagreement.
+
+3. For entropy, average $-\log_2p_c$ over the node’s label distribution.
+
+4. After a split, condition on the branch and average its entropy; subtracting conditional entropy yields mutual information between branch and class under the empirical table.
+
+### Derive Gini gain from class-distribution differences
+
+**Step 1.** p_c is class probability in a node; Y and Y-prime are independent draws from that distribution. Agreement probability is sum of p_c squared.
+
+$$
+G(p)=P(Y\ne Y^\prime)=1-\sum_c p_c^2
+$$
+
+**Step 2.** p is the parent probability vector, p_b child vector, w_b child count fraction. Weights sum to one.
+
+$$
+p=\sum_b w_b p_b,\quad w_b=n_b/n
+$$
+
+**Step 3.** Substitute Gini and cancel constant ones.
+
+$$
+\Delta G=G(p)-\sum_b w_bG(p_b)=\sum_b w_b\|p_b\|_2^2-\|p\|_2^2
+$$
+
+**Step 4.** Expand the squared vector distances and use sum of weights one.
+
+$$
+\sum_b w_b\|p_b-p\|_2^2=\sum_b w_b\|p_b\|_2^2-2p^T\sum_b w_bp_b+\|p\|_2^2
+$$
+
+**Step 5.** Replace the weighted mean of child distributions with p; nonnegative gain follows.
+
+$$
+\Delta G=\sum_b w_b\|p_b-p\|_2^2\geq0
+$$
+
+**Step 6.** For entropy, substitute conditional entropy and the parent mixture; this is weighted KL divergence/mutual information in bits. Terms with zero child probability contribute zero.
+
+$$
+IG=H(Y)-H(Y\mid B)=\sum_b w_b\sum_c p_{b,c}\log_2\frac{p_{b,c}}{p_c}
+$$
+
+## Solved numerical example
+Parent counts (3,1) give Gini 0.375 and entropy about 0.8113 bits. Equal-size children (2,0) and (1,1) have weighted Gini 0.25 and entropy 0.5, so gains are 0.125 and about 0.3113 bits.
+
+Original counts (3,1) give p=(.75,.25), G=.375, H=−.75 log2(.75)−.25 log2(.25)=.811278 bits. Children (2,0),(1,1) have weights .5,.5, G=0,.5 and H=0,1. Gini gain=.375−.25=.125, entropy gain=.811278−.5=.311278 bits. For unequal children, parent (6,4), left (5,0), right (1,4) happen to be equal here; instead take left (3,0), right (3,4), weights .3,.7. Parent G=.48, right G=1−9/49−16/49=24/49, weighted child= .7×24/49≈.342857, gain≈.137143. Unweighted average would be .244898 and falsely inflate gain.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+def gini(counts):
+    p = np.asarray(counts)/np.sum(counts)
+    return 1-p@p
+def entropy(counts):
+    p = np.asarray(counts,dtype=float)/np.sum(counts)
+    p = p[p>0]
+    return -np.sum(p*np.log2(p))
+np.testing.assert_allclose(gini([3,1])-.5*gini([2,0])-.5*gini([1,1]), .125)
+gain = entropy([3,1])-.5*entropy([2,0])-.5*entropy([1,1])
+assert .311 < gain < .312
+```
+
+**Code walkthrough.** Both helpers normalize counts explicitly. Entropy removes zero-mass terms before taking logs, implementing the continuous convention. Child weights are one half because counts are equal; the two gains have different units and should not be compared as if numerically interchangeable.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Normalize count vector and compute one minus squared probability sum.
+- Lines 5–8: Normalize and filter positive masses before logarithm, obtaining entropy in bits.
+- Lines 9–11: Verify both gains for equal-size children against hand results.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+Both original functions normalize count vectors. Entropy masks positive entries before log2, avoiding `0*log2(0)`. In the multi-child case stack distributions into `(branches,classes)`, multiply by count weights using `weights[:,None]`, and sum across branches. Check counts are nonnegative with positive total; a zero-size node has no empirical class distribution.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.tree import DecisionTreeClassifier
+X, y = load_iris(return_X_y=True)
+model = DecisionTreeClassifier(criterion='entropy', max_depth=1, random_state=7).fit(X,y)
+np.testing.assert_allclose(model.tree_.impurity[0], np.log2(3.))
+assert model.tree_.node_count == 3
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Load Iris with three equally supported classes.
+- Lines 5–5: Fit entropy stump on all rows as an implementation fixture.
+- Lines 6–7: Root entropy equals log2(3); a valid stump contains root plus two leaves.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Compare impurity curves and verify gain against a fitted stump
+
+Use a pure-Python count helper with explicit invalid-count rejection, confirm the Gini distance identity on unequal children, then fit one training-only Iris stump under each criterion and audit root gain. Curves are drawn for binary label probabilities.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+from math import log2
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeClassifier
+def distribution(counts):
+    if any(c<0 for c in counts) or sum(counts)<=0:raise ValueError('invalid node counts')
+    return np.array(counts,dtype=float)/sum(counts)
+def gini(p):return 1-float(p@p)
+def entropy(p):return -sum(float(v)*log2(float(v)) for v in p if v>0)
+left,right=distribution([3,0]),distribution([3,4]);w=np.array([.3,.7]);parent=w[0]*left+w[1]*right
+G=gini(parent)-w@[gini(left),gini(right)]
+assert np.isclose(G,sum(wi*np.sum((pi-parent)**2) for wi,pi in zip(w,[left,right])))
+print(f'Unequal-child Gini gain={G:.6f}')
+try:distribution([0,0])
+except ValueError as e:print('Rejected:',e)
+X,y=load_iris(return_X_y=True);tr,te=train_test_split(np.arange(len(y)),test_size=.25,stratify=y,random_state=7)
+for criterion,func in [('gini',gini),('entropy',entropy)]:
+    m=DecisionTreeClassifier(criterion=criterion,max_depth=1,random_state=7).fit(X[tr],y[tr]);tree=m.tree_
+    l,r=tree.children_left[0],tree.children_right[0];n=tree.weighted_n_node_samples
+    gain=tree.impurity[0]-(n[l]*tree.impurity[l]+n[r]*tree.impurity[r])/n[0]
+    mask=X[tr,tree.feature[0]]<=tree.threshold[0]
+    p0=distribution(np.bincount(y[tr],minlength=3));pl=distribution(np.bincount(y[tr][mask],minlength=3));pr=distribution(np.bincount(y[tr][~mask],minlength=3))
+    hand=func(p0)-mask.mean()*func(pl)-(~mask).mean()*func(pr)
+    assert np.isclose(gain,hand)
+    print(f'{criterion}: feature={tree.feature[0]}, gain={gain:.4f}, held-out accuracy={m.score(X[te],y[te]):.3f}')
+p=np.linspace(0,1,201);distributions=[np.array([v,1-v]) for v in p]
+fig,ax=plt.subplots(1,2,figsize=(8,3.5))
+for a,func,title,unit in zip(ax,[gini,entropy],['Gini disagreement','Entropy'],['Probability','Bits']):
+    a.plot(p,[func(q) for q in distributions]);a.axvline(.5,ls='--',color='gray');a.set(xlabel='Positive class fraction',ylabel=unit,title=title)
+fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–11: Define valid count normalization and two impurity functions with safe zero-mass terms.
+- Lines 12–17: Calculate unequal-child gain, verify squared-distance identity, and test zero-count rejection.
+- Lines 18–27: Fit one stump per criterion on train, reconstruct gain from actual counts and compare with stored tree impurity; report holdout accuracy.
+- Lines 28–32: Calculate binary impurity curves with distinct vertical units and mark the equal-class midpoint.
+
+**Observed output in the recorded environment.**
+
+```text
+Unequal-child Gini gain=0.137143
+Rejected: invalid node counts
+gini: feature=2, gain=0.3319, held-out accuracy=0.658
+entropy: feature=2, gain=0.9153, held-out accuracy=0.658
+```
+
+Both criteria vanish at pure endpoints and peak at equal proportions; their maxima differ. Actual stump gain checks are within the criterion’s own units. The two held-out accuracies do not prove universal superiority.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare shallow Iris trees under Gini and entropy on the same training folds. Inspect split choices and validation stability rather than declaring one universally superior from training impurity.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Use normalized nonnegative class fractions and correct branch weights. Log base changes gain units but not rankings under a common multiplicative conversion.
+
+## Advantages
+Gini is algebraically simple.
+
+## Limitations
+Gini is algebraically simple; entropy has an information interpretation. Both can favor flexible splits and need regularization and independent evaluation.
+
+## Common mistakes
+Do not use unnormalized counts as probabilities, take log of zero without masking, average unequal children equally, or treat training gain as held-out performance. Log base changes entropy units, not rankings under common conversion.
+
+## Comparison with alternatives
+Gini is algebraically simple; entropy has an information interpretation. Both can favor flexible splits and need regularization and independent evaluation. **Computational cost:** Impurity from K class counts costs O(K); efficient split scans update counts incrementally.
+
+## Coding exercises
+Compute both impurities for a pure node. Hint: One probability is one and the rest zero. Answer: Both equal zero; no uncertainty remains under that empirical class distribution.
+
+## Mathematical exercises
+Convert a 0.5-bit entropy gain to nats. Hint: Multiply by natural log of two. Answer: It is $0.5\log2$, approximately 0.3466 nats.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: binary balanced node
+
+**Hint 1.** Use p=.5 for each class.
+
+**Hint 2.** Gini and entropy use different units.
+
+**Worked solution.** Gini=1−.25−.25=.5; entropy=−2×.5×log2(.5)=1 bit.
+
+### 2. Calculation: unequal branch weighting
+
+**Hint 1.** Parent counts (4,2); left (3,0), right (1,2).
+
+**Hint 2.** Parent G=4/9; right G=4/9; equal sizes here.
+
+**Worked solution.** Gain=4/9−(0+.5×4/9)=2/9. For left (4,0) and right (0,2) both pure and gain=4/9 despite unequal child sizes.
+
+### 3. Engineering: empty or zero-weight child
+
+**Hint 1.** Find denominator before computing p.
+
+**Hint 2.** Reject invalid candidate.
+
+**Worked solution.** Skip thresholds with no positive child mass or insufficient support. Keep class order and weight normalization consistent. Use safe entropy convention p=0 contributes zero, not a fabricated probability vector for empty nodes.
+
+## Quiz with answer explanations
+Should child impurities be averaged without weights when sizes differ?
+
+A: Yes
+
+B: No
+
+Answer: B. The conditional uncertainty must weight each branch by its observation probability.
+
+## Real-world mini-project
+Compare shallow Iris trees under Gini and entropy on the same training folds. Inspect split choices and validation stability rather than declaring one universally superior from training impurity. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Should child impurities be averaged without weights when sizes differ? Answer: The conditional uncertainty must weight each branch by its observation probability. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Gini and entropy quantify categorical mixture inside a node. Information gain measures the reduction in weighted uncertainty after a split, with units set by the entropy log base. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Gini is disagreement, entropy is expected surprise, information gain is reduced conditional uncertainty. Weight every child and distinguish greedy training improvement from generalization.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/tree.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

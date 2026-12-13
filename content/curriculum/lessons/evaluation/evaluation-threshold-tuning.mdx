@@ -1,0 +1,305 @@
+---
+id: evaluation-threshold-tuning
+title: "Threshold tuning"
+status: published
+---
+
+# Threshold tuning
+
+## Introduction
+Threshold tuning is supervised model selection over action rules. A clean protocol reserves labels for tuning and independently evaluates the selected rule, just as it would for a fitted model family.
+
+## Learning objectives
+- `evaluation-threshold-tuning-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `supervised-decision-thresholds`, `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Empirical utility is piecewise constant between distinct validation scores.
+
+## Real-world motivation
+Compare a fixed cost-derived cutoff and a validation-tuned cutoff inside outer Iris evaluation folds. Record objective sign, candidate resolution and threshold variation between folds.
+
+## Intuitive explanation
+The score model can stay fixed while the alert cutoff changes; the validation information used to select that cutoff is still consumed.
+
+A classifier score ranks cases; a threshold converts that score into an action. For a costly missed detection, accepting more false alarms may be appropriate. Changing a threshold does not retrain the estimator. It changes which records receive the positive decision, so threshold choice is part of model selection and cannot use the final test labels.
+
+## Detailed theory
+Empirical utility is piecewise constant between distinct validation scores. Endpoints for always-positive and always-negative rules must be considered when relevant. Equal scores should be grouped. Fitting a threshold on the final test creates optimism even when no model coefficients change.
+
+### From probabilities to decisions
+
+Assume only false-positive and false-negative decisions carry nonnegative costs, correct decisions have zero cost, and the score is a calibrated probability for the current population. For one record with event probability p, predicting positive has expected cost C_FP times (1-p); predicting negative has expected cost C_FN times p. Choose the smaller. A probability threshold derived this way is not automatically meaningful for an uncalibrated margin or a shifted population. An empirical threshold can instead optimize measured validation utility for any ordered score. State whether the comparison is strict `>` or inclusive `>=`; equal scores cannot be separated by a threshold. Enumerate all distinct score groups plus endpoints to consider all-positive and all-negative policies.
+
+A budget may constrain decisions (for example, ten investigations per hour). Under such a constraint a fixed cost-derived threshold may not fit; use the permitted budget and predeclared tie rules or a ranked allocation. A ROC or PR curve traces operating points for a fixed score vector. Threshold changes leave ROC-AUC unchanged because the scores do not change. Precision and expected decision cost can vary with prevalence. Calibrate probabilities and tune decisions inside development only; assess the frozen threshold and complete fitted score pipeline on independent final cases.
+
+## Mathematical formulation
+$\hat t=\arg\min_t[C_{FP}\,FP_V(t)+C_{FN}\,FN_V(t)]$. Final risk is computed on a separate E using the frozen model and threshold.
+
+## Explanation of every symbol
+V threshold-validation rows, E independent evaluation rows, t threshold and FP/FN counts at that threshold. Costs specify the utility.
+
+## Step-by-step derivation
+1. Fit the score model without threshold-validation labels.
+
+2. Obtain held-out validation scores and enumerate unique-score intervals plus allowed endpoints.
+
+3. Compute utility at each rule using an explicit greater-than convention and tie policy.
+
+4. Freeze the selected cutoff, then score once on independent evaluation; nested CV can assess the entire selection procedure.
+
+### Derive the probability cutoff from error costs
+
+**Step 1.** p is the conditional event probability, 1 and 0 denote positive and negative actions. The two risks use false-positive and false-negative costs respectively.
+
+$$
+R(1\mid x)=C_{FP}(1-p),\qquad R(0\mid x)=C_{FN}p
+$$
+
+**Step 2.** Choose the positive action when its expected cost does not exceed the negative action.
+
+$$
+C_{FP}(1-p)\leq C_{FN}p
+$$
+
+**Step 3.** Expand and collect p terms. At least one of the costs is positive.
+
+$$
+C_{FP}\leq(C_{FP}+C_{FN})p
+$$
+
+**Step 4.** Divide by the positive denominator. Equality is an indifference point; specify a deterministic tie policy.
+
+$$
+p\geq t^*=\frac{C_{FP}}{C_{FP}+C_{FN}}
+$$
+
+**Step 5.** At p=.2 both actions cost .8 in expectation; at p=.3 positive costs .7 and negative costs 1.2.
+
+$$
+C_{FP}=1,\ C_{FN}=4\implies t^*=\frac15=.2
+$$
+
+**Step 6.** For empirical validation, count errors on V at candidate score thresholds. This estimate does not require calibrated p, but depends on validation population and must be frozen before test.
+
+$$
+\widehat t=\arg\min_{t\in\mathcal T}\{C_{FP}FP_V(t)+C_{FN}FN_V(t)\}
+$$
+
+## Solved numerical example
+Scores (0.1,0.4,0.8) and labels (0,1,1) with FP cost 1 and FN cost 4 give costs 1,0,4,8 at thresholds 0,0.25,0.6,1. Selecting 0.25 minimizes this validation table, not necessarily future cost.
+
+Original scores .1,.4,.8 with labels 0,1,1 and strict comparison `score > t` yield (FP,FN) at t=0: (1,0), at t=.25: (0,0), at .6: (0,1), at 1: (0,2). Costs 1,0,4,8. The whole interval from .1 inclusive to .4 exclusive has zero cost. If another case with score .4 and negative label arrives, the tied group must cross together; do not optimize individual tied cases separately.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+s, y = np.array([.1,.4,.8]), np.array([0,1,1])
+thresholds = np.array([0., .25, .6, 1.])
+def cost(t):
+    p = s > t
+    return np.sum(p & (y==0))+4*np.sum((~p)&(y==1))
+values = np.array([cost(t) for t in thresholds])
+np.testing.assert_array_equal(values, [1,0,4,8])
+assert thresholds[values.argmin()] == .25
+```
+
+**Code walkthrough.** Scores and labels are a declared toy validation set. The function calculates each error cost under one consistent strict threshold. Enumerating candidate costs reproduces the worked table; argmin selects a development rule, whose quality still needs fresh evaluation.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–3: Set declared scores/labels and candidate thresholds.
+- Lines 4–6: Count errors under one strict decision convention and apply costs.
+- Lines 7–9: Enumerate costs, verify table and selected threshold.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The aligned vectors `s` and `y` each have length three. Comparing all scores to one scalar creates a Boolean prediction mask. `p & (y==0)` counts false positives; `(~p)&(y==1)` counts false negatives. For strict `>`, candidates just below the minimum and every distinct score cover every feasible operating point. Reuse frozen score vector; no coefficient refit is needed for every threshold.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split, TunedThresholdClassifierCV
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import make_scorer
+X, y = load_iris(return_X_y=True)
+y = (y==0).astype(int)
+tr, te = train_test_split(np.arange(len(y)), stratify=y, random_state=7)
+def utility(y, p):
+    return -np.sum((p==1)&(y==0))-4*np.sum((p==0)&(y==1))
+tuned = TunedThresholdClassifierCV(LogisticRegression(max_iter=1000), scoring=make_scorer(utility), cv=3, thresholds=20).fit(X[tr], y[tr])
+assert np.isfinite(tuned.best_threshold_)
+assert tuned.predict(X[te]).shape == y[te].shape
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–7: Prepare binary Iris and split development/holdout.
+- Lines 8–9: Define maximized utility as negative error cost.
+- Lines 10–13: Fit cross-validated threshold tuner on train and check finite threshold and output shape.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Tune on validation and score a frozen decision rule
+
+Synthetic binary problem, fixed stratified 60/20/20 split. The model is fitted on train, candidate thresholds are selected only on validation, and three predeclared rules are then assessed on the test. The cost curve shows validation only.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import make_classification
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import confusion_matrix,roc_auc_score
+X,y=make_classification(n_samples=800,n_features=6,n_informative=4,n_redundant=0,weights=[.8,.2],random_state=7)
+rows=np.arange(len(y));dev,te=train_test_split(rows,test_size=.2,stratify=y,random_state=7)
+tr,va=train_test_split(dev,test_size=.25,stratify=y[dev],random_state=11)
+assert set(tr).isdisjoint(va) and set(dev).isdisjoint(te)
+m=make_pipeline(StandardScaler(),LogisticRegression(max_iter=1000)).fit(X[tr],y[tr])
+pv=m.predict_proba(X[va])[:,1]; pt=m.predict_proba(X[te])[:,1]
+def counts(y,p,t):
+    tn,fp,fn,tp=confusion_matrix(y,p>t,labels=[0,1]).ravel()
+    return int(fp),int(fn),int(fp+4*fn)
+thresholds=np.r_[np.nextafter(pv.min(),-np.inf),np.unique(pv)]
+loss=np.array([counts(y[va],pv,t)[2] for t in thresholds]); chosen=thresholds[loss.argmin()]
+assert counts(y[va],pv,thresholds[0])[:2]==(int((y[va]==0).sum()),0)
+assert counts(y[va],pv,thresholds[-1])[:2]==(0,int(y[va].sum()))
+print(f'Validation threshold={chosen:.4f}, cost={loss.min()}')
+for name,t in [('Default',.5),('Probability cost',.2),('Validation chosen',chosen)]:
+    fp,fn,c=counts(y[te],pt,t);print(f'{name}: FP={fp}, FN={fn}, test cost={c}')
+print(f'Fixed score ROC-AUC={roc_auc_score(y[te],pt):.3f}')
+fig,ax=plt.subplots(figsize=(6.5,3.8));ax.step(thresholds,loss,where='post',label='Validation cost')
+ax.axvline(chosen,ls='--',label='Chosen threshold');ax.axvline(.2,ls=':',label='Probability cost cutoff')
+ax.set(xlabel='Strict positive threshold',ylabel='FP + 4 FN (cost units)',title='Threshold selection uses validation only');ax.legend();fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–14: Split indices into train, validation, test; fit only train and compute separate score arrays.
+- Lines 15–21: Compute costs and distinct-score candidates; verify always-positive and always-negative endpoints.
+- Lines 22–25: Freeze selected threshold and assess prespecified rules on the same test cases. ROC-AUC uses fixed scores.
+- Lines 26–28: Plot development cost as a step function and mark threshold choices.
+
+**Observed output in the recorded environment.**
+
+```text
+Validation threshold=0.1069, cost=55
+Default: FP=4, FN=14, test cost=60
+Probability cost: FP=17, FN=5, test cost=37
+Validation chosen: FP=29, FN=0, test cost=29
+Fixed score ROC-AUC=0.942
+```
+
+Cost-cutoff .2 assumes calibrated probabilities and the stated costs. Strict comparison breaks exact ties in favor of negative; at a Bayes-indifferent tie this is allowed. The empirically chosen threshold may not minimize test cost. Do not choose another threshold after reading the final comparison.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare a fixed cost-derived cutoff and a validation-tuned cutoff inside outer Iris evaluation folds. Record objective sign, candidate resolution and threshold variation between folds.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Validation utility must match the intended action and prevalence. Probability-derived cutoffs and empirical score thresholds rely on different assumptions.
+
+## Advantages
+Threshold tuning adapts an action policy cheaply.
+
+## Limitations
+Threshold tuning adapts an action policy cheaply; it can overfit sparse validation positives and cannot repair poor score ranking.
+
+## Common mistakes
+Do not derive a probability cutoff for uncalibrated margins, split tied score groups by labels, tune on final test, or change score orientation silently. Report the exact comparison convention and cost units.
+
+## Comparison with alternatives
+Threshold tuning adapts an action policy cheaply; it can overfit sparse validation positives and cannot repair poor score ranking. **Computational cost:** A sorted exact sweep costs O(n log n); a finite candidate grid costs O(n times number of thresholds).
+
+## Coding exercises
+Add another case tied at score 0.4. Hint: All equal scores must cross together. Answer: Recompute counts for the whole tied group; do not select an impossible rule that splits equal scores by their label order.
+
+## Mathematical exercises
+Does changing a threshold alter ROC-AUC for a fixed score vector? Hint: AUC summarizes the score ordering. Answer: No; it chooses one operating point but does not change the underlying ranking.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: cost-derived cutoff
+
+**Hint 1.** FP cost 2; FN cost 8.
+
+**Hint 2.** Divide FP cost by total costs.
+
+**Worked solution.** Threshold=2/10=.2. At p=.1 positive costs 1.8, negative .8, so negative wins. At p=.4 positive 1.2, negative 3.2, so positive wins.
+
+### 2. Calculation: tied scores
+
+**Hint 1.** Scores .2,.5,.5,.9; labels 0,0,1,1; strict >.
+
+**Hint 2.** Candidates below .2, .2, .5, .9.
+
+**Worked solution.** At thresholds below .2, .2, .5, .9 the costs FP+4FN are 2,1,4,8. Choose .2 through below .5, not an impossible rule that treats two tied .5 rows differently.
+
+### 3. Engineering: investigator budget
+
+**Hint 1.** A threshold might yield too many alerts.
+
+**Hint 2.** Rank scores and handle ties without using labels.
+
+**Worked solution.** On development estimate recall/precision and utility at the maximum permitted count, define a stable tie policy using permitted metadata, freeze allocation and assess on independent representative test windows. Report actual volume and misses.
+
+## Quiz with answer explanations
+Can threshold selection leak test labels without retraining coefficients?
+
+A: Yes
+
+B: No
+
+Answer: A. The action rule itself adapts to the test outcomes.
+
+## Real-world mini-project
+Compare a fixed cost-derived cutoff and a validation-tuned cutoff inside outer Iris evaluation folds. Record objective sign, candidate resolution and threshold variation between folds. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Can threshold selection leak test labels without retraining coefficients? Answer: The action rule itself adapts to the test outcomes. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Threshold tuning is supervised model selection over action rules. A clean protocol reserves labels for tuning and independently evaluates the selected rule, just as it would for a fitted model family. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Train the scorer, calibrate if probability decisions require it, choose the threshold from development, freeze and evaluate on separate data.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/model_selection.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

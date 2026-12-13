@@ -1,0 +1,266 @@
+---
+id: data-tools-excel-and-parquet
+title: "Excel and Parquet"
+status: published
+---
+
+Required lesson IDs: `python-file-handling-and-context-managers`.
+
+# Excel and Parquet
+
+A workbook and a columnar data file serve different purposes. Excel is convenient for human-entered sheets, review and reporting. Parquet is a typed columnar storage format suited to analytical scans and interoperability. Both can lose important meaning if types, missingness or identifiers are inferred without a contract.
+
+## Learning objectives
+
+- Read and write specific Excel sheets with explicit identifier and index policies.
+- Explain stored cell values versus display formats and formula limitations.
+- Explain columnar storage, row groups, compression and column projection.
+- Write a typed Parquet round trip and verify logical schema when the optional engine is installed.
+
+Prerequisites: file handling and pandas. Use native Python with `pandas`, `openpyxl` (xlsx) and `pyarrow` (Parquet). Each example uses an in-memory BytesIO fixture. The Parquet engine is optional and must be installed before running the Parquet sections. In the authoring environment pyarrow could not be installed; the Parquet source and expected outputs are authored but runtime verification remains pending. Excel examples have native execution evidence.
+
+## 1. Excel workbooks are collections of sheets
+
+A workbook can contain multiple named sheets, formulas, display formatting and cells with different types. A DataFrame represents a rectangular table and usually assumes a particular header row. Reading an entire workbook as one table without specifying sheet and schema may select the wrong data. Exporting a DataFrame's index unintentionally creates an extra column.
+
+```python
+import pandas as pd
+from io import BytesIO
+source = pd.DataFrame({'id':['001','002'],'value':[2,4]})
+workbook = BytesIO()
+with pd.ExcelWriter(workbook,engine='openpyxl') as writer:
+    source.to_excel(writer,sheet_name='observations',index=False)
+    pd.DataFrame({'unit':['points']}).to_excel(writer,sheet_name='metadata',index=False)
+workbook.seek(0)
+with pd.ExcelFile(workbook,engine='openpyxl') as xls:
+    print('Sheets:',xls.sheet_names)
+    restored = pd.read_excel(xls,sheet_name='observations',dtype={'id':'string'})
+print('IDs:',restored['id'].tolist())
+print('Values:',restored['value'].tolist())
+print('Columns:',restored.columns.tolist())
+```
+
+Expected output:
+
+```text
+Sheets: ['observations', 'metadata']
+IDs: ['001', '002']
+Values: [2, 4]
+Columns: ['id', 'value']
+```
+
+The context manager finalizes the workbook before reading. The buffer is rewound with `seek(0)`. We request the intended sheet and read ID as a string. Explicit `index=False` avoids adding the DataFrame's row index as a field. If the input workbook had already stored an ID as numeric 1, a string dtype would not magically recover the intended `001`; a separate source rule would be needed.
+
+## 2. Stored values, formats and formulas
+
+Consider a cell storing numeric 1 with the number format `000`. Excel may display 001, but the underlying value is still numeric. A different cell storing the string `001` is not the same. Spreadsheet formulas may have cached results produced by Excel or another engine; openpyxl does not calculate formulas itself. A newly created formula may have no cached result.
+
+```python
+from openpyxl import Workbook, load_workbook
+from io import BytesIO
+wb = Workbook(); ws = wb.active
+ws['A1'] = 1; ws['A1'].number_format = '000'
+ws['A2'] = '001'; ws['A3'] = '=1+2'
+buffer = BytesIO(); wb.save(buffer)
+buffer.seek(0); loaded = load_workbook(buffer,data_only=False)
+print('Numeric value and format:',loaded.active['A1'].value,loaded.active['A1'].number_format)
+print('Text value:',repr(loaded.active['A2'].value))
+print('Formula:',loaded.active['A3'].value)
+loaded.close(); buffer.seek(0)
+cached = load_workbook(buffer,data_only=True)
+print('Cached formula value:',cached.active['A3'].value)
+cached.close()
+```
+
+Expected output:
+
+```text
+Numeric value and format: 1 000
+Text value: '001'
+Formula: =1+2
+Cached formula value: None
+```
+
+The formula has never been evaluated by a calculation engine in this fixture. Real workbooks may contain cached values that are stale. Do not assume a formula was evaluated correctly just because a reader returns a number. Treat untrusted spreadsheets as potentially hazardous input: validate expected file structure and size, avoid executing macros or formulas, and use consumer-aware escaping policies for exported untrusted text. The examples create their own trusted files.
+
+## 3. Parquet and columnar organization
+
+An ordinary row-oriented conceptual representation stores each record's fields together. A columnar layout organizes data by columns within row groups. This makes it possible to read a subset of columns without decoding every unneeded field. Parquet stores logical and physical type metadata, encodings and compression information. Row groups are horizontal partitions of records; each has column chunks. Metadata may help engines skip row groups for some predicates, but actual pushdown behavior depends on the reader and query.
+
+```text
+Logical table:         Column chunks within a row group:
+id   count  score      id:    001 002 003
+001  1      8          count:  1 NULL  3
+002  NULL   5          score:  8   5   7
+003  3      7          projection of count reads only needed column data
+```
+
+For N rows and D columns, a full logical table contains ND cells. Projection to k columns returns Nk logical cells. For N=2,D=2,k=1, this changes 4 logical values to 2. It does not establish half the compressed bytes, half the memory, or twice the speed. Column widths, encodings, compression, metadata, row groups, storage and reader all matter.
+
+Parquet is not a database or a single uniform pandas dtype guarantee. Different producers and readers may represent nested values, categories, time zones, decimal precision and nullable values differently. Verify the exact consumer stack before migrating a dataset. For ML, choose explicit types, preserve entity IDs and timestamps, and record provenance in addition to the file schema.
+
+## 4. Typed Parquet round trip (requires pyarrow)
+
+```python
+import pandas as pd
+from io import BytesIO
+source = pd.DataFrame({'id':pd.Series(['001','002'],dtype='string'),'count':pd.Series([1,None],dtype='Int64')})
+buffer = BytesIO()
+source.to_parquet(buffer,engine='pyarrow',index=False)
+buffer.seek(0)
+restored = pd.read_parquet(buffer,engine='pyarrow')
+print('IDs:',restored['id'].tolist())
+print('Missing counts:',restored['count'].isna().tolist())
+print('Count dtype:',str(restored['count'].dtype))
+print('Columns:',restored.columns.tolist())
+```
+
+Expected output for a compatible pandas/pyarrow round trip (not executed successfully in the authoring environment):
+
+```text
+IDs: ['001', '002']
+Missing counts: [False, True]
+Count dtype: Int64
+Columns: ['id', 'count']
+```
+
+`Int64` with capital I is pandas' nullable integer extension dtype, not the NumPy int64 dtype. It allows integer values and a missing marker. The round trip should preserve ID strings, column order, missingness and the relevant nullable integer dtype. Test in the actual reader environment; if it uses a different dtype backend, the representation may differ while values remain equivalent. Do not remove the schema check just because the engine returns a plausible table.
+
+## 5. Column projection (requires pyarrow)
+
+```python
+import pandas as pd
+from io import BytesIO
+buffer = BytesIO()
+source = pd.DataFrame({'id':['a','b'],'value':[2,4]})
+source.to_parquet(buffer,engine='pyarrow',index=False)
+buffer.seek(0)
+subset = pd.read_parquet(buffer,engine='pyarrow',columns=['value'])
+print('Projected columns:',subset.columns.tolist())
+print('Projected values:',subset['value'].tolist())
+print('Shape:',subset.shape)
+```
+
+Expected output for a compatible engine (not executed successfully in the authoring environment):
+
+```text
+Projected columns: ['value']
+Projected values: [2, 4]
+Shape: (2, 1)
+```
+
+`columns` requests only needed fields. Some workloads also benefit from partitioned datasets and filters; confirm actual predicate pushdown and benchmark representative data rather than extrapolating from this two-row fixture. Do not overwrite source files until the new representation has been independently verified. In production use atomic publication or an appropriate transactional storage layer to avoid half-written datasets.
+
+## 6. Compare formats and design a migration
+
+| Need | Excel | Parquet |
+|---|---|---|
+| Human editing/review | Strong | Usually external tooling needed |
+| Sheet formulas/layout | Supported by workbook | Not workbook semantics |
+| Typed analytical columns | Inference and engine policy | Logical schema metadata |
+| Select only needed columns | Reader dependent | Column projection supported |
+| Optional pandas engine | openpyxl for xlsx | pyarrow or another supported engine |
+
+CSV is another useful interchange format for simple text tables. It is easier to inspect manually but has weaker type metadata. Select the format based on the consumer, data size, schema, interoperability and privacy requirements. Neither a file extension nor a successful read proves the content is safe or correct.
+
+## 7. Practice and worked solutions
+
+**Hints before checking the worked solutions:** For projection, multiply row count by the number of selected columns; do not infer physical bytes from logical cells. In the workbook exercise, compare the entire ordered column list against the schema before deciding whether to drop an unexpected column.
+
+**Conceptual.** Does reading a formula cell with a cached-result option necessarily calculate the formula? No. The reader may return a previously stored result or no value. Verify calculation provenance and the actual engine behavior.
+
+**Numerical.** A 10,000-row, 20-column dataset projected to 3 columns has 30,000 logical cells rather than 200,000, or 15% as many cells. It does not follow that read time is 15%; compressed bytes and compute costs differ.
+
+**Coding.** Detect schema mismatch after reading a workbook. The required columns are `id,value`; an unexpected `Unnamed: 0` indicates a potentially exported index, not a field to drop blindly.
+
+```python
+import pandas as pd
+from io import BytesIO
+buf = BytesIO()
+pd.DataFrame({'id':['001'],'value':[2]}).to_excel(buf,index=True,engine='openpyxl')
+buf.seek(0)
+df = pd.read_excel(buf,engine='openpyxl',dtype={'id':'string'})
+print('Columns:',df.columns.tolist())
+print('Schema match:',df.columns.tolist()==['id','value'])
+```
+
+Expected output:
+
+```text
+Columns: ['Unnamed: 0', 'id', 'value']
+Schema match: False
+```
+
+**Debugging.** `read_parquet` raises an ImportError about missing engines. Install the compatible optional dependency in the authorized native environment (e.g. `pip install pyarrow`), then rerun the same round-trip and projection checks. Do not substitute CSV bytes under a .parquet extension or claim the round trip succeeded. This is an outstanding native test in the current authoring environment.
+
+**Applied.** Migrate an approved Excel export to Parquet: document sheet/header choice, store IDs as text, normalize missing values and timestamps, inspect formulas/caches, validate unique IDs and ranges, write a temporary output, read it using the intended consumer, compare counts/order/keys/types and representative values, and publish only after validation. Keep source provenance and a rollback path. For large data, measure scan time for full versus projected columns under the same hardware and reader, reporting actual measurements.
+
+**Interview.** Why may a Parquet projection of one of two columns read much more or less than half the bytes? Columns differ in size and compression, metadata is shared, and reader/storage behaviors affect I/O. The logical projection count alone is not a performance measurement.
+
+## References
+
+[Pandas IO guide](https://pandas.pydata.org/docs/user_guide/io.html), [openpyxl tutorial](https://openpyxl.readthedocs.io/en/stable/tutorial.html), [Apache Arrow Parquet](https://arrow.apache.org/docs/python/parquet.html), [Parquet format](https://parquet.apache.org/docs/file-format/).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-excel-and-parquet-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+A two-row, two-column file contains four logical cells. Reading one projected column returns two logical values; it does not imply exactly half the compressed bytes or half the elapsed time. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+A two-row, two-column file contains four logical cells. Reading one projected column returns two logical values; it does not imply exactly half the compressed bytes or half the elapsed time.
+
+### Guided teaching lab
+
+The source has IDs 001/002 and counts one/missing. The Parquet result must keep both spelling and Int64 missingness. The independent Excel fixture has values two/four. The projection exercise returns only value=[2,4]; it deliberately omits the id column.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+from io import BytesIO
+source = pd.DataFrame({'id': pd.Series(['001', '002'], dtype='string'), 'count': pd.Series([1, None], dtype='Int64')})
+buffer = BytesIO()
+source.to_parquet(buffer, engine='pyarrow', index=False)
+buffer.seek(0)
+restored = pd.read_parquet(buffer, engine='pyarrow')
+assert restored['id'].tolist() == ['001', '002']
+assert restored['count'].isna().tolist() == [False, True]
+assert str(restored['count'].dtype) == 'Int64'
+```
+
+```python
+import pandas as pd
+from io import BytesIO
+source = pd.DataFrame({"id":["001","002"],"value":[2,4]})
+workbook = BytesIO()
+with pd.ExcelWriter(workbook, engine="openpyxl") as writer:
+    source.to_excel(writer, sheet_name="observations", index=False)
+workbook.seek(0)
+restored = pd.read_excel(workbook, sheet_name="observations", dtype={"id":"string"}, engine="openpyxl")
+assert restored["id"].tolist() == ["001","002"]
+assert restored["value"].tolist() == [2,4]
+```
+
+```python
+import pandas as pd
+from io import BytesIO
+buffer = BytesIO()
+pd.DataFrame({"id":["a","b"],"value":[2,4]}).to_parquet(buffer,index=False)
+buffer.seek(0)
+subset = pd.read_parquet(buffer, columns=["value"])
+assert subset.columns.tolist() == ["value"] and subset["value"].tolist() == [2,4]
+```

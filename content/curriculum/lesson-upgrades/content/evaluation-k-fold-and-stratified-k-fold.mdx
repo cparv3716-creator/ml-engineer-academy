@@ -1,0 +1,295 @@
+---
+id: evaluation-k-fold-and-stratified-k-fold
+title: "K-Fold and Stratified K-Fold"
+status: published
+---
+
+# K-Fold and Stratified K-Fold
+
+## Introduction
+K-fold validation rotates a held-out fold through a development dataset. Stratified K-fold approximately preserves class composition, reducing empty-class folds without making correlated observations independent.
+
+## Learning objectives
+- `evaluation-k-fold-and-stratified-k-fold-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ml-foundations-training-validation-and-testing`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+For unequal fold sizes, a weighted mean of per-fold mean losses equals pooled out-of-fold loss.
+
+## Real-world motivation
+Build an Iris out-of-fold prediction ledger containing row ID, fold, true class and prediction; calculate pooled loss directly from the ledger.
+
+## Intuitive explanation
+Every development row gets one turn as a validation case while the estimator is refitted on the other folds.
+
+K-fold validation rotates the examiner: every row sits out once while the others teach the model. Stratification approximates label proportions; it does not oversample classes or prevent repeated entities crossing folds. A minority class that disappears from a validation fold can make recall or AUC undefined.
+
+## Detailed theory
+For unequal fold sizes, a weighted mean of per-fold mean losses equals pooled out-of-fold loss. Unweighted averaging answers a slightly different question. Training sets overlap, so fold scores are correlated; their standard deviation divided by square root K is not automatically a valid uncertainty interval.
+
+For eleven rows and K=3, fold sizes 4,4,3 give training sizes 7,7,8. Every row receives one validation prediction and appears in K−1 training sets. Fresh fitting matters: a scaler or warm-start estimator reused between folds can remember held-out rows. Stratified folds approximate each class proportion; with eight positives and three folds, possible counts are 3,3,2. A group or chronological splitter is necessary when independence fails.
+
+An out-of-fold ledger stores original row ID, fold, true label and prediction. It contains predictions from different fitted models, not a final refit. Pooled accuracy, mean absolute error and mean squared error are decomposable per-row losses; size-weighted averaging applies. F1 and AUC are nonlinear; pooled metrics generally require original aligned predictions. Fold scores share training rows, so their standard deviation is not an independent confidence interval.
+
+## Mathematical formulation
+$\hat R_{OOF}=\sum_{k=1}^K(n_k/n)\hat R_k$, where $\hat R_k=n_k^{-1}\sum_{i\in V_k}\ell_i$.
+
+## Explanation of every symbol
+K is fold count, V k the kth held-out index set, n k its size, n total count and ell the loss from that row’s out-of-fold prediction.
+
+## Step-by-step derivation
+1. Partition indices into disjoint $V_1,\ldots,V_K$.
+
+2. Fit a fresh pipeline on the complement of each $V_k$.
+
+3. Sum validation losses within each fold to obtain $n_k\hat R_k$.
+
+4. Divide their total by n, yielding the weighted identity; no independence between fold scores was used.
+
+### Recover pooled loss from per-fold means
+
+**Step 1.** V_k is validation fold k, n_k its size and ell_i loss for row i from the model trained without that fold.
+
+$$
+\widehat R_k=\frac{1}{n_k}\sum_{i\in V_k}\ell_i
+$$
+
+**Step 2.** Multiply mean loss by its denominator to recover total loss.
+
+$$
+\sum_{i\in V_k}\ell_i=n_k\widehat R_k
+$$
+
+**Step 3.** Since validation sets partition the n rows, sum their totals and divide by n.
+
+$$
+\widehat R_{\mathrm{OOF}}=\frac1n\sum_{k=1}^K\sum_{i\in V_k}\ell_i=\sum_{k=1}^K\frac{n_k}{n}\widehat R_k
+$$
+
+**Step 4.** Two and three rows contribute totals two and nine; the unweighted mean is 2.
+
+$$
+\widehat R_{\mathrm{OOF}}=\tfrac25\cdot1+\tfrac35\cdot3=2.2
+$$
+
+**Step 5.** For nonlinear F1, first pool confusion counts; averaging fold ratios need not reproduce this result.
+
+$$
+F_1=\frac{2TP}{2TP+FP+FN}
+$$
+
+## Solved numerical example
+Fold losses 1 and 3 with sizes 2 and 3 give pooled loss $(2+9)/5=2.2$. The unweighted mean is 2; different fold sizes explain the difference.
+
+Fold A: TP=1, FP=0, FN=1, F1=2/3. Fold B: TP=1, FP=3, FN=0, F1=2/5. Pooled TP=2, FP=3, FN=1 gives 4/8=0.5. Their count-weighted fold F1 over 2 and 4 rows is (2×2/3+4×2/5)/6≈0.489. The difference is not a bug: the estimands differ.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+folds = np.array_split(np.arange(11), 3)
+seen = np.concatenate(folds)
+np.testing.assert_array_equal(np.sort(seen), np.arange(11))
+assert len(np.unique(seen)) == 11
+assert np.average([1., 3.], weights=[2, 3]) == 2.2
+```
+
+**Code walkthrough.** Array splitting creates three folds whose sizes may differ by one. Concatenation audits coverage; uniqueness audits non-overlap. The weighted average independently checks the pooled-loss arithmetic rather than assuming all folds have equal size.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–2: Split 11 IDs into near-equal folds.
+- Lines 3–5: Check coverage and uniqueness.
+- Lines 6–6: Confirm the hand weighted mean.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+`folds` is a list of integer vectors of unequal lengths. Concatenate, sort and verify each index occurs once. `seen` is a row-level count vector. For OOF probabilities allocate `(n_samples,n_classes)` and write each fold result at original validation positions. Fix class order explicitly.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import StratifiedKFold
+X, y = load_iris(return_X_y=True)
+seen = np.zeros(len(y), dtype=int)
+for tr, va in StratifiedKFold(5, shuffle=True, random_state=7).split(X, y):
+    assert set(tr).isdisjoint(va)
+    np.testing.assert_array_equal(np.bincount(y[va]), [10, 10, 10])
+    seen[va] += 1
+np.testing.assert_array_equal(seen, 1)
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Load Iris and initialize appearance counts.
+- Lines 6–9: Check disjoint train/validation and per-class counts in each stratified fold.
+- Lines 10–10: Verify every row is held out exactly once.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Create an out-of-fold ledger and compare class allocations
+
+The first fixture deliberately sorts imbalanced labels. The second builds actual OOF labels on bundled Iris with a fresh scaled logistic pipeline per fold.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import KFold,StratifiedKFold
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score,f1_score
+ytoy=np.array([0]*15+[1]*8); xtoy=np.zeros((23,1))
+counts=[]
+for splitter in [KFold(3),StratifiedKFold(3)]:
+    counts.append([int(ytoy[v].sum()) for _,v in splitter.split(xtoy,ytoy)])
+print('Plain positives:',counts[0]); print('Stratified positives:',counts[1])
+assert sum(counts[1])==8 and max(counts[1])-min(counts[1])<=1
+X,y=load_iris(return_X_y=True)
+ledger=np.full(len(y),-1); seen=np.zeros(len(y),int); scores=[]; sizes=[]
+for k,(tr,va) in enumerate(StratifiedKFold(5,shuffle=True,random_state=7).split(X,y)):
+    m=make_pipeline(StandardScaler(),LogisticRegression(max_iter=1000)).fit(X[tr],y[tr])
+    ledger[va]=m.predict(X[va]);seen[va]+=1
+    sizes.append(len(va));scores.append(accuracy_score(y[va],ledger[va]))
+    print(f'Fold {k+1}: {len(va)} cases, accuracy={scores[-1]:.3f}')
+assert np.all(seen==1) and np.all(ledger>=0)
+pooled=accuracy_score(y,ledger)
+assert np.isclose(pooled,np.average(scores,weights=sizes))
+assert not np.isclose(np.average([2/3,2/5],weights=[2,4]),.5)
+print(f'Pooled accuracy={pooled:.3f}; macro F1={f1_score(y,ledger,average="macro"):.3f}')
+fig,ax=plt.subplots(figsize=(6.4,3.6));p=np.arange(1,4)
+ax.bar(p-.18,counts[0],.36,label='Plain K-fold');ax.bar(p+.18,counts[1],.36,label='Stratified')
+ax.set(xticks=p,xlabel='Validation fold',ylabel='Positive count',title='Allocation of 8 positives in a 23-row toy');ax.legend();fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–14: Compute validation positive counts in plain and stratified splits of sorted labels.
+- Lines 15–21: Fit a new complete pipeline in each Iris fold and write predictions by original row position.
+- Lines 22–26: Audit coverage, pool accuracy, check F1 counterexample, and report measured metrics.
+- Lines 27–29: Visualize counts per fold on the same scale.
+
+**Observed output in the recorded environment.**
+
+```text
+Plain positives: [0, 1, 7]
+Stratified positives: [3, 3, 2]
+Fold 1: 30 cases, accuracy=0.967
+Fold 2: 30 cases, accuracy=0.967
+Fold 3: 30 cases, accuracy=0.967
+Fold 4: 30 cases, accuracy=0.900
+Fold 5: 30 cases, accuracy=1.000
+Pooled accuracy=0.960; macro F1=0.960
+```
+
+The plot explains why class-aware allocation matters. The Iris OOF metrics are development estimates for a fixed pipeline, not a final independent test.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Build an Iris out-of-fold prediction ledger containing row ID, fold, true class and prediction; calculate pooled loss directly from the ledger.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Use at least K examples of each class when every fold must contain each class. Use group or time splitters for dependent observations.
+
+## Advantages
+Stratification stabilizes class composition.
+
+## Limitations
+Stratification stabilizes class composition; it can conceal prevalence variation that matters in deployment and does not provide independent replicate experiments.
+
+## Common mistakes
+Do not reuse learned preprocessing between folds. Stratification does not group entities. Do not report only the best fold or treat fold variability as an independent confidence interval. Use identical folds for fair candidate comparisons.
+
+## Comparison with alternatives
+Stratification stabilizes class composition; it can conceal prevalence variation that matters in deployment and does not provide independent replicate experiments. **Computational cost:** K fits, each on roughly n times (K-1)/K rows; splitter bookkeeping is O(n).
+
+## Coding exercises
+Compute pooled loss for fold sizes 1 and 4 with losses 0 and 1. Hint: Weight by row count. Answer: The pooled loss is 4/5, while the unweighted fold mean is 1/2.
+
+## Mathematical exercises
+How many out-of-fold predictions does each row receive in one K-fold pass? Hint: Validation folds partition the index set. Answer: Exactly one; repeated K-fold produces one per repetition and needs a separately specified aggregation.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: partition 13 rows into four folds
+
+**Hint 1.** Divide by four.
+
+**Hint 2.** Distribute the remainder.
+
+**Worked solution.** Fold sizes 4,3,3,3; train sizes 9,10,10,10. Each row receives one OOF prediction and appears in three training folds.
+
+### 2. Calculation: unequal-fold accuracy
+
+**Hint 1.** Recover correct counts first.
+
+**Hint 2.** 3/4, 9/12 and 2/2 correct.
+
+**Worked solution.** 14/18≈0.7778 pooled; unweighted (0.75+0.75+1)/3≈0.8333. Choose the weighting that corresponds to the target population.
+
+### 3. Debug: rare-class F1 undefined
+
+**Hint 1.** Count class support in every fold.
+
+**Hint 2.** Check whether K exceeds rare-class count or groups constrain allocation.
+
+**Worked solution.** Choose feasible K, group-aware stratification where suitable, or collect more positives. Preserve group integrity and report undefined conventions. Any resampling must occur only within training.
+
+## Quiz with answer explanations
+Are ordinary fold scores independent?
+
+A: Yes
+
+B: No
+
+Answer: B. Their training sets overlap and their fitted predictors share many observations.
+
+## Real-world mini-project
+Build an Iris out-of-fold prediction ledger containing row ID, fold, true class and prediction; calculate pooled loss directly from the ledger. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Are ordinary fold scores independent? Answer: Their training sets overlap and their fitted predictors share many observations. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+K-fold validation rotates a held-out fold through a development dataset. Stratified K-fold approximately preserves class composition, reducing empty-class folds without making correlated observations independent. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Partition once, fit fresh on complements, track IDs and class support, choose aggregation deliberately and reserve independent final evidence if scores guide selection.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/model_selection.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

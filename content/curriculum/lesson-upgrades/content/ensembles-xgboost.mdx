@@ -1,0 +1,311 @@
+---
+id: ensembles-xgboost
+title: "XGBoost"
+status: published
+---
+
+# XGBoost
+
+## Introduction
+XGBoost fits regularized boosted trees using gradient and curvature information. Its leaf and split formulas come from a second-order approximation, while production engineering handles bins, sparsity and missing directions.
+
+## Learning objectives
+- `ensembles-xgboost-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ensembles-gradient-boosting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+First and second derivatives are evaluated at the current additive prediction.
+
+## Real-world motivation
+Run genuine XGBoost on Iris development folds with controlled depth, learning rate and rounds. Record objective and derivative convention, avoid early-stopping selection on the final test, and compare equal-information baselines.
+
+## Intuitive explanation
+Summarize how much loss wants a leaf’s prediction to move, then divide that pressure by curvature plus shrinkage.
+
+Suppose the current model predicts a numerical margin for each row. A new tree does not start from zero predictions: it proposes a small additive correction shared by rows in each leaf. A negative gradient says increasing the margin helps locally; curvature says how quickly that benefit fades. Sum those signals for rows in a candidate leaf. A small leaf with very little curvature should not automatically make a huge correction, so add a penalty that shrinks its weight. This explains both the leaf value and why splitting a leaf may or may not be worthwhile.
+
+## Detailed theory
+First and second derivatives are evaluated at the current additive prediction. Tree count and learning rate interact with leaf regularization and split penalties. Missing-value routing is learned from allowed training data; it does not explain why data are missing. Exact and histogram methods differ in candidate thresholds and numerical approximations.
+
+Let F be a current raw prediction and f the next tree. For each row the scalar gradient and Hessian are derivatives of the chosen loss with respect to F, not the input feature. For half squared error, g=F−y and h=1. For binary logistic loss, g=p−y and h=p(1−p), where p is sigmoid(F). A multiclass implementation uses class-specific margins and a suitable curvature approximation; the scalar derivation is not an exact dense multiclass Hessian calculation.
+
+The tree assigns a leaf index to each row. With an L2 penalty on leaf values and a charge per leaf, the local quadratic objective is separable by leaf. If H+lambda is positive, each leaf has a unique stationary minimum. Comparing two child optima to the parent optimum produces the improvement before learning-rate scaling. If the gain is not positive, the split does not improve this penalized approximation. Minimum child weight constrains child Hessian mass, not generally raw row count. Depth, regularization, column subsampling and row subsampling constrain complexity differently. L1 leaf penalties introduce soft-thresholding of gradient sums; the displayed formula assumes L1 is zero.
+
+Histogram trees group feature values into bins and scan their derivative statistics; exact tree search considers raw distinct values. Missing values can be evaluated under alternative default directions using allowed training rows; the learned route is stored with the split. Keep the raw-margin/output distinction: `predict_proba` is normalized probabilities, not a proof of calibrated probabilities. The original full-Iris fit is a smoke check, not a test-set score. The guided lab uses a separate fixed development split, evaluates multiple fixed round counts and leaves final model selection outside its results.
+
+## Mathematical formulation
+$\tilde J=\sum_j[G_jw_j+\tfrac12(H_j+\lambda)w_j^2]+\gamma T$, $w_j^*=-G_j/(H_j+\lambda)$. Split gain is $\tfrac12[G_L^2/(H_L+\lambda)+G_R^2/(H_R+\lambda)-G^2/(H+\lambda)]-\gamma$.
+
+## Explanation of every symbol
+G/H leaf sums of first/second loss derivatives, w leaf output, lambda nonnegative squared-leaf penalty, gamma cost per leaf and T leaf count. L/R denote child regions.
+
+## Step-by-step derivation
+1. Taylor-expand each loss around the current prediction through second order.
+
+2. Group examples by a fixed candidate leaf, collecting G and H.
+
+3. Differentiate its quadratic plus penalty to obtain the optimal leaf value.
+
+4. Substitute optimal values for two children and their parent; subtract objectives to derive split gain, then compare valid candidates and apply learning-rate shrinkage.
+
+### Derive a regularized leaf and split gain from Taylor expansion
+
+**Step 1.** i indexes rows, F_i current raw prediction, f_i proposed correction, g_i and h_i first and second derivatives of loss in its second argument.
+
+$$
+\ell(y_i,F_i+f_i)\approx \ell(y_i,F_i)+g_i f_i+\tfrac12 h_i f_i^2
+$$
+
+**Step 2.** All rows in leaf j share correction w. Sum their g_i and h_i into G_j and H_j. Add L2 penalty lambda/2 times squared weight and leaf charge gamma.
+
+$$
+Q_j(w)=G_jw+\tfrac12(H_j+\lambda)w^2+\gamma
+$$
+
+**Step 3.** Differentiate the leaf quadratic; solve the stationary equation.
+
+$$
+\frac{dQ_j}{dw}=G_j+(H_j+\lambda)w=0
+$$
+
+**Step 4.** Substitute the stationary weight into both terms. Positive effective curvature makes this a minimum.
+
+$$
+w_j^*=-\frac{G_j}{H_j+\lambda},\quad Q_j(w_j^*)=\gamma-\frac{G_j^2}{2(H_j+\lambda)}
+$$
+
+**Step 5.** Parent sums equal the two children added together. Replacing one parent by two children costs one additional gamma.
+
+$$
+\Delta=Q_P^*-Q_L^*-Q_R^*=\tfrac12\left(\frac{G_L^2}{H_L+\lambda}+\frac{G_R^2}{H_R+\lambda}-\frac{G_P^2}{H_P+\lambda}\right)-\gamma
+$$
+
+**Step 6.** Original toy has G_L=-4, G_R=2, H_L=H_R=2, lambda=1 and gamma=0. A gamma of 3 makes gain -1/15, so no positive-gain split.
+
+$$
+\Delta=\tfrac12(16/3+4/3-4/5)=44/15
+$$
+
+**Step 7.** After selecting a tree, add the selected leaf weight scaled by learning rate eta; derivatives for the next round are recomputed.
+
+$$
+F_i^{(t+1)}=F_i^{(t)}+\eta w_{q(x_i)}^*
+$$
+
+## Solved numerical example
+For child gradient sums -4 and 2, Hessian sums 2 and 2, lambda=1 and gamma=0, leaf values are 4/3 and -2/3. Parent sums are -2 and 4. Gain is half of $16/3+4/3-4/5$, or 44/15.
+
+For squared loss with four rows, take current predictions all zero and targets (2,2,−1,−1). Their gradients are (−2,−2,1,1); each Hessian is one. A split after row 2 gives the source child sums. Parent weight is 2/5, left weight 4/3, right weight −2/3. The minimized parent objective (ignoring fixed initial loss) is −2/5; children objectives are −8/3 and −2/3, total −10/3. Their difference is 44/15. At eta=.3, the actual additive predictions are (.4,.4,−.2,−.2). They are smaller than the locally optimal unshrunk leaf values. With logistic margin zero, p=.5; a positive target gives gradient −.5 and Hessian .25. The same algebra applies, with different curvature and output semantics.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+G = np.array([-4.,2.])
+H = np.array([2.,2.])
+regularizer = 1.
+leaf = -G/(H+regularizer)
+gain = .5*(np.sum(G*G/(H+regularizer))-G.sum()**2/(H.sum()+regularizer))
+np.testing.assert_allclose(leaf,[4/3,-2/3])
+np.testing.assert_allclose(gain,44/15)
+assert np.all(H+regularizer > 0)
+```
+
+**Code walkthrough.** The arrays are derivative sufficient statistics for a fixed two-child partition. Adding lambda regularizes curvature before division. The gain calculation subtracts the parent optimum from child optima under the same convention; it is the analytic core of a split evaluation, not a claimed clone of the full library.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Set child gradients, curvature and regularization; compute both leaf outputs.
+- Lines 6–9: Compare optimized parent and child contributions; check analytical outputs and positive curvature.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+`G` and `H` have shape (2,) here, one element per child. Division and squaring are elementwise; summing squared ratios is not the same as squaring the summed gradients. Compute the parent from summed G and H before division. If lambda is zero and H is zero, do not divide: the stationary formula requires positive effective curvature. The guided cell independently substitutes optimal leaf weights into the objective and checks the actual objective difference against the closed form.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+Runtime boundary: Optional native/framework environment: xgboost. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+from sklearn.datasets import load_iris
+from xgboost import XGBClassifier
+X, y = load_iris(return_X_y=True)
+model = XGBClassifier(n_estimators=12,max_depth=2,learning_rate=.1,tree_method='hist',objective='multi:softprob',eval_metric='mlogloss',random_state=7,n_jobs=1,verbosity=0).fit(X,y)
+np.testing.assert_allclose(model.predict_proba(X[:10]).sum(axis=1),1.,atol=1e-6)
+```
+
+**Runtime.** numpy, scikit-learn, xgboost. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Load numerical library, actual XGBoost and bundled Iris.
+- Lines 5–6: Fit a multiclass histogram classifier on the whole fixture; probability rows sum to one, not a held-out evaluation.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Check leaf optimum and compare fixed XGBoost round counts
+
+Verify derivative convention and leaf objective with hand-known gradients. Use one stratified development split for a small genuine multiclass comparison; report log loss and accuracy without selecting on final test.
+
+**Runtime.** matplotlib, numpy, scikit-learn, xgboost. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+Runtime boundary: Optional native/framework environment: xgboost. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import log_loss, accuracy_score
+from xgboost import XGBClassifier
+G=np.array([-4.,2.]);H=np.array([2.,2.]);lam=1.;gamma=0.
+def q(g,h,w): return g*w+.5*(h+lam)*w*w+gamma
+w=-G/(H+lam);parent=-G.sum()/(H.sum()+lam)
+gain=q(G.sum(),H.sum(),parent)-q(G,H,w).sum()
+np.testing.assert_allclose(gain,44/15);np.testing.assert_allclose(G+(H+lam)*w,0.)
+print(f'Parent weight={parent:.4f}; child weights={w.round(4).tolist()}; gain={gain:.6f}')
+X,y=load_iris(return_X_y=True)
+a,b=train_test_split(np.arange(len(y)),test_size=.3,stratify=y,random_state=7)
+assert not set(a)&set(b)
+rounds=[4,12,40];tr=[];va=[]
+for n in rounds:
+    model=XGBClassifier(n_estimators=n,max_depth=2,learning_rate=.1,tree_method='hist',objective='multi:softprob',eval_metric='mlogloss',reg_lambda=1.,gamma=0.,random_state=7,n_jobs=1,verbosity=0).fit(X[a],y[a])
+    p=model.predict_proba(X[b]);np.testing.assert_allclose(p.sum(axis=1),1.,atol=1e-6)
+    tr.append(log_loss(y[a],model.predict_proba(X[a])));va.append(log_loss(y[b],p))
+    print(f'{n:2d} rounds: train loss={tr[-1]:.4f}; development loss={va[-1]:.4f}; accuracy={accuracy_score(y[b],model.predict(X[b])):.3f}')
+fig,ax=plt.subplots(figsize=(6.5,4));ax.plot(rounds,tr,'o-',label='Train');ax.plot(rounds,va,'s--',label='Development');ax.set(xlabel='Boosting rounds',ylabel='Multiclass log loss',title='Fixed XGBoost round budgets');ax.legend();fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–6: Load the actual native estimator and metrics.
+- Lines 7–12: Evaluate optimized quadratics and verify stationary derivatives and gain independently.
+- Lines 13–16: Create disjoint stratified row indices and fixed round budgets.
+- Lines 17–21: Fit each budget on the same training rows, score the same development rows and normalize probabilities.
+- Lines 22–22: Plot both losses; rounds are discrete tested configurations.
+
+**Observed output in the recorded environment.**
+
+```text
+Parent weight=0.4000; child weights=[1.3333, -0.6667]; gain=2.933333
+ 4 rounds: train loss=0.6921; development loss=0.7407; accuracy=0.867
+12 rounds: train loss=0.3253; development loss=0.4209; accuracy=0.911
+40 rounds: train loss=0.0625; development loss=0.2758; accuracy=0.933
+```
+
+The exact analytical result is 44/15. The native multiclass run uses the library's own objective and curvature scheme; do not substitute the scalar toy curvature for that implementation. More rounds change the model's capacity, and development metrics may improve or worsen. To tune rounds, use inner folds or a distinct validation split and then evaluate an untouched test. This is an executed native CPU lab, not a browser or production speed benchmark.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Run genuine XGBoost on Iris development folds with controlled depth, learning rate and rounds. Record objective and derivative convention, avoid early-stopping selection on the final test, and compare equal-information baselines.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+The quadratic leaf calculation needs positive effective curvature; unsupported custom nonconvex Hessians require a justified policy. Match labels and objective output semantics.
+
+## Advantages
+Second-order regularized boosting is flexible and efficient.
+
+## Limitations
+Second-order regularized boosting is flexible and efficient; many interacting settings, leakage-prone selection and probability miscalibration remain possible. Library speed is not a promised benchmark on every dataset.
+
+## Common mistakes
+Avoid using input derivatives instead of margin derivatives, confusing curvature mass with row count, dropping the parent term or double-counting gamma, interpreting a scalar quadratic as exact multiclass training, and reporting the original in-sample smoke check as held-out accuracy.
+
+## Comparison with alternatives
+Second-order regularized boosting is flexible and efficient; many interacting settings, leakage-prone selection and probability miscalibration remain possible. Library speed is not a promised benchmark on every dataset. **Computational cost:** Depends on tree count, depth, features and histogram bins; candidate histogram scans are smaller than enumerating every raw threshold.
+
+## Coding exercises
+Set gamma to three for the toy split. Hint: Subtract it from 44/15. Answer: Gain becomes negative, so this split is rejected under a positive-gain rule.
+
+## Mathematical exercises
+What is the leaf output when G is zero and H plus lambda is positive? Hint: Use the stationary formula. Answer: Zero; there is no first-order pressure to move that leaf under the local quadratic.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: leaf with G=−6, H=2, lambda=2
+
+**Hint 1.** Use minus the gradient sum.
+
+**Hint 2.** Effective curvature is four.
+
+**Worked solution.** Weight=6/4=1.5. Optimized quadratic contribution with gamma zero is −36/(2×4)=−4.5.
+
+### 2. Calculation: increase gamma
+
+**Hint 1.** Use the original 44/15 gain with gamma zero.
+
+**Hint 2.** Each extra leaf costs gamma once.
+
+**Worked solution.** At gamma=2, gain=14/15, positive. At gamma=3, gain=−1/15, negative. This changes split eligibility without changing the stationary weights for a fixed partition.
+
+### 3. Engineering: binary objective and missing values
+
+**Hint 1.** Distinguish raw margins from probabilities.
+
+**Hint 2.** Fit missing routes and tuning on development only.
+
+**Worked solution.** At margin zero, p=.5, so gradients for labels 1 and 0 are −.5 and .5, both Hessians .25. A shared leaf has G=0 and no first-order correction. Learn default split routes using training rows, test whether missingness distribution shifts, and validate probabilities separately.
+
+## Quiz with answer explanations
+Does the derivative-statistic example implement the entire XGBoost engine?
+
+A: Yes
+
+B: No
+
+Answer: B. It derives and executes the core leaf/gain calculation; the separate actual library run supplies the full training implementation.
+
+## Real-world mini-project
+Run genuine XGBoost on Iris development folds with controlled depth, learning rate and rounds. Record objective and derivative convention, avoid early-stopping selection on the final test, and compare equal-information baselines. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does the derivative-statistic example implement the entire XGBoost engine? Answer: It derives and executes the core leaf/gain calculation; the separate actual library run supplies the full training implementation. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+XGBoost fits regularized boosted trees using gradient and curvature information. Its leaf and split formulas come from a second-order approximation, while production engineering handles bins, sparsity and missing directions. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Compute derivatives at current margins, aggregate by leaf, minimize regularized local quadratic, compare split gains, scale selected tree output, repeat. Tune and validate only under allowed information boundaries.
+
+## Further reading
+- [Primary documentation](https://xgboost.readthedocs.io/en/stable/tutorials/model.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Runtime boundary: Optional native/framework environment: xgboost. Retained as a labelled optional demonstration, not a portable core execution claim.
+
+```python optional-runtime
+import numpy as np
+from sklearn.datasets import load_iris
+from xgboost import XGBClassifier
+X, y = load_iris(return_X_y=True)
+model = XGBClassifier(n_estimators=12,max_depth=2,learning_rate=.1,tree_method='hist',objective='multi:softprob',eval_metric='mlogloss',random_state=7,n_jobs=1,verbosity=0).fit(X,y)
+np.testing.assert_allclose(model.predict_proba(X[:10]).sum(axis=1),1.,atol=1e-6)
+```

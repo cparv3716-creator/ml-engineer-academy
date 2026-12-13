@@ -1,0 +1,302 @@
+---
+id: data-tools-pivot-tables-and-datetime-operations
+title: "Pivot tables and datetime operations"
+status: published
+---
+
+Required lesson IDs: `data-tools-groupby-apply-and-transform`.
+
+# Pivot tables and datetime operations
+
+A table of study sessions has one row per event, but a report may need one row per day and one column per cohort. Reshaping is easy when each row-column combination is unique; when several sessions occur in the same cohort and day, you must decide how to combine them. A second challenge is defining what a day means when timestamps originate in different time zones.
+
+## Learning objectives
+
+- Explain the distinction between long and wide data and between `pivot` and `pivot_table`.
+- Aggregate repeated keys with an explicit statistic and distinguish missing combinations from zero.
+- Parse dates and timestamps with an explicit invalid-value policy.
+- Distinguish timezone localization from conversion and UTC days from local days.
+- Use resampling and time-aware features without introducing future information.
+
+Prerequisites: DataFrames, GroupBy and aggregation. Examples require pandas; Python's standard `datetime` provides a transparent time conversion reference. The time zone examples use ISO timestamps and the Asia/Kolkata zone, not the learner's current location.
+
+## 1. Long data and wide data
+
+| Cohort | Day | Minutes |
+|---|---|---:|
+| A | Mon | 10 |
+| A | Mon | 20 |
+| B | Tue | 40 |
+
+Long data records each observation in its own row. A wide report creates one row per cohort and one column per day. The A/Mon cell must combine 10 and 20; the sum is 30, while the mean is 15. The correct choice depends on whether the question asks for total time or average session duration.
+
+```text
+long rows          split by (cohort,day)    wide sum
+A Mon 10           (A,Mon): 10+20           Mon   Tue
+A Mon 20   ----->  (B,Tue): 40       ---->  A 30    ?
+B Tue 40                                    B  ?   40
+```
+
+The question marks mean no observed key combination, not necessarily measured zero. With complete event logging, absence of an event might legitimately imply zero total activity. With incomplete logging, it may instead mean unknown. State that policy before filling cells.
+
+For a cohort $g$ and day $d$, let $I_{gd}$ denote the rows belonging to that combination with known durations. The total is $S_{gd}=\sum_{i\in I_{gd}}x_i$ where $x_i$ is minutes. The observed mean is $S_{gd}/|I_{gd}|$ when the count is positive. For A/Mon, $S=10+20=30$ and count 2 gives mean $30/2=15$. The pivot does not create additional measurements; it changes their reporting coordinates.
+
+## 2. Pivot versus pivot_table
+
+```python
+import pandas as pd
+df = pd.DataFrame({'cohort':['A','A','B'],'day':['Mon','Mon','Tue'], 'minutes':[10,20,40]})
+try:
+    df.pivot(index='cohort',columns='day',values='minutes')
+except ValueError:
+    print('duplicate cohort-day pairs rejected by pivot')
+sums = df.pivot_table(index='cohort',columns='day',values='minutes',aggfunc='sum')
+means = df.pivot_table(index='cohort',columns='day',values='minutes',aggfunc='mean')
+print(sums.to_string())
+print(means.to_string())
+```
+
+Expected output:
+
+```text
+duplicate cohort-day pairs rejected by pivot
+day      Mon   Tue
+cohort            
+A       30.0   NaN
+B        NaN  40.0
+day      Mon   Tue
+cohort            
+A       15.0   NaN
+B        NaN  40.0
+```
+
+`pivot` requires unique index/column combinations and rejects the repeated A/Mon key. `pivot_table` groups the repeated combinations then aggregates using the stated function. Its default aggregation is mean, but explicitly select `aggfunc` to make the purpose clear. For groups whose rows all have missing values, a default sum can report zero; use a missing-aware aggregation such as `lambda s: s.sum(min_count=1)` and verify output policies. `fill_value=0` is a transformation of the result, not a proof that absence means zero.
+
+The reverse operation, `melt`, turns named wide columns into a long representation. It cannot recover individual events that were aggregated away. Here is a lossless reshape for already unique data:
+
+```python
+import pandas as pd
+df = pd.DataFrame({'id':['A','B'],'Mon':[30,10],'Tue':[20,40]})
+long = df.melt(id_vars='id',var_name='day',value_name='minutes')
+print(long.to_string(index=False))
+wide = long.pivot(index='id',columns='day',values='minutes').reset_index()
+print(wide.to_string(index=False))
+```
+
+Expected output:
+
+```text
+id day  minutes
+ A Mon       30
+ B Mon       10
+ A Tue       20
+ B Tue       40
+id  Mon  Tue
+ A   30   20
+ B   10   40
+```
+
+The two original day columns become a single `day` key plus a value column; the four rows contain the same four measurements. Pivoting returns two columns because each ID/day key is unique. Wide formats help dashboards; long formats often simplify filtering, grouped statistics and plotting.
+
+## 3. Parse timestamps and report failures
+
+A timestamp represents an instant or a local civil time, depending on whether a timezone or UTC offset is known. `pd.to_datetime` converts strings to datetime-like values. `errors='raise'` rejects invalid input, while `errors='coerce'` creates `NaT` for failures. If coercing, count and report those failures instead of silently discarding records. Use explicit formats for ambiguous date strings such as 01/02/2026.
+
+```python
+import pandas as pd
+frame = pd.DataFrame({'raw':['2026-01-01','bad','2026-01-01'],'x':[2,99,3]})
+frame['time'] = pd.to_datetime(frame.raw,format='%Y-%m-%d',errors='coerce')
+print(frame.to_string(index=False))
+print('failed:', int(frame.time.isna().sum()))
+print(frame.dropna(subset=['time']).groupby('time').x.sum().tolist())
+```
+
+Expected output:
+
+```text
+       raw  x       time
+2026-01-01  2 2026-01-01
+       bad 99        NaT
+2026-01-01  3 2026-01-01
+failed: 1
+[5]
+```
+
+The invalid record with value 99 is excluded from this day-based report, not silently repaired. The two valid measurements sum to 5. Save the invalid raw string and its record identifier for remediation. A date-only value lacks a time-of-day and timezone; do not invent those details without a domain rule.
+
+## 4. Timezone conversion versus localization
+
+At 23:30 UTC on January 1, adding the India offset of 5 hours 30 minutes gives 05:00 local time on January 2. The calendar date changes, but the instant is the same.
+
+```text
+UTC:       Jan 01 23:30 ---- same instant ---- Jan 02 05:00  IST
+UTC group: Jan 01                              local group: Jan 02
+```
+
+```python
+from datetime import datetime, timezone, timedelta
+utc = datetime(2026,1,1,23,30,tzinfo=timezone.utc)
+local = utc.astimezone(timezone(timedelta(hours=5,minutes=30)))
+print(utc.isoformat(), local.isoformat())
+print(utc == local)
+```
+
+Expected output:
+
+```text
+2026-01-01T23:30:00+00:00 2026-01-02T05:00:00+05:30
+True
+```
+
+The arithmetic crosses midnight because 23:30+05:30 is 29:00, or 05:00 on the next day. `astimezone` changes representation of the same aware timestamp. Pandas has similar operations:
+
+```python
+import pandas as pd
+s = pd.to_datetime(pd.Series(['2026-01-01T23:30:00Z','bad']),utc=True,errors='coerce')
+local = s.dt.tz_convert('Asia/Kolkata')
+print(s.iloc[0].isoformat(), local.iloc[0].isoformat())
+print(s.iloc[0].day, local.iloc[0].day, int(s.isna().sum()))
+naive = pd.Series(pd.to_datetime(['2026-01-02 05:00:00']))
+aware = naive.dt.tz_localize('Asia/Kolkata')
+print(aware.dt.tz_convert('UTC').iloc[0].isoformat())
+```
+
+Expected output:
+
+```text
+2026-01-01T23:30:00+00:00 2026-01-02T05:00:00+05:30
+1 2 1
+2026-01-01T23:30:00+00:00
+```
+
+`utc=True` is appropriate here because the inputs explicitly indicate UTC. Applying it to naive strings interprets them as UTC, which can be wrong when they actually represent local wall time. `tz_localize` assigns a timezone to naive civil times without first shifting the displayed clock; `tz_convert` changes the zone of an aware instant. In daylight-saving zones, some civil times are ambiguous or nonexistent; use explicit `ambiguous` and `nonexistent` policies and do not silently invent timestamps. For calendar reporting, convert to the intended zone before extracting `.dt.date`, `.dt.day` or flooring time intervals.
+
+## 5. Resampling and point-in-time features
+
+Resampling bins observations into time intervals and applies an aggregation. A `DatetimeIndex` or a datetime-like `on` column supplies the time coordinate. Choose frequency, boundaries, label convention and timezone. Here we aggregate daily totals; a day with no known value remains missing under `min_count=1`.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'time':pd.to_datetime(['2026-01-01','2026-01-01','2026-01-03']),
+                   'x':[1,2,4]})
+daily = df.resample('D',on='time').x.sum(min_count=1)
+print(daily.to_string())
+print(daily.notna().tolist())
+print(daily.shift(1).to_string())
+```
+
+Expected output:
+
+```text
+time
+2026-01-01    3.0
+2026-01-02    NaN
+2026-01-03    4.0
+Freq: D
+[True, False, True]
+time
+2026-01-01    NaN
+2026-01-02    3.0
+2026-01-03    NaN
+Freq: D
+```
+
+The daily series has three dates, including a missing January 2 bin. `shift(1)` moves values by one row and creates a past-day feature; it does not fill the missing previous day for January 3. Use a regular calendar before interpreting row shifts as elapsed days. In a predictive pipeline, ensure the aggregate for a day is complete and available before using it to predict a later event. A centered rolling window may include future observations, and backfilled events may be unavailable at the prediction cutoff.
+
+## 6. Practice and worked solutions
+
+**Conceptual.** Can `pivot` combine multiple rows with the same row and column key? No. It requires uniqueness. `pivot_table` combines repeated keys according to an explicit aggregation.
+
+**Numerical.** A cohort has 10,20,30 minutes on Monday and 40 on Tuesday. Monday total is 60 and mean 20; Tuesday total and mean both 40. The overall session mean is $(60+40)/4=25$, not the mean of the two daily means 30 unless days are the intended equal-weight units.
+
+**Coding.** Produce daily counts of observed readings, keeping an unobserved day. Hint: use `resample` and count. Solution:
+
+```python
+import pandas as pd
+df = pd.DataFrame({'date':pd.to_datetime(['2026-01-01','2026-01-03','2026-01-03']),
+                   'reading':[2.,4.,None]})
+counts = df.resample('D',on='date').reading.count()
+print(counts.tolist())
+print(df.resample('D',on='date').reading.sum(min_count=1).tolist())
+```
+
+Expected output:
+
+```text
+[1, 0, 1]
+[2.0, nan, 4.0]
+```
+
+The middle day has zero observed readings but its total is unknown rather than a measured zero. January 3 has two event rows but only one known reading.
+
+**Debugging.** A report places a 23:30 UTC event on the wrong local date. Solution: parse the timestamp as aware UTC, convert to the reporting timezone, then extract the date. Do not extract the UTC date first or assign a new local timezone to an already-aware timestamp.
+
+**Applied mini-project.** Construct the A/Mon and B/Tue pivot from Section 2, report total and mean with counts, retain missing cells, and document the timezone if days come from timestamps. Add the UTC-to-IST boundary case and validate that its local date is January 2. Use past-only daily features for a future prediction.
+
+**Interview.** Why can't a pivoted total table reconstruct the raw events? Aggregation compresses several values into one statistic. Many event sequences can have the same sum; preserve the original long table for detailed audit.
+
+## Revision and references
+
+Choose the row and column keys, statistic, missing-cell meaning and calendar boundary before reshaping. Parse timestamps explicitly, separate invalid records, localize naive civil time and convert aware instants. Resample on a stated frequency; ensure predictive time features were available at the cutoff.
+
+- [Pandas reshaping guide](https://pandas.pydata.org/docs/user_guide/reshaping.html)
+- [Pandas time series](https://pandas.pydata.org/docs/user_guide/timeseries.html)
+- [Pandas to_datetime](https://pandas.pydata.org/docs/reference/api/pandas.to_datetime.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-pivot-tables-and-datetime-operations-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+10+20=30 for the observed A/Monday combination. At UTC 23:30, adding 5 hours 30 minutes produces local 05:00 the next day, changing the calendar grouping but not the instant. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+10+20=30 for the observed A/Monday combination. At UTC 23:30, adding 5 hours 30 minutes produces local 05:00 the next day, changing the calendar grouping but not the instant.
+
+### Guided teaching lab
+
+A/Mon contains ten and twenty, so sum aggregation gives thirty. A/Tue has no observation and stays missing, distinct from a measured zero. The valid timestamp 23:30 UTC on January first becomes 05:00 on January second in Asia/Kolkata; the other timestamp is invalid. Daily values one and two sum to three, then the next day has four.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+data = pd.DataFrame({"cohort":["A","A","B"],"day":["Mon","Mon","Tue"],"minutes":[10,20,40]})
+table = data.pivot_table(index="cohort", columns="day", values="minutes", aggfunc="sum")
+assert table.loc["A","Mon"] == 30
+assert pd.isna(table.loc["A","Tue"])
+try: data.pivot(index="cohort", columns="day", values="minutes")
+except ValueError: pass
+else: raise AssertionError("duplicate pivot keys accepted")
+```
+
+```python
+import pandas as pd
+times = pd.to_datetime(pd.Series(["2026-01-01T23:30:00Z","bad"]), utc=True, errors="coerce")
+assert times.isna().tolist() == [False,True]
+local = times.dt.tz_convert("Asia/Kolkata")
+assert local.iloc[0].day == 2 and times.iloc[0].day == 1
+data = pd.DataFrame({"time":pd.to_datetime(["2026-01-01","2026-01-01","2026-01-02"]),"x":[1,2,4]})
+daily = data.resample("D", on="time")["x"].sum()
+assert daily.tolist() == [3,4]
+```
+
+```python
+import pandas as pd
+frame = pd.DataFrame({"raw":["2026-01-01","bad","2026-01-01"],"x":[2,99,3]})
+frame["time"] = pd.to_datetime(frame["raw"], errors="coerce")
+assert frame["time"].isna().sum() == 1
+assert frame.dropna(subset=["time"]).groupby("time")["x"].sum().tolist() == [5]
+```

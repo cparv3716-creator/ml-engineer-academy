@@ -1,129 +1,284 @@
 ---
 id: deep-learning-attention
-title: "Attention: queries, keys, values and masks"
+title: "Attention"
 status: published
 ---
 
-# Attention: queries, keys, values and masks
-
-## Introduction
-Attention constructs an output by weighting a collection of value vectors. A query determines what information is requested, keys determine matching scores and values carry the information returned. We compute one exact weighted lookup before introducing masks and multiple queries.
-
-## Learning objectives
-- `deep-learning-attention-apply`: derive scaled dot-product attention, compute its output and enforce a causal or padding mask.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Attention
 
-## Why the concept exists
-A fixed-size recurrent summary can become an information bottleneck. Attention lets each query retrieve a mixture of selected representations directly, rather than requiring all useful information to survive in one state.
+## 1. Matching is different from retrieving
 
-## Real-world motivation
-A translation decoder can retrieve relevant source-word representations. In self-attention, every token can request information from other permitted tokens. Retrieval weights describe an internal computation, not necessarily a faithful explanation of a model decision.
+Imagine asking a translation system which source words matter when generating the next target word. A recurrent state compresses all previous inputs into a fixed width; attention instead constructs a fresh, content-dependent mixture of permitted representations for each request. A query describes what information is sought, keys describe how available items match, and values contain the actual content to return. The analogy is useful, but these are learned numeric vectors, not literal database field names or necessarily human-interpretable concepts.
 
-## Intuitive explanation
-A query is a search request, keys are index descriptions and values are stored payloads. Softmax turns matching scores into a distribution, and the answer is a weighted blend rather than a hard single-item selection.
+Attention is a differentiable weighted lookup. It is not a search engine, guarantee of factual correctness or proof of why a model makes a decision. Review vector dot products, matrices, dense layers and softmax first.
 
-## Detailed theory
-Queries and keys must have the same feature width for dot products; values may have a different width. Self-attention obtains Q,K,V from the same sequence, while cross-attention uses different query and source representations. Under approximately independent unit-variance query/key coordinates, dot-product variance grows with key width, motivating division by its square root. A mask excludes disallowed positions before normalization. Every query needs at least one legal key; an entirely masked row has no defined probability distribution. Multihead attention repeats learned projections to allow distinct matching patterns before combining outputs.
+## 2. Scaled dot-product attention
 
-## Mathematical formulation
-$A=\operatorname{softmax}(QK^T/\sqrt{d_k}+M)$ and $O=AV$. Softmax normalizes each query row over keys. The additive mask M is zero for allowed matches and negative infinity for excluded matches.
+Let $T_q$ be the number of query positions, $T_k$ the number of key/value positions, $d_k>0$ the query/key feature width and $d_v$ the value feature width. Use row matrices $Q\in\mathbb R^{T_q\times d_k}$, $K\in\mathbb R^{T_k\times d_k}$, $V\in\mathbb R^{T_k\times d_v}$. Each key has exactly one corresponding value row. The matching score between query $i$ and key $j$ is
 
-## Explanation of every symbol
-Q has one query per row, K one key per row and V one value per row. $d_k$ is query/key width. A contains nonnegative row-normalized weights; O contains retrieved output vectors. M has query-by-key shape. The superscript T transposes keys so each query compares with every key.
+$$
+s_{ij}=\frac{q_i\cdot k_j}{\sqrt{d_k}}=\frac{\sum_{r=1}^{d_k}Q_{ir}K_{jr}}{\sqrt{d_k}}.
+$$
 
-## Step-by-step derivation
-Compute each query-key dot product, scale it by $1/\sqrt{d_k}$, add the mask and apply stable row-wise softmax. Multiplying A by V forms weighted sums. If q and k coordinates are independent with unit variance, each product has variance one and the sum of $d_k$ products has variance $d_k$; scaling approximately restores unit variance.
+The dot product grows with aligned components; it is not cosine similarity unless vectors have a suitable normalization. Add a mask $M\in\mathbb R^{T_q\times T_k}$ whose allowed entries are zero and forbidden entries negative infinity. The weights and output are
 
-## Solved numerical example
-Take one scalar query q=1, keys [0,log(3)] and values [10,20]. The exponentiated scores are [1,3], so weights are [0.25,0.75] and output=17.5. If the second key is masked, the only allowed weight is one and output becomes 10.
+$$
+a_{ij}=\frac{\exp(s_{ij}+M_{ij})}{\sum_{l=1}^{T_k}\exp(s_{il}+M_{il})},\qquad o_i=\sum_{j=1}^{T_k}a_{ij}v_j.
+$$
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+Every query must have at least one allowed key, with finite legal logits. An entirely masked row does not define a probability distribution; reject it or implement a separately specified safe convention. Each row of $A=(a_{ij})$ sums to one and has nonnegative entries. Hence for a single head $o_i$ is a convex combination of supplied values; an output projection, dropout in training, or subsequent residual layer can change this property of the full block.
+
+$$
+S=QK^T/\sqrt{d_k},\quad A=\operatorname{softmax}_{keys}(S+M),\quad O=AV.
+$$
+
+```text
+Q: (Tq,dk)   K transpose: (dk,Tk)
+        matrix multiply / sqrt(dk)
+                 S: (Tq,Tk)
+        add mask; row-wise softmax
+                 A: (Tq,Tk)     V: (Tk,dv)
+                    matrix multiply
+                 O: (Tq,dv)
+```
+
+### Why divide by the square root?
+
+As a simplified initialization argument, assume coordinates of query and key are independent, zero mean and unit variance, and the coordinate products are mutually independent. Let $Z_r=q_rk_r$. Independence gives $E[Z_r]=0$ and $E[Z_r^2]=E[q_r^2]E[k_r^2]=1$. Therefore $\operatorname{Var}(Z_r)=1$. For raw score $S_0=\sum_rZ_r$,
+
+$$
+\operatorname{Var}(S_0)=\sum_{r=1}^{d_k}\operatorname{Var}(Z_r)=d_k,\qquad\operatorname{Var}(S_0/\sqrt{d_k})=1.
+$$
+
+At key width 64 the raw standard deviation is eight, so dividing by eight restores unit scale under these assumptions. Large logits may make softmax concentrate almost entirely on one item, shrinking many gradients. Learned queries and keys need not meet the independence or variance assumptions; scaling is a useful heuristic, not a claim that all trained scores have variance one.
+
+## 3. Worked examples
+
+Original scalar fixture: query $q=1$, keys $(0,\log3)$ and values $(10,20)$, all one-dimensional. Scaling is by one. Exponentials of scores $(0,\log3)$ are $(1,3)$, hence weights $(1/4,3/4)$.
+
+$$
+o=\tfrac14(10)+\tfrac34(20)=17.5.
+$$
+
+Mask the second key: weights $(1,0)$ and output 10. Swap the values but keep keys: weights stay $(0.25,0.75)$ and output becomes $0.25(20)+0.75(10)=12.5$. This separates matching from returned content.
+
+For a two-dimensional fixture, let query $(1,0)$, keys $(\sqrt2,0),(0,\sqrt2)$ and values $(2,4),(6,0)$. Dot products $(\sqrt2,0)$ become scaled scores $(1,0)$. First weight $e/(e+1)\approx0.731059$, second $1/(e+1)\approx0.268941$. Output coordinates are $2(0.731059)+6(0.268941)\approx3.075766$ and $4(0.731059)\approx2.924234$. Output width equals value width, not necessarily query width.
+
+### Pure Python: stable, masked weighted lookup
+
+This implements one query and arbitrary equal-width keys/values using standard library `math`. Stable softmax subtracts the maximum legal score, which does not change ratios and avoids exponentiating a large positive number. A Boolean `allowed` list uses True for legal positions in *this* function.
 
 ```python
 import math
-scores=[0.,math.log(3.)]; e=[math.exp(s) for s in scores]
-a=[v/sum(e) for v in e]; out=sum(w*v for w,v in zip(a,[10.,20.]))
-assert abs(a[1]-.75)<1e-12 and abs(out-17.5)<1e-12
+def lookup(q,keys,values,allowed):
+    if not q or len(keys)!=len(values) or len(keys)!=len(allowed):raise ValueError('shape mismatch')
+    if not any(allowed):raise ValueError('all keys masked')
+    if any(len(k)!=len(q) for k in keys) or any(len(v)!=len(values[0]) for v in values):raise ValueError('width mismatch')
+    scores=[sum(x*y for x,y in zip(q,k))/math.sqrt(len(q)) for k in keys]
+    m=max(s for s,ok in zip(scores,allowed) if ok)
+    e=[math.exp(s-m) if ok else 0. for s,ok in zip(scores,allowed)]
+    a=[v/sum(e) for v in e]
+    out=[sum(w*v[j] for w,v in zip(a,values)) for j in range(len(values[0]))]
+    return a,out
+for allowed in ([True,True],[True,False]):
+    a,o=lookup([1.],[[0.],[math.log(3.)]],[[10.],[20.]],allowed)
+    print('weights',[round(v,6) for v in a],'output',o)
+print('two-dimensional',[[round(v,6) for v in seq] for seq in lookup([1.,0.],[[math.sqrt(2),0.],[0.,math.sqrt(2)]],[[2.,4.],[6.,0.]],[True,True])])
+try:lookup([1.],[[0.]],[[1.]],[False])
+except ValueError as exc:print('intentional rejection:',exc)
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output (verified locally):**
+
+    weights [0.25, 0.75] output [17.5]
+    weights [1.0, 0.0] output [10.0]
+    two-dimensional [[0.731059, 0.268941], [3.075766, 2.924234]]
+    intentional rejection: all keys masked
+
+Illegal entries contribute zero to the numerator *and* denominator. The caught error is a deliberate demonstration, not a failed run. Masking after normalization without renormalization generally leaves legal weights summing to less than one.
+
+## 4. Self-attention, cross-attention and masks
+
+For self-attention, queries, keys and values are learned projections of the same token matrix $X$ (width $d$): $Q=XW_Q$, $K=XW_K$, $V=XW_V$. For cross-attention, query input comes from a different sequence than key/value input. Example: a decoder target representation queries encoder source representations. Query count need not equal key count, and the two sequences may have different input widths before projection.
+
+A causal self-attention mask allows key $j$ only when $j\le i$ (including current position). In next-token training, position $i$ predicts token $i+1$, so access to current input token is valid but access to later tokens leaks targets. A padding mask excludes keys that do not correspond to valid sequence content. Query padding may additionally require ignoring outputs/loss. Combine masks by intersecting allowed pairs. Ensure every supervised query has at least one allowed key; right-padded causal sequences with a nonempty prefix are a simple starting point. Never assume Boolean mask polarity is shared by all library functions.
+
+### NumPy: actual masked weights and visualization
+
+Here three query/key vectors have width two, and the values have width one. The third token is padding. We calculate two masks: causal alone and causal intersected with padding keys. For the padded query row we still compute an output because keys 0 and 1 are legal; downstream code must ignore its target. The heatmaps show actual weights and annotated row/column indices. NumPy and Matplotlib are required.
 
 ```python
 import numpy as np
-Q=np.array([[1.]]); K=np.array([[0.],[np.log(3.)]]); V=np.array([[10.],[20.]])
-s=Q@K.T; e=np.exp(s-s.max(axis=1,keepdims=True)); A=e/e.sum(axis=1,keepdims=True)
-np.testing.assert_allclose(A@V,[[17.5]])
-masked=np.array([[0.,-np.inf]]); e=np.exp(masked)
-np.testing.assert_allclose(e/e.sum(axis=1,keepdims=True),[[1.,0.]])
+import matplotlib.pyplot as plt
+Q=np.array([[1.,0.],[0.,1.],[1.,1.]])
+K=Q.copy();V=np.array([[10.],[20.],[99.]])
+causal=np.tril(np.ones((3,3),dtype=bool));pad=np.array([True,True,False])
+def attend(Q,K,V,allowed):
+    if not allowed.any(axis=-1).all():raise ValueError('all-masked query')
+    s=Q@K.T/np.sqrt(Q.shape[-1]);s=np.where(allowed,s,-np.inf)
+    e=np.exp(s-s.max(axis=-1,keepdims=True));A=e/e.sum(axis=-1,keepdims=True)
+    return A,A@V
+fig,ax=plt.subplots(1,2,figsize=(7,3),layout='constrained')
+for a,mask,title in zip(ax,[causal,causal&pad[None,:]],['Causal only','Causal + padding keys']):
+    weights,out=attend(Q,K,V,mask)
+    print(title,'weights',np.round(weights,4).tolist(),'output',np.round(out[:,0],4).tolist())
+    assert np.allclose(weights.sum(axis=-1),1.) and (weights[~mask]==0).all()
+    im=a.imshow(weights,vmin=0,vmax=1,cmap='Blues');a.set_title(title);a.set_xlabel('key');a.set_ylabel('query')
+    for i,j in np.ndindex(weights.shape):a.text(j,i,f'{weights[i,j]:.2f}',ha='center',va='center',color='white' if weights[i,j]>.6 else 'black')
+fig.colorbar(im,ax=ax,shrink=.7);plt.show()
 ```
 
-## Professional library implementation
-PyTorch scaled_dot_product_attention handles scaling internally. Use explicit additive masks when avoiding API-specific Boolean-mask conventions.
+**Expected output (verified locally):**
 
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+    Causal only weights [[1.0, 0.0, 0.0], [0.3302, 0.6698, 0.0], [0.2483, 0.2483, 0.5035]] output [10.0, 16.6976, 57.2931]
+    Causal + padding keys weights [[1.0, 0.0, 0.0], [0.3302, 0.6698, 0.0], [0.5, 0.5, 0.0]] output [10.0, 16.6976, 15.0]
 
-```python optional
-import torch, math
-q=torch.tensor([[[[1.]]]])
-k=torch.tensor([[[[0.],[math.log(3.)]]]])
-v=torch.tensor([[[[10.],[20.]]]])
-out=torch.nn.functional.scaled_dot_product_attention(q,k,v,dropout_p=0.)
-assert torch.allclose(out,torch.tensor([[[[17.5]]]]))
+Notice the first row is exactly $(1,0,0)$; it cannot read future positions. Second row has only two permitted positions. Third-row padding value 99 disappears when padding keys are masked. The rows for real queries are unchanged by adding this padding mask because causality already excludes that later key. In a noncausal encoder, padding masks would affect earlier real queries as well.
+
+## 5. Multi-head attention and learning
+
+Let model width $d$ be divisible by number of heads $H$ in a standard equal-head construction, with $d_h=d/H$. Learn separate projections per head $h$: $W_Q^{(h)},W_K^{(h)},W_V^{(h)}\in\mathbb R^{d\times d_h}$ for self-attention. Each computes a separate score matrix and retrieves vectors. Concatenate head outputs along feature axis then project back:
+
+$$
+O=\operatorname{Concat}(O^{(1)},\ldots,O^{(H)})W_O,
+$$
+
+where $W_O\in\mathbb R^{d\times d}$. A typical batch implementation stores query/key/value tensors as $(B,H,T,d_h)$ and weights as $(B,H,T_q,T_k)$. Heads do not partition token positions; every head can compare all legal positions using different projections. Learned head roles need not have a clean human interpretation.
+
+Attention is trainable because operations on legal entries are differentiable. For one query with upstream row gradient $g=\partial L/\partial o$, derivative with respect to value row is $\partial L/\partial v_j=a_jg$, and with respect to weight $\partial L/\partial a_j=g\cdot v_j$. Softmax derivative gives the score gradient
+
+$$
+\begin{aligned}\frac{\partial L}{\partial s_j}&=\sum_l(g\cdot v_l)a_l(\mathbf1_{l=j}-a_j)\\&=a_j\,g\cdot(v_j-o).\end{aligned}
+$$
+
+Here $\mathbf1_{l=j}$ is one for the indicated equality, zero otherwise. For scalar original output and $g=1$, gradients are $0.25(10-17.5)=-1.875$ and $0.75(20-17.5)=1.875$. Their sum is zero, consistent with invariance to adding a constant to all scores. For forbidden positions, weights and score gradients are zero under the fixed mask. Backpropagation through the scaled dot products and projections learns Q/K/V representations. Attention weights alone are not reliable causal explanations.
+
+### PyTorch CPU: verify original example and gradient
+
+Native `scaled_dot_product_attention` includes scaling internally. The additive mask avoids confusion with API-specific Boolean semantics; dropout is explicitly zero. Input is $(B,H,T,d_k)$, not a flattened token matrix. No pretrained model or GPU is required.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch,math
+from torch.nn.functional import scaled_dot_product_attention as sdpa
+q=torch.tensor([[[[1.]]]],dtype=torch.double)
+k=torch.tensor([[[[0.],[math.log(3.)]]]],dtype=torch.double,requires_grad=True)
+v=torch.tensor([[[[10.],[20.]]]],dtype=torch.double,requires_grad=True)
+y=sdpa(q,k,v,dropout_p=0.);y.sum().backward()
+print('output',round(y.item(),6),'score/key gradients',k.grad.flatten().tolist())
+print('value gradients',v.grad.flatten().tolist())
+mask=torch.tensor([[0.,float('-inf')]],dtype=torch.double)
+print('masked output',sdpa(q,k,v,attn_mask=mask,dropout_p=0.).item())
+assert torch.allclose(k.grad.flatten(),torch.tensor([-1.875,1.875],dtype=torch.double))
 ```
 
-## Output interpretation
-The output is a convex combination of the supplied value vectors for this single-head operation. Learned output projections and later residual layers can change that property for the full block.
+**Expected output (verified locally):**
 
-## Visualization
-```text
-queries x keys -> scaled scores + mask -> row softmax -> weighted values
-```
+    output 17.5 score/key gradients [-1.875, 1.8750000000000002]
+    value gradients [0.25, 0.7500000000000001]
+    masked output 10.0
 
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+With scalar query one and key width one, key gradients equal the score gradients in the derivation. This special equality would not generally hold for vector keys.
 
-## Practical implications
-Test masks with tiny hand-computable examples, including padding and causal boundaries. Inspect memory as sequence length grows: dense score storage scales with query count times key count.
+## 6. Costs, engineering and exercises
 
-## Assumptions
+Dense score count is $BHT_qT_k$. Query/key products and weighted retrieval cost on the order of $BHT_qT_k(d_k+d_v)$ arithmetic operations, not counting projections. Fused attention implementations may avoid storing the entire score matrix while preserving the mathematical computation; do not equate score count with exact device memory. Causal masking restricts information but does not automatically eliminate all forbidden computations in a naive dense implementation. Test masks with hand-computable fixtures before scaling. Track query/key lengths, dtype, dropout, available context, and memory. An RNN compresses history sequentially; convolution uses fixed local neighborhoods; attention enables data-dependent communication across permitted positions.
+
+**1. Numeric retrieval.** Scores $(0,\log2,\log3)$, values $(4,7,10)$, all allowed. **Solution:** exponentials $(1,2,3)$, weights $(1/6,2/6,3/6)$, output $(4+14+30)/6=8$. Mask middle key: output $(4+30)/4=8.5$.
+
+**2. Shapes.** Four queries, six keys, $d_k=8,d_v=5$. **Solution:** Q $(4,8)$, K $(6,8)$, V $(6,5)$, score and weight $(4,6)$, output $(4,5)$. Softmax axis is keys (last axis). In a batch preserve batch/head dimensions.
+
+**3. Causal leakage.** A length-four causal mask has which legal keys at query index 2? **Solution:** indices 0,1,2; key 3 forbidden. If each input position predicts its own token rather than the next one, reading the current token may leak the answer; align targets appropriately.
+
+**4. Gradient.** In the original fixture replace values with $(20,10)$ and upstream gradient one. **Solution:** output 12.5; score gradients $0.25(20-12.5)=1.875$ and $0.75(10-12.5)=-1.875$. Key matching unchanged; gradient changes with returned content.
+
+**5. Memory.** Eight heads, one sequence of length 1024, a naive dense float32 score array: $8\cdot1024^2\cdot4=33{,}554{,}432$ bytes = 32 MiB, excluding every other buffer. At 2048 lengths it is 128 MiB. Efficient kernels may allocate differently.
+
+**6. Debugging lab.** The supplied NumPy function receives a fully false row; why reject? **Solution:** max legal value is undefined and softmax normalization would divide by zero or generate NaNs. Ensure nonempty allowed key sets, or explicitly skip/zero invalid query outputs according to the production contract; do not hide NaNs and silently learn from them.
+
+**Interview:** Why scale scores? To control their variance under simple initialization assumptions. Why separate keys and values? Matching and content may need different representations. What is multi-head attention? Parallel learned projections and weighted lookups, then concatenation and projection. What do causal and padding masks prevent? Access to future information or invalid tokens, respectively.
+
+**Revision:** track dimensions and mask polarity, normalize over keys, test row sums, and distinguish attention mechanics from model reasoning or factuality.
+
+## References
+
+- [Attention Is All You Need](https://arxiv.org/abs/1706.03762)
+- [PyTorch scaled dot-product attention](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-attention-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Compute each query-key dot product, scale it by $1/\sqrt{d_k}$, add the mask and apply stable row-wise softmax. Multiplying A by V forms weighted sums. If q and k coordinates are independent with unit variance, each product has variance one and the sum of $d_k$ products has variance $d_k$; scaling approximately restores unit variance.
+
+### Guided mathematical steps
+
+**Step 1.** q and k_j are query/key vectors with shared width d_k; here d_k=1 and q=1, so scores are zero and log three.
+
+$$s_j=q^Tk_j/\sqrt{d_k}$$
+
+**Step 2.** a is the normalized matching-weight vector; use a maximum shift for general finite scores.
+
+$$a_j=e^{s_j}/\sum_r e^{s_r}\Longrightarrow a=(1,3)/4=(0.25,0.75)$$
+
+**Step 3.** v_j are payload values and o the weighted output.
+
+$$o=\sum_j a_jv_j=0.25(10)+0.75(20)=17.5$$
+
+**Step 4.** Change payload only; query/key matching weights remain the same.
+
+$$o_{\mathrm{swapped\ values}}=0.25(20)+0.75(10)=12.5$$
+
+### Solved numerical example
+
+Take one scalar query q=1, keys [0,log(3)] and values [10,20]. The exponentiated scores are [1,3], so weights are [0.25,0.75] and output=17.5. If the second key is masked, the only allowed weight is one and output becomes 10.
+
+### Guided teaching lab
+
+Scalar query one and keys [0,log3] give scores [0,log3], exponents [1,3], weights [0.25,0.75]. Values [10,20] combine to 2.5+15=17.5. Swapping only values gives five+7.5=12.5 while weights stay fixed. Masking the second key leaves output ten.
+
+### Assumptions
+
 Every row has a legal key and logits are finite on legal positions. The variance heuristic assumes approximate independence; learned representations need not satisfy it exactly.
 
-## Advantages
-Attention offers content-dependent access across positions and parallel computation across queries. Cross-attention can combine distinct modalities or sequences.
+## Retained executable regression lab
 
-## Limitations
-Dense attention can require quadratic storage and arithmetic in sequence length. Weights alone do not establish causal explanations or factual grounding.
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
-## Common mistakes
-Applying a mask after softmax without renormalization, normalizing across the wrong axis, double scaling and permitting future tokens in a causal model break the intended computation.
+```python
+import math
+scores = [0.0, math.log(3.0)]
+largest_score = max(scores)
+unnormalized_weights = [math.exp(score - largest_score) for score in scores]
+normalizer = sum(unnormalized_weights)
+attention_weights = [weight / normalizer for weight in unnormalized_weights]
+values = [10.0, 20.0]
+output = 0.0
+for attention_weight, value in zip(attention_weights, values):
+    output = output + attention_weight * value
+assert abs(attention_weights[1] - 0.75) < 1e-12
+assert abs(output - 17.5) < 1e-12
+```
 
-## Comparison with alternatives
-Hard nearest-neighbor retrieval selects items; soft attention forms differentiable mixtures. RNNs summarize sequentially; convolution uses fixed local neighborhoods.
-
-## Coding exercises
-Swap values while keeping keys fixed. Answer: weights stay [0.25,0.75] but output becomes 12.5. Matching and payload are distinct roles.
-
-## Mathematical exercises
-For independent unit-variance coordinates and key width 64, what is unscaled score standard deviation? Answer: sqrt(64)=8; dividing by eight restores the approximate scale.
-
-## Quiz with answer explanations
-Does attention softmax normalize over feature coordinates? A: yes; B: no. Answer B. In this formulation each query normalizes over the available key positions.
-
-## Real-world mini-project
-Build a NumPy attention visualizer with two queries, padding and causal masks. Deliver exact weight tables, row-sum tests, an all-masked-row rejection and a memory calculation for growing sequence lengths.
-
-## Interview questions
-How do keys differ from values? Answer: keys determine matches; values determine the returned mixture. Why mask future tokens? Answer: an autoregressive prediction may only use information available at its position.
-
-## Revision summary
-Attention separates matching from payload, scales scores, applies legal-position masks and normalizes over keys. Shape and mask checks are essential.
-
-## Further reading
-- [Attention Is All You Need](https://arxiv.org/abs/1706.03762).
-- [PyTorch scaled dot product attention](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html).
+```python
+import numpy as np
+Q = np.array([[1.0]])
+K = np.array([[0.0], [np.log(3.0)]])
+V = np.array([[10.0], [20.0]])
+s = Q @ K.T
+e = np.exp(s - s.max(axis=1, keepdims=True))
+A = e / e.sum(axis=1, keepdims=True)
+np.testing.assert_allclose(A @ V, [[17.5]])
+masked = np.array([[0.0, -np.inf]])
+e = np.exp(masked)
+np.testing.assert_allclose(e / e.sum(axis=1, keepdims=True), [[1.0, 0.0]])
+```

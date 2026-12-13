@@ -1,4 +1,67 @@
+# GitHub main reconciliation — 2026-12-13
+
+`codex/four-author-staging` reconciles original staging `2301fbc` with fetched main `cff35eb`, preserving `9f5c0ed` and all 285 accepted lesson/sidecar pairs. The requested backup preserves the original staging HEAD. All 285 lessons remain published with no missing files, duplicates, broken prerequisites or invalid sidecars.
+
+Revalidation passed: 166 curriculum tests, 733 frontend tests (one optional HTTP-simulation skip), TypeScript, ESLint, strict compilation of 285 lessons / 1,649 sidecar math steps, production build (322 pages), seven production interaction tests and 44 representative desktop/mobile/light/dark sessions with zero captured console errors. Optional heavy examples and independent academic review remain outside certification.
+
+The user explicitly authorized pushing this staging branch and creating a PR. See [reconciliation acceptance](../../docs/curriculum/MAIN_SYNC_PUBLICATION_REPORT.md) and the PR/completion report for the merge SHA and remote publication confirmation. No main push, PR merge or deployment. The untracked inbox is hash-verified, excluded from Git and unchanged. Historical checkpoints below remain intact.
+
+---
+
+# Final five-author staging — 2026-12-13
+
+Tested content commit: `9f5c0edf1f2520efc6cdef2d7e319df36c4df6b0` on `codex/four-author-staging`. All 285 lessons are published; zero planned lessons, missing files, duplicate IDs, broken prerequisites or invalid sidecars. The prior 222 lesson/sidecar pairs remain byte-identical. ChatGPT 3 contributes 63 reconciled lessons, including the final 26 publications.
+
+Passed: 166 curriculum tests, 444 frontend tests (one optional HTTP-simulation skip), TypeScript/ESLint, production build (322 pages), 285 strict MDX lessons, 1,649 sidecar math steps, seven production interaction tests, 44 representative desktop/mobile/light/dark sessions and 63 imported-lesson mobile layout checks. Fresh isolated replay passed 348 final-author checks; 1,234 earlier checks remain source-bound. Independent peer/teaching approval and optional heavyweight examples remain outside certification.
+
+See [final report](../../docs/curriculum/FINAL_285_INTEGRATION_REPORT.md) for all 285 IDs, exact evidence, screenshots and limitations. No push, merge into main or deployment. Historical checkpoints below remain unchanged.
+
+---
+
+# Current four-author staging — 2026-12-10
+
+Tested content commit: `e7c9e326266326ec6f961d1a3c8049d1fc1fbd59` on `codex/four-author-staging`. Accepted 222 lessons from authors 1/2/4/5; 259 published and 26 planned across the unchanged 285-ID catalog. All 63 ChatGPT 3 sources remain untouched. No main merge, push, deployment or backend infrastructure change.
+
+Passed: 1,234 isolated core checks, strict compilation of 259 lessons and 1,206 sidecar equations, 161 curriculum tests plus one separately pinned isolation test, 417 frontend tests, typecheck/lint, production build (296 pages), seven production interaction tests and 28 desktop/mobile/light/dark sessions. Optional heavyweight examples and independent teaching approval remain explicitly outside these claims.
+
+See [the complete report](../../docs/curriculum/FOUR_AUTHOR_INTEGRATION_REPORT.md) for all 222 decisions, actual screenshots, failure/retest evidence, rollback instructions and remaining gaps. The historical milestones below are preserved.
+
+---
+
+# Current five-author intake checkpoint
+
+Preparation only: four original deliveries contain 189 unique lessons (53/52/29/55). No author content is imported and the canonical 226/59 publication split is unchanged. ChatGPT 3 source ZIP has been exported; ChatGPT 4 backend source verified separately. Await 63 + 33 completed improvements. See [complete handoff](../../docs/curriculum/FIVE_AUTHOR_INTEGRATION_PLAN.md) for all IDs, static blockers, evidence discrepancies, exact hashes and the coordinated all-five gate.
+
+Historical reports follow unchanged.
+
+---
+
+# Current quality and integration checkpoint — 2026-12-09
+
+Branch: `codex/curriculum-quality-integration`, preserving `46e952a`. No sources regenerated. Catalog remains 18 tracks / 54 modules / 285 IDs: 226 published, 59 planned. All original lesson files, source overlays, sidecars and catalog metadata are byte-identical on this branch.
+
+Specialist package staging/review/execution/recovery tooling and natural-structure validation are implemented. No ZIPs have arrived; exact five-author ownership assignments and independent teaching reviews remain pending. The additive [integration quality tracker](quality-integration-tracker.json) records all 285 lessons without treating Codex authorship as independent approval.
+
+Actual Chromium tests covered the seven requested lessons on desktop and mobile; six passed scripted checks in both viewports, Linear Regression failed in both. Production prerender and visual walkthrough issues block full browser acceptance. The 38 screenshots, production failure diagnosis, reproducible commands and educational findings are in the [acceptance report](../../docs/curriculum/QUALITY_INTEGRATION_ACCEPTANCE.md).
+
+Validation: 556 trusted core examples passed exact stdout, 226 MDX sources and 557 sidecar equations compiled with direct strict KaTeX, and 147 pytest checks passed without skips; evidence is saved in references/integration-pytest.log. Browser Python was real; optional heavyweight frameworks were not certified. No frontend/backend changes on this branch, push, merge or deployment.
+
+Historical integration reports follow.
+
+---
+
 # Curriculum integration status
+
+## Interactive lesson upgrades — current checkpoint, 2026-12-09
+
+Branch `learn/lesson-upgrades` now contains reviewed teaching upgrades for every one of the 226 current publications. Catalog metadata is unchanged: 18 tracks, 54 modules, 285 IDs, 226 published and 59 planned. All 59 planned entries remain unreviewed pending their owner's publication merge; current main was checked again before this report.
+
+Validation: 94 tests passed, including actual local capstones and regeneration byte preservation; 556 trusted core examples executed with current-source receipts; 226 static MDX sources and 557 sidecar equations compiled with strict KaTeX; schema, prerequisites, quizzes and projects validated. Mathematical walkthroughs: 154. Code walkthroughs/configurations/executed lessons: 226 each. Supported experiments authored: five. Browser interactions verified: zero.
+
+The optional exact-v1 sidecars are content data, not a frontend implementation claim. Additional presets are a structured backlog; optional frameworks remain syntax-checked only. The hand-authored backpropagation reference is preserved. All changes remain curriculum-owned; no main merge or push. See [final validation evidence](references/lesson-upgrade-validation.json), [quality tracker](quality-tracker.json), [current development status](DEVELOPMENT_STATUS.md) and [milestones](LESSON_UPGRADE_STATUS.md).
+
+The following integration/publication reports are historical checkpoints.
+
 
 ## Current authoring follow-up — 2026-12-09
 

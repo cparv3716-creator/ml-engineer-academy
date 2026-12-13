@@ -1,0 +1,352 @@
+---
+id: mlops-model-serialization
+title: "Model serialization"
+status: published
+---
+
+Required lesson IDs: `supervised-simple-linear-regression`, `python-file-handling-and-context-managers`.
+
+# Model serialization
+
+## Why a model needs more than weights
+
+You train a model that predicts a synthetic property value from area and room count. It works in a notebook. A month later an inference worker starts in a new process, but the notebook's variables no longer exist. Re-training in every worker is slow, can produce a different model and may require data the serving process is not authorized to access. Serialization converts fitted state into a representation that can be stored and restored. Deserialization loads that representation into usable state.
+
+This lesson covers explicit JSON state for a simple linear model, NumPy prediction, and a trained scikit-learn pipeline saved with Joblib. The goals are reproducible inference, contract validation, numerical parity and trusted loading, not just producing a file. You should understand Python dictionaries, files and context managers, linear regression and the difference between `fit` (learn state) and `predict` (apply state). The examples are synthetic, CPU-only, and use no external services.
+
+## What belongs in a release package?
+
+A fitted pipeline may contain a scaler's learned mean and standard deviation, imputation values, category vocabulary, a feature selector, the estimator coefficients or trees, and the model's output label order. Missing any step can change predictions. A neural model may additionally need architecture configuration, tokenization, checkpoints and runtime operator support. Training checkpoints sometimes contain optimizer state; inference-only packages need not contain it. Raw training rows and credentials generally do not belong in model metadata.
+
+| State | Example | Why it matters |
+|---|---|---|
+| Input contract | feature names/order, units, dtype, missingness | Distinguishes 10 square metres from 10 square feet |
+| Transformation | fitted scaler, encoder categories | Keeps training and serving aligned |
+| Prediction | coefficients, intercept, class order | Restores the learned mapping |
+| Output contract | score meaning, target units, threshold | Prevents probability from being mistaken for a label |
+| Provenance | code/data/schema revisions and dependency versions | Reproduces and audits the exact package |
+| Integrity and authority | trusted digest, approved origin | Detects modification and constrains what may be loaded |
+| Verification | parity fixture, held-out report, serving tests | Establishes specific observed behavior |
+
+A registry adds references, lifecycle metadata and approval controls. A directory of serialized files does not automatically provide that governance. Conversely an approved registry entry still needs a load test in the actual serving environment.
+
+## Mathematics: feature order is part of the model
+
+For a linear prediction, let $d$ denote the number of features, $x_j$ the value of feature $j$ in the declared order, $w_j$ its corresponding weight, $b$ the intercept, and $\hat y$ the predicted target. The linear formula is
+
+$$
+\hat y = \sum_{j=1}^{d}w_jx_j+b.
+$$
+
+The two-feature fixture stores names `[area, rooms]`, weights `[2, 5]`, and intercept 1. The request has area 10 and rooms 3, in deliberately arbitrary key order. Match each name before evaluating:
+
+$$
+\begin{aligned}
+\hat y &= w_1x_1+w_2x_2+b\\
+&=2\cdot10+5\cdot3+1\\
+&=20+15+1\\
+&=36.
+\end{aligned}
+$$
+
+If the positional vector is accidentally `[3, 10]`, the same shape gives $2\cdot3+5\cdot10+1=57$. No shape check can detect this semantic mistake by itself. We must bind the values to the declared feature names or validate an ordered matrix at a trusted boundary. Weights have units of target per feature unit; the intercept and every product are in target units. Adding weights themselves is not meaningful.
+
+A scaler introduces learned parameters. In one dimension it uses training mean $\mu$ and scale $\sigma$ (positive for nonconstant data) to compute $z=(x-\mu)/\sigma$. Suppose $\mu=2$, $\sigma=2$, estimator predicts $\hat y=4z+3$, and new $x=6$. Then
+
+$$
+z=\frac{6-2}{2}=2,\qquad \hat y=4\cdot2+3=11.
+$$
+
+Feeding raw 6 directly to the estimator gives 27 instead. Retaining the fitted scaler is necessary, and fitting a scaler to a single online row would instead center that row at zero. Constant-feature behavior is library-specific; scikit-learn's StandardScaler uses a scale of one for zero variance. The broader principle is to reuse learned transformations, not estimate them anew during inference.
+
+## Pure Python: a transparent narrow-format artifact
+
+JSON is a text data format, not executable Python objects. We will support only one schema version and explicit finite numeric values. Reject unknown keys, duplicate feature names, wrong dimensions and wrong input keys. This does not establish a complete security parser for adversarial unlimited-size JSON; production must also enforce byte limits and reject duplicate JSON object keys at parsing, as well as authorize the source. Here all documents are tiny, authored in the same process.
+
+```python
+import json
+from math import isfinite
+
+
+def finite_number(value):
+    return type(value) in (int, float) and isfinite(value)
+
+
+def validate(state):
+    keys = {'schemaVersion', 'features', 'weights', 'intercept'}
+    if not isinstance(state, dict) or set(state) != keys or state['schemaVersion'] != '1.0.0':
+        raise ValueError('invalid state version or fields')
+    names, weights = state['features'], state['weights']
+    if (not isinstance(names, list) or not names or
+            not all(isinstance(n, str) and n.strip() for n in names) or
+            len(set(names)) != len(names)):
+        raise ValueError('invalid features')
+    if (not isinstance(weights, list) or len(weights) != len(names) or
+            not all(finite_number(w) for w in weights) or not finite_number(state['intercept'])):
+        raise ValueError('invalid coefficients')
+    return state
+
+
+def predict(state, row):
+    validate(state)
+    if set(row) != set(state['features']) or not all(finite_number(v) for v in row.values()):
+        raise ValueError('invalid input')
+    result = sum(row[n] * w for n, w in zip(state['features'], state['weights'])) + state['intercept']
+    if not finite_number(result):
+        raise ValueError('nonfinite prediction')
+    return result
+
+state = {'schemaVersion': '1.0.0', 'features': ['area', 'rooms'],
+         'weights': [2., 5.], 'intercept': 1.}
+text = json.dumps(state, allow_nan=False)
+restored = validate(json.loads(text))
+print('Prediction:', predict(restored, {'rooms': 3., 'area': 10.}))
+try:
+    predict(restored, {'area': 10.})
+except ValueError as error:
+    print('Rejected:', error)
+try:
+    validate(dict(restored, features=['area', 'area']))
+except ValueError as error:
+    print('Rejected:', error)
+```
+
+**Expected output:**
+
+```text
+Prediction: 36.0
+Rejected: invalid input
+Rejected: invalid features
+```
+
+`finite_number` excludes Booleans, strings, infinities and NaN. `validate` requires the exact set of fields and matching lengths so `zip` cannot silently truncate valid inputs. `predict` looks up values by name; dictionary insertion order does not affect the answer. The two caught exceptions are expected validation outcomes, not unhandled program failures. This narrow schema is illustrative: for large externally supplied integers, impose numeric magnitude/size limits and handle parsing/overflow errors explicitly. For a real artifact also enforce unit and range contracts. Try setting a weight to `float("nan")`; `json.dumps(..., allow_nan=False)` rejects it.
+
+## NumPy: vectorized inference and prediction parity
+
+For $n$ rows and $d$ features, matrix $X$ has shape $(n,d)$ and vector $w$ has shape $(d,)$. Matrix multiplication $Xw$ returns one scalar per row, shape $(n,)$. Adding the scalar intercept broadcasts it to each row. If parameters and correctly ordered inputs are identical, the mathematical predictions before and after restoration are identical. Finite-precision computations may differ slightly when runtime, dtype or operation order changes.
+
+For a parity fixture, choose absolute tolerance $a\geq0$ and relative tolerance $r\geq0$. Let $u_i$ be the reference prediction and $v_i$ the restored prediction. A common asymmetric comparison is
+
+$$
+|v_i-u_i|\leq a+r|u_i|.
+$$
+
+Absolute tolerance protects near zero, relative tolerance scales with magnitude. For reference 100, $a=0.001$, $r=0.0001$, the allowed difference is $0.001+0.0001\cdot100=0.011$. A restored value 100.010 passes; 100.020 fails. At reference zero only $a$ remains. Choose tolerances appropriate to numerical error and business thresholds, not so large they hide a semantic change. Also check exact shape, finiteness and decision agreement on cases near a threshold.
+
+```python
+import numpy as np
+
+names = ['area', 'rooms']
+rows = [{'rooms': 3., 'area': 10.}, {'area': 5., 'rooms': 1.}]
+X = np.array([[row[n] for n in names] for row in rows], dtype=float)
+w = np.array([2., 5.])
+before = X @ w + 1.
+restored = X @ w.copy() + 1.
+print('Shape:', X.shape)
+print('Predictions:', before.tolist())
+print('Exact fixture parity:', bool(np.array_equal(restored, before)))
+print('Wrong order:', (X[:, ::-1] @ w + 1.).tolist())
+print('Tolerance passes:', np.isclose([100.010, 100.020], [100., 100.],
+                                    atol=.001, rtol=.0001).tolist())
+```
+
+**Expected output:**
+
+```text
+Shape: (2, 2)
+Predictions: [36.0, 16.0]
+Exact fixture parity: True
+Wrong order: [57.0, 28.0]
+Tolerance passes: [True, False]
+```
+
+The explicit ordered comprehension creates each row in artifact feature order. The second row gives 10+5+1=16. Reversing columns preserves shape but changes both results. `isclose` uses the second operand as reference in this tolerance formula. In real checks reject nonfinite predictions, mismatched shapes and invalid outputs before closeness testing; `allclose` can broadcast shapes. `copy` here illustrates unchanged numeric state; it is not a NumPy persistence test.
+
+## Save and reload a professional fitted pipeline
+
+Scikit-learn's Pipeline chains learned transformations with an estimator. Joblib uses pickle-style persistence: loading can execute code. Never deserialize arbitrary files supplied by users, unknown buckets or emails, even when their extension says `.joblib`. Use a controlled source, approved digest or signed provenance, access controls and a tested environment. The following local native Python example loads only the exact file it creates in a temporary directory. Requires NumPy, scikit-learn and Joblib. No network, service, or model download is required.
+
+```python
+import hashlib
+import tempfile
+from pathlib import Path
+import joblib
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+
+model = make_pipeline(StandardScaler(), LinearRegression())
+model.fit([[1.], [2.], [3.]], [2., 3., 4.])
+query = [[4.], [0.]]
+before = model.predict(query)
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / 'trusted-local.joblib'
+    joblib.dump(model, path)
+    expected = hashlib.sha256(path.read_bytes()).hexdigest()
+    # In a real release, expected must come from an independent trusted record.
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ValueError('artifact integrity failure')
+    loaded = joblib.load(path)  # Only our own file in controlled local exercise.
+    after = loaded.predict(query)
+    parity = before.shape == after.shape and np.isfinite(after).all() and np.allclose(after, before)
+print('Before:', [round(float(v), 3) for v in before])
+print('After:', [round(float(v), 3) for v in after])
+print('Digest length:', len(expected))
+print('Parity:', bool(parity))
+```
+
+**Expected output:**
+
+```text
+Before: [5.0, 1.0]
+After: [5.0, 1.0]
+Digest length: 64
+Parity: True
+```
+
+`fit` learns scaler and regressor jointly from the three training rows. `dump` writes both fitted steps. A SHA-256 digest has 256 bits, or 64 hexadecimal characters. The same-process checksum demonstrates byte identity, not an authenticated supply chain or a robust defense against simultaneous file modification. In production verify immutable trusted bytes before loading; signed manifests and authorization are separate controls. The shape and finiteness checks prevent misleading broadcasts and invalid outputs. TemporaryDirectory cleans the file on exit. Try persisting only the estimator step and predicting raw features: the omitted scaling changes the mapping.
+
+```text
+TRAIN: raw X -> fitted scaler -> fitted estimator
+                     |               |
+                     +-- serialize --+
+                              |
+              artifact + schema + trusted digest
+                              |
+SERVE: request -> validate names -> restore both steps
+                                  -> transform -> predict
+                                  -> parity/decision tests
+```
+
+The diagram explains why a separately saved estimator is not enough: the serving path must recreate every learned stage and the expected input interpretation. When migrating runtimes, compare behavior on representative ordinary, edge, missingness and threshold-near fixtures; one equality check is not a proof of universal equivalence.
+
+## Format choices and operational constraints
+
+| Option | Good use | Trade-off |
+|---|---|---|
+| Narrow JSON | Small, explicitly specified state | Requires custom schema and prediction code; may be verbose |
+| Joblib/pickle | Trusted Python object pipelines in compatible environment | Executable deserialization, version coupling |
+| ONNX | Supported cross-runtime inference operators | Conversion may not cover custom preprocessing; compare outputs |
+| Framework checkpoint | Resume training or restore architecture weights | Requires compatible architecture and runtime; may include unnecessary training state |
+
+A digest detects byte differences given a trusted reference; it does not establish model quality, legal rights or authenticity. Preserve the original environment and exact package rather than assuming a future scikit-learn version can load any past file. Record artifact size, cold-start time, memory and compatibility in the serving test. Keep a previous approved compatible package before replacing the current one. For serving APIs, input validation is distinct from trusted artifact validation.
+
+## Exercises with worked solutions
+
+### Concept — which state is missing?
+
+You save an estimator trained on z-scores and reload it in an endpoint that uses raw features. Solution: the learned means/scales or complete fitted preprocessing are missing. Restore the full fitted pipeline and validate names and units. Do not call `fit_transform` on each request.
+
+### Numerical — tolerance near zero
+
+Reference prediction 0.002, restored 0.0028, $a=0.0005$, $r=0.01$. Does parity pass? Difference $|0.0028-0.002|=0.0008$. Allowed $0.0005+0.01\cdot0.002=0.00052$. Since 0.0008 exceeds 0.00052, fail. If reference were exactly zero, allowed difference would be 0.0005.
+
+### Coding — validate a corrupted version
+
+In the pure Python lab, set `restored['schemaVersion'] = '2.0.0'` then invoke `predict`. Hint: the first condition in `validate` is evaluated before using coefficients. Solution: it raises `ValueError('invalid state version or fields')`. For backward compatibility, define an explicit reviewed migration from v1 to v2 and verify parity after migration; do not simply ignore versions.
+
+### Debug — semantic parity despite numerical closeness
+
+Scores 0.49999 and 0.50001 are considered close at a tolerance of 0.001. A threshold of 0.5 makes their decisions differ. Solution: compare both scores and resulting class decisions for threshold-near examples; the reference predicts negative, restored predicts positive. Document whether decision differences are permitted; reject if the decision contract requires agreement.
+
+### Applied/interview — a hash and a download
+
+A colleague receives a Joblib file and a text file containing its SHA-256 from the same unverified sender. Is it safe? No. The sender can choose both malicious bytes and their matching digest. Restrict loading to approved artifacts, verify provenance via a trusted channel and test in a controlled compatible environment. If a non-executable format is suitable, use a narrowly validated schema. Treat any parser and dependencies as attack surfaces.
+
+## Mini-project: local versioned artifact and rollback
+
+Fit the two-step pipeline in the library lab. Save a separate synthetic fixture metadata record containing feature name, units, shape, output meaning, code/data versions, library versions and trusted digest. Add tests for wrong feature count, missing fields, corrupted metadata, and restored prediction/threshold parity. Produce a second compatible artifact and compare both on the same fixture; keep the previous version accessible. Demonstrate a checksum mismatch using altered **data bytes**, not by loading an untrusted executable object. A successful submission shows actual local tests, does not claim live deployment, and explains how an approved previous package could be restored and verified.
+
+## Revision and further reading
+
+Serialization preserves fitted state; it is not the same as training or deploying. Name/order semantics matter even when matrix shapes match. Numerical tolerances and decision-level checks address different errors. Trust the source before loading, package preprocessing and dependencies, and retain compatible previous versions.
+
+- [scikit-learn model persistence](https://scikit-learn.org/stable/model_persistence.html)
+- [Joblib persistence](https://joblib.readthedocs.io/en/latest/persistence.html)
+- [Python JSON documentation](https://docs.python.org/3/library/json.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `artifact-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Serialization should preserve the parameters and input interpretation. If coefficients, intercept and inputs are exactly unchanged, each product and sum is unchanged mathematically. Floating-point execution or alternative runtimes can introduce small differences, so compare against justified tolerances rather than a universal decimal threshold. Also check the schema; equal-sized but reordered inputs can violate semantics while passing shape checks.
+
+### Guided mathematical steps
+
+**Step 1.** Names align the two features with their weights and intercept b.
+
+$$\widehat y=w_{\mathrm{area}}x_{\mathrm{area}}+w_{\mathrm{rooms}}x_{\mathrm{rooms}}+b$$
+
+**Step 2.** Use the named request values.
+
+$$\widehat y=2(10)+5(3)+1=36$$
+
+**Step 3.** A positional swap changes the prediction despite preserving width.
+
+$$\widehat y_{\mathrm{swapped}}=2(3)+5(10)+1=57$$
+
+### Solved numerical example
+
+For features [area,rooms], weights [2,5] and bias 1, input [10,3] produces 20+15+1=36. Reordering it to [3,10] produces 6+50+1=57. Both vectors have length two. This demonstrates why feature order belongs in the artifact and request contract.
+
+### Guided teaching lab
+
+Weights [2,5], bias one and named input area ten/rooms three give twenty plus fifteen plus one=36. An unlabelled swap [3,10] gives six plus fifty plus one=57. The JSON implementation looks up names in declared feature order, rather than relying on mapping insertion order.
+
+### Assumptions
+
+The JSON example's fields are locally authored and trusted; it is not a complete external-artifact parser. The Joblib file is created and loaded in one controlled environment. Production validation must reject unknown versions, wrong lengths, nonfinite values and unauthorized sources.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import json
+state = {'schemaVersion': '1.0.0', 'features': ['area','rooms'],
+         'weights': [2.,5.], 'intercept': 1.}
+loaded = json.loads(json.dumps(state, allow_nan=False))
+record = {'area': 10., 'rooms': 3.}
+if set(record) != set(loaded['features']):
+    raise ValueError('feature mismatch')
+prediction = sum(record[name]*w for name,w in
+                 zip(loaded['features'],loaded['weights'],strict=True)) + loaded['intercept']
+assert prediction == 36.
+```
+
+```python
+import numpy as np
+weights = np.array([2.0, 5.0])
+x = np.array([[10.0, 3.0]])
+assert x.shape[1] == weights.shape[0]
+if not np.isfinite(x).all():
+    raise ValueError('finite features required')
+before = x @ weights + 1.0
+after = x @ weights.copy() + 1.0
+np.testing.assert_allclose(after, before, rtol=1e-12, atol=1e-12)
+assert before.tolist() == [36.0]
+```
+
+```python
+import tempfile
+from pathlib import Path
+import joblib
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+model = make_pipeline(StandardScaler(),LinearRegression())
+model.fit([[1.],[2.],[3.]],[2.,3.,4.])
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory)/'trusted-local.joblib'
+    joblib.dump(model,path)
+    restored = joblib.load(path)  # Only our own just-written trusted artifact.
+    np.testing.assert_allclose(restored.predict([[4.]]),model.predict([[4.]]))
+```

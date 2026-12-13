@@ -1,61 +1,311 @@
 ---
 id: mlops-ml-system-design-and-scalability
-title: "ML system design: requirements, capacity and failure boundaries"
+title: "ML system design and scalability"
 status: published
 ---
 
-# ML system design: requirements, capacity and failure boundaries
-
-## Introduction
-ML system design connects a decision problem to data, training, inference and feedback components. Scalability means meeting specified demand within resource and reliability constraints, not automatically adding distributed infrastructure.
-
-## Learning objectives
-- `mlops-ml-system-design-and-scalability-apply`: derive a simple capacity estimate, identify bottlenecks and design degradation and rollback paths around an ML decision.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `mlops-batch-inference-and-real-time-inference`, `mlops-model-monitoring-data-drift-and-concept-drift`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# ML system design and scalability
 
-## Why the concept exists
-A model can be accurate offline yet unusable because of stale features, slow inference or missing feedback. Architecture should address the complete decision lifecycle and its failure modes.
+## Design the decision system, not only the model
+Suppose a learning app recommends the next exercise. A classifier that predicts mastery is one part of the solution. The system must also find exercises the learner is allowed to see, retrieve available skill signals, rank suitable candidates, respond quickly, handle missing features, and eventually observe whether the recommendation helped. A more accurate model is not useful if the service cannot return an eligible recommendation before the learner leaves.
 
-## Real-world motivation
-A recommendation service may need fresh candidates, a fast ranker and delayed outcome logging. Improving the ranker alone may not help if candidate retrieval misses eligible items or latency exceeds the user interaction window.
+System design asks how these components work together under constraints. Scalability means continuing to meet a specified workload, reliability and cost target as demand changes. It is not synonymous with Kubernetes, microservices or a larger GPU. A single process with a batch job may solve a modest problem more reliably than a distributed system. Begin with requirements and then add complexity only when measured constraints justify it.
 
-## Intuitive explanation
-Draw the path from information arriving to a decision being used, then ask what happens if each box is slow, missing or wrong. Scale the measured bottleneck instead of distributing every component.
+You will define a service boundary, reason about latency, throughput, queueing and capacity, simulate bounded admission, design fallbacks and specify evidence needed before scaling. The batch/real-time inference and monitoring lessons are prerequisites. The numerical workload here is hypothetical; the executable labs are deterministic teaching simulations, not production benchmarks.
 
-## Detailed theory
-Start with users, prediction time, acceptable errors, freshness, latency, throughput and data rights. Separate offline training and historical evaluation from online feature and prediction paths. Capacity depends on workload distribution, batching, concurrency, model memory and tail behavior. Stateless replicas simplify scaling only if artifact state and preprocessing remain consistent. Queues and backpressure prevent unbounded work; caching trades freshness for reuse and needs version/permission keys. Define fallback behavior, such as a safe baseline or abstention, rather than defaulting silently to arbitrary scores. Feedback can be delayed and policy-dependent. Use measured load tests and failure injection before claiming system readiness.
+## Requirements before architecture
+A requirement should identify the user, the decision, the time at which information is available, the expected workload, a quality measure and a failure consequence. Consider this illustrative recommendation contract:
 
-## Mathematical formulation
-With arrival rate $\lambda$ requests per second and average time in system W seconds, steady-state Little\'s law gives average concurrency $L=\lambda W$ under suitable stable-flow assumptions. This is an average relation, not a tail-latency or maximum-capacity guarantee.
+| Requirement | Example target | How to evaluate |
+|---|---|---|
+| Decision | Return up to 5 eligible exercises per request | Validate prerequisites, permissions and duplicates |
+| Quality | Improve completion versus a popularity baseline | Compare on a time-separated evaluation set, then reviewed experiment |
+| Freshness | Required mastery signal at most 10 minutes old | Check timestamps and definition versions |
+| Latency | p95 end-to-end at most 200 ms | Measure from request admission to response under representative load |
+| Availability | Valid request either gets compatible result or an explicit safe fallback | Count attempts and failures, include rejected/timeout requests in a separate rate |
+| Load | 20 requests/s average, bursts to 100 requests/s | Replay both steady and burst traffic |
+| Governance | Expose only content permitted for this learner | Test authorization and limit retained personal data |
 
-## Explanation of every symbol
-Lambda is arrival rate, W mean total time including waiting and L mean number of requests in the system. Stability and matching observation boundaries matter. Model replicas, batch size and burst demand require additional measurements.
+These values are example design assumptions, not universal targets. Choose a baseline and metric from the decision itself. A service that quickly returns irrelevant or unauthorized content has not met the requirement. The quality experiment must not reuse future learner outcomes as current features. Real user benefit is not established by a synthetic metric.
 
-## Step-by-step derivation
-Define the service boundary and workload. Measure or hypothesize arrival rate and average residence time, then calculate average concurrency as a consistency check. Identify CPU, memory, feature I/O and queue bottlenecks. Design bounded admission and fallbacks. Validate the architecture with realistic burst and failure cases, and revisit estimates when model or data contracts change.
+## Separate the offline and online paths
 
-## Solved numerical example
-At twenty requests per second and mean residence time 0.2 seconds, average in-system concurrency is four. This does not mean four workers always suffice: bursts, resource contention and tail latency still require testing.
-
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
-
-```python
-arrival=20.; residence=.2; average_concurrency=arrival*residence
-assert average_concurrency==4.
-def admit(queue_depth,limit):
-    if queue_depth<0 or limit<0: raise ValueError('counts')
-    return queue_depth<limit
-assert admit(3,4) and not admit(4,4)
+```text
+OFFLINE (scheduled or triggered; versioned)
+ events + outcomes -> validate -> feature history -> train -> evaluate
+                                               -> approved artifact + contract
+ONLINE (per request)
+ client -> identity/eligibility -> candidate retrieval -> feature lookup
+                                     |                        |
+                               safe baseline             freshness check
+                                     |                        |
+                                     +----> ranker / bounded inference
+                                                  |
+                                       filter + return top k
+                                                  |
+                              decision log -> delayed outcome join
+                                                  |
+                                 monitor -> investigate -> retrain?
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+The offline path may take minutes or hours, with retries and versioned datasets. It produces approved immutable artifacts, not direct traffic changes. The online path must respond within the user's time budget and uses an explicit model/feature pair. Candidate generation limits how many items the ranker must score; if retrieval omits an eligible item, the ranker cannot recover it. Eligibility checks use trusted policy, not only model scores. Persist the decision ID, version, time, and appropriate non-sensitive outcome linkage for future evaluation; a click can reflect what the previous policy exposed, so it is not an unbiased label for all possible recommendations.
+
+At first, one service may perform retrieval, ranking and filtering with a local artifact. Later split components only when independent scaling, failure isolation or team ownership requires it. A feature service, cache and queue are extra dependencies with their own timeouts and failure modes.
+
+## Capacity reasoning from first principles
+Latency is how long a particular request takes. Throughput is how many completed requests or predictions per unit time. Concurrency is the number in the defined system at a moment. If $N$ requests complete during $T$ seconds, observed completion throughput is $N/T$ requests per second. Distinguish admitted, completed, rejected and failed counts. A large throughput number can coexist with unacceptable waiting.
+
+Consider the count of requests in a stable serving boundary. Each request contributes an interval from its entrance to its completion or exit. Let $L$ be long-run mean in-system count, $\lambda$ the long-run flow of admitted requests per second, and $W$ the mean time spent in that boundary per admitted request (including queueing and any exits counted consistently). Summing the durations within a long observation window gives the area under the in-system-count curve. If $N$ requests complete in a window of length $T$ and boundary effects are negligible,
+
+$$
+\text{total request-seconds}\approx\sum_{i=1}^N W_i.
+$$
+
+Divide by observation time to get the average count:
+
+$$
+L\approx\frac{1}{T}\sum_{i=1}^N W_i
+=\frac{N}{T}\left(\frac{1}{N}\sum_{i=1}^N W_i\right).
+$$
+
+In the appropriate stable long-run limit, these terms are $\lambda$ and $W$, giving Little's law:
+
+$$
+L=\lambda W.
+$$
+
+The units agree: requests/second times seconds gives requests. For 20 requests/s and mean total residence 0.2 seconds, $L=20\times0.2=4$ requests on average. This does not say exactly four workers suffice. Some requests wait; individual service times vary; peak arrivals and slow dependencies change $W$. Do not apply this relation to a growing unbounded queue as a steady-state guarantee.
+
+### A separate service-capacity estimate
+If each worker handles one request at a time and takes mean service time $S=0.05$ seconds without resource contention, its nominal service rate is $\mu=1/S=20$ requests/s. For $c$ equivalent workers, an illustrative offered-load utilization is
+
+$$
+\rho=\frac{\lambda}{c\mu}=\frac{\lambda S}{c}.
+$$
+
+With $\lambda=60$, $c=4$, $S=0.05$, we get $\rho=60\times0.05/4=0.75$. This simplified model excludes shared I/O and burst effects. At $\rho=1$ no mean-rate headroom remains; variation can still cause queue growth and delay below that. A planning target $\rho_{max}=0.6$ yields $c\geq\lambda S/\rho_{max}=5$, rounding upward to an integer. Five workers is a hypothesis to test, not an SLO guarantee. On a machine with fixed CPU or memory bandwidth, doubling process count may not double throughput.
+
+## Lab 1 — admission and queue simulation
+This lab uses a single worker with deterministic service duration of 0.1 seconds (use integer milliseconds to avoid floating point boundary ambiguity). Each admitted request occupies one slot, including in-service work. A bounded system allows at most two requests at once: one running and one queued. For simultaneous arrivals we use the input order and remove completed jobs before admitting a new one at the same timestamp. A rejected request would receive an explicit fallback/overload response; this simulator does not send network traffic.
+
+```python
+def simulate(arrivals_ms, service_ms=100, limit=2):
+    if arrivals_ms != sorted(arrivals_ms) or service_ms <= 0 or limit <= 0:
+        raise ValueError('invalid simulation parameters')
+    finishes = []
+    records = []
+    for arrival in arrivals_ms:
+        finishes = [t for t in finishes if t > arrival]
+        if len(finishes) >= limit:
+            records.append((arrival, 'reject', None, None))
+            continue
+        start = max([arrival] + finishes)
+        finish = start + service_ms
+        finishes.append(finish)
+        records.append((arrival, 'admit', start-arrival, finish-arrival))
+    return records
+rows = simulate([0, 10, 20, 100, 110, 300])
+for row in rows:
+    print(row)
+accepted = [r[3] for r in rows if r[1] == 'admit']
+print('Accepted:', len(accepted), 'Rejected:', len(rows)-len(accepted))
+print('Mean admitted latency:', sum(accepted)/len(accepted), 'ms')
+```
+
+**Expected output:**
+
+```text
+(0, 'admit', 0, 100)
+(10, 'admit', 90, 190)
+(20, 'reject', None, None)
+(100, 'admit', 100, 200)
+(110, 'reject', None, None)
+(300, 'admit', 0, 100)
+Accepted: 4 Rejected: 2
+Mean admitted latency: 147.5 ms
+```
+
+The finish times represent currently admitted work. At time 10, job one finishes at 100, so job two waits 90 and finishes at 200. At time 20 both slots are occupied, so reject. At time 100 job one completes and the next accepted job waits until 200. At time 300 previous work has finished, so the final request starts immediately. The admitted latencies average 147.5 ms; this statistic excludes two rejected requests, which must be reported, not hidden. Increase limit to 3 and examine the extra waiting: bounding work trades rejection against queue length. The simulation assumes a single work-conserving worker and no cancellation or service variability. Do not use its timings as measured runtime performance.
+
+## Latency budgets and tail behavior
+End-to-end time includes admission, network, retrieval, feature computation, queue wait, inference, serialization and return. Some operations run concurrently, in which case the critical path determines elapsed time; do not always sum overlapping spans. If sequential stages cost 30 ms retrieval, 20 ms features, 80 ms model and 10 ms serialization, the total excluding queue/network is 140 ms. A 200 ms budget leaves 60 ms for the other stages under those illustrative times. Individual stage p95 values do not generally add to end-to-end p95; measure complete request traces.
+
+Percentiles describe a distribution. For ordered latency observations, the nearest-rank p95 is at position $\lceil0.95n\rceil$ (one-based) for $n$ observations. Software also uses interpolated quantiles; define which one you report. With samples `[100,100,120,140,600]` ms, the median is 120 ms, mean is 212 ms and nearest-rank p95 is 600 ms. Five samples are not enough for a reliable operational p95, but they illustrate a tail hidden by a typical value.
+
+```python
+import numpy as np
+latency = np.array([100, 100, 120, 140, 600])
+rank = int(np.ceil(.95 * latency.size))
+p95 = np.sort(latency)[rank-1]
+print(f'Mean: {latency.mean():.0f} ms')
+print(f'Median: {np.median(latency):.0f} ms')
+print(f'p95 (nearest rank): {p95} ms')
+print(f'Within 200 ms: {(latency <= 200).mean():.0%}')
+print('Planning workers:', int(np.ceil(60 * .05 / .6)))
+```
+
+**Expected output:**
+
+```text
+Mean: 212 ms
+Median: 120 ms
+p95 (nearest rank): 600 ms
+Within 200 ms: 80%
+Planning workers: 5
+```
+
+The array contains only supplied observations. Sorting and converting one-based rank to a zero-based index selects the largest sample. The within-budget fraction is four of five. The worker arithmetic uses the simplified service-rate model. Try changing the last latency to 1000: median stays the same while mean and p95 change. Never estimate a high percentile confidently from this tiny sample.
+
+```python
+import matplotlib.pyplot as plt
+x = [100, 100, 120, 140, 600]
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.bar(range(1, 6), x, color=['steelblue']*4+['darkorange'])
+ax.axhline(200, linestyle='--', color='black', label='Budget 200 ms')
+ax.set(xlabel='Request (synthetic)', ylabel='Latency (ms)', title='A slow tail can violate the budget')
+ax.set_xticks(range(1, 6)); ax.legend(); fig.tight_layout(); plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+The final request breaches the budget by 400 ms. A median-based dashboard would make the typical request appear healthy while missing this observation. Report admitted latency, error/timeout rates, and end-to-end percentiles with volume and window definitions.
+
+## Lab 3 — enforce a local bounded queue
+Python's standard `queue.Queue` is useful for illustrating explicit backpressure. Its `maxsize` limits waiting items in the queue, not work currently held by workers. Production admission may need a separate bound on total in-flight work, timeouts and memory. In this small example no worker runs concurrently, so behavior is deterministic. A full queue produces an intentional `Full` exception that is handled, rather than silently accepting unlimited work.
+
+```python
+from queue import Queue, Full
+waiting = Queue(maxsize=2)
+for request in ['r1','r2','r3']:
+    try:
+        waiting.put_nowait(request)
+        print(request, 'queued')
+    except Full:
+        print(request, 'overloaded: return reviewed fallback')
+while not waiting.empty():
+    request = waiting.get_nowait()
+    print('Process:', request)
+    waiting.task_done()
+```
+
+**Expected output:**
+
+```text
+r1 queued
+r2 queued
+r3 overloaded: return reviewed fallback
+Process: r1
+Process: r2
+```
+
+The first two items occupy the waiting slots. `put_nowait` fails immediately when the bound is reached. The local drain processes FIFO (first in, first out); `task_done` records completion for queue bookkeeping. `empty` is used only because there are no concurrent producers in this fixture; concurrent consumers should use blocking retrieval with an appropriate shutdown protocol or handle `Empty`. This local queue is not a durable distributed broker. A fallback must be authorized, relevant and explicitly observable; it is not arbitrary content.
+
+## Scale the bottleneck and design for failures
+
+| Constraint | First measure | Possible response | New trade-off |
+|---|---|---|---|
+| CPU/GPU inference | per-model service time, utilization, memory | smaller model, batching, optimized runtime, additional replicas | batch delay or approximation error |
+| Candidate search | retrieval recall, index latency | precompute, index, shard by appropriate key | refresh lag and shard imbalance |
+| Feature I/O | p95 lookup, cache hit rate, age | batch fetch, versioned cache, colocate read path | stale values or invalid cache reuse |
+| Burst demand | queue depth, rejection and waiting time | bounded queue, admission control, autoscale | cold-start delay and cost |
+| Model load | warmup time, ready replicas, memory | preload reviewed artifact, staged rollout | duplicate memory during rollout |
+| Feedback lag | label maturity, join coverage | explicit outcome cutoff and deduplication | slower evaluation |
+
+A stateless ranker can scale horizontally if each replica loads the same model/feature contract, shares the correct identity policy and does not depend on hidden process-local state. Vertical scaling increases resources per machine but has hardware limits. Caching should include user or tenant scope where required, feature version, model version, query semantics and an expiration policy. Invalidating the wrong key can mix permissions or models. Sharding requires a stable routing key and a plan for hot keys. Batching is beneficial if the amortized cost reduction exceeds the extra waiting within the latency budget; a microbatch timeout bounds waiting. Avoid unbounded retries on an overloaded dependency: enforce deadlines, backoff, retry budget and idempotence for side effects.
+
+Failure is a design input. If optional features are missing, a model trained and tested for explicit missingness may still score; if required eligibility is unknown, do not bypass it. Use a reviewed deterministic eligible baseline or abstain when the primary ranker is unavailable. Return a versioned fallback indicator and count it. Readiness means a worker can actually load the compatible artifact and serve validated requests, not merely that its process exists. Maintain the prior compatible package and feature path for rollback. When the feature service fails, additional ranker replicas cannot fix freshness. Fault injection tests should verify timeout behavior, missing features, invalid model load, queue overflow, partial dependency failure and safe recovery.
+
+## Practice with complete solutions
+
+**1. Capacity arithmetic.** A stable service admits 40 requests/s; mean residence time is 150 ms. Calculate mean in-system concurrency. Hint: convert milliseconds to seconds.
+
+Solution: $150/1000=0.15$ seconds. $L=40\times0.15=6$ requests. This is the mean count including waiting, not a worker count or maximum.
+
+**2. Worker planning.** A sequential worker takes 25 ms per request; demand is 120 requests/s. Target utilization at most 60%. Hint: convert service time to seconds.
+
+Solution: $S=0.025$ seconds; offered work is $120\times0.025=3$ worker-seconds per second. $c\geq3/0.6=5$ workers. Nominal per-worker throughput is 40 requests/s. Verify p95, resource contention and burst recovery by load test before deployment.
+
+**3. Debugging.** A dashboard says p95 latency dropped after introducing an overload gate, but completion rate fell from 99% to 75%. Is this improvement? Hint: ask which requests are included.
+
+Solution: admitted latency may improve because many requests are rejected. Compare total eligible attempts, admission/rejection/timeout/fallback rates and end-to-end user experience. The gate could protect the service but fail availability requirements. Adjust capacity or fallback and test the actual decision contract; do not declare success on the conditional percentile alone.
+
+**4. Coding challenge.** In Lab 1, predict results with `limit=1` for the same arrival list. Hint: there is no waiting capacity.
+
+Solution: admit at 0 (finish 100), reject 10 and 20, admit at 100 (finish 200), reject 110, admit 300 (finish 400). All three admitted requests have 100 ms latency; three rejected requests are an explicit cost. Rerun `simulate([0,10,20,100,110,300], limit=1)` and compare the records. The right bound depends on user requirements, not merely low admitted latency.
+
+**5. Design/interview.** A ranking cache is shared across users and keyed only by query text. What can go wrong and how would you design a test?
+
+Solution: results may depend on permissions, personal features, time and artifact versions; sharing cached results can expose ineligible content or stale scores. Specify a scoped cache key and a reviewed TTL, enforce eligibility after retrieval, and test two users with disjoint permissions and the same query; verify neither receives the other's content. Simulate model update and feature expiry to test invalidation. Prefer no caching over unverified shared reuse.
+
+## Mini-project and interview-ready evidence
+Implement the bounded simulator and record all requests with outcome and latency. Design a recommendation service for the requirements table, draw offline/online paths, identify the data contract, calculate a worker hypothesis, and prepare a staged test plan. First validate on deterministic fixtures, then define representative load mixes, ramp, burst, soak and dependency-failure tests in an authorized environment. Set acceptance criteria before measuring: p95 plus success and fallback rates, quality and eligibility, memory, queue depth and version parity. Record actual observations separately from arithmetic assumptions. If only the simulator is run, label it as such; do not advertise a capacity benchmark. Explain why the simplest design is sufficient for the initial scale, when you would add a cache or replica, and how you would verify recovery. A strong interview answer connects each technology choice to a requirement and identifies one meaningful failure case.
+
+## Revision
+Latency, throughput and concurrency describe different dimensions. Little's law relates stable means; worker capacity needs a separate service model and real measurement. Bound queues, track rejection, measure the whole path and inspect tails. Design authorization, feature freshness, fallback and rollback before scaling. Add infrastructure only to resolve evidenced constraints.
+
+## Further reading
+- [Google Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml) — system boundaries and skew.
+- [Google SRE: Handling overload](https://sre.google/sre-book/handling-overload/) — overload design and testing.
+- [Python queue documentation](https://docs.python.org/3/library/queue.html) — local queue semantics.
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-ml-system-design-and-scalability-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Define the service boundary and workload. Measure or hypothesize arrival rate and average residence time, then calculate average concurrency as a consistency check. Identify CPU, memory, feature I/O and queue bottlenecks. Design bounded admission and fallbacks. Validate the architecture with realistic burst and failure cases, and revisit estimates when model or data contracts change.
+
+### Guided mathematical steps
+
+**Step 1.** Under stable-flow conditions, Lbar is average in-system request count, lambda arrival throughput and Wbar mean residence time.
+
+$$\bar L=\lambda\bar W$$
+
+**Step 2.** Units cancel to request count, not workers or a latency percentile.
+
+$$\bar L=(20\ \mathrm{requests/s})(0.2\ \mathrm{s})=4\ \mathrm{requests}$$
+
+**Step 3.** Doubling arrival rate doubles the average only if the assumed residence time and stability remain valid.
+
+$$\bar L_{\mathrm{hypothetical}}=40(0.2)=8$$
+
+### Solved numerical example
+
+At twenty requests per second and mean residence time 0.2 seconds, average in-system concurrency is four. This does not mean four workers always suffice: bursts, resource contention and tail latency still require testing.
+
+### Guided teaching lab
+
+Twenty requests per second times mean residence 0.2 seconds gives four requests in system on average. The admission rule permits depth three under limit four but rejects depth four. A local queue of maxsize two refuses its third immediate insertion.
+
+### Assumptions
+
+Little's law uses a stable average flow and consistent boundaries. The queue example is local and does not claim durability or multi-host coordination.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+arrival = 20.0
+residence = 0.2
+average_concurrency = arrival * residence
+assert average_concurrency == 4.0
+
+def admit(queue_depth, limit):
+    if queue_depth < 0 or limit < 0:
+        raise ValueError('counts')
+    return queue_depth < limit
+assert admit(3, 4) and (not admit(4, 4))
+```
 
 ```python
 import numpy as np
@@ -64,65 +314,16 @@ assert latency.max()>latency.mean()
 assert np.quantile(latency,.95)>np.median(latency)
 ```
 
-## Professional library implementation
-Python queue.Queue can enforce a local bounded work queue. A distributed queue or serving platform adds durability, scheduling and failure semantics that must be tested independently.
-
 ```python
-from queue import Queue,Full
-q=Queue(maxsize=2); q.put_nowait("r1"); q.put_nowait("r2")
-try: q.put_nowait("r3")
-except Full: pass
-else: raise AssertionError("unbounded admission")
-assert q.get_nowait()=="r1"
+from queue import Queue, Full
+q = Queue(maxsize=2)
+q.put_nowait('r1')
+q.put_nowait('r2')
+try:
+    q.put_nowait('r3')
+except Full:
+    pass
+else:
+    raise AssertionError('unbounded admission')
+assert q.get_nowait() == 'r1'
 ```
-
-## Output interpretation
-The average concurrency and queue-bound checks are exact under supplied assumptions. Synthetic latency values illustrate tails and are not a benchmark for any actual service.
-
-## Visualization
-```text
-requirements -> data / feature contracts -> candidate + model path -> bounded serving -> decisions -> delayed feedback
-                                      monitoring + fallback + rollback across boundaries
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Draw data and control paths, label ownership and measure tail latency and memory. Keep a simple baseline architecture until demand evidence justifies additional components.
-
-## Assumptions
-Little's law uses a stable average flow and consistent boundaries. The queue example is local and does not claim durability or multi-host coordination.
-
-## Advantages
-Requirements-driven design exposes hidden dependencies and makes resource/failure tradeoffs explicit before implementation.
-
-## Limitations
-Estimates can be wrong when workloads shift. Distributed components add consistency and operational costs, and averages conceal burst behavior.
-
-## Common mistakes
-Sizing only from mean model-call time, adding infrastructure without a bottleneck, ignoring feature freshness and providing silent unsafe fallback predictions weaken the system.
-
-## Comparison with alternatives
-Batch architecture favors scheduled efficiency; online architecture favors freshness/latency; streaming introduces event-time state. Choose from decision requirements rather than a fashionable stack.
-
-## Coding exercises
-Double arrival rate with unchanged mean residence time. Answer: average concurrency doubles to eight under the same stable-flow assumptions; actual residence time may change when resources saturate.
-
-## Mathematical exercises
-Why can an average-capacity estimate fail a p99 latency objective? Answer: tail events and queue bursts are not determined by the average relation.
-
-## Quiz with answer explanations
-Does adding replicas fix a feature pipeline returning stale values? A: yes; B: no. Answer B. Scaling prediction compute does not repair a different dependency's semantics.
-
-## Real-world mini-project
-Design a small recommendation or prediction system with a written workload and failure model. Deliver architecture, capacity arithmetic, queue simulator, fallback contract and a load-test plan. Label measured evidence separately from estimates.
-
-## Interview questions
-What should precede choosing a model server? Answer: workload and decision requirements. Why feedback design? Answer: future training/evaluation depends on what outcomes can be observed.
-
-## Revision summary
-Design the whole decision path. Use capacity formulas as checks, bound work and validate bottlenecks, tails and failure responses with evidence.
-
-## Further reading
-- [Google ML systems rules](https://developers.google.com/machine-learning/guides/rules-of-ml).
-- [Google SRE handling overload](https://sre.google/sre-book/handling-overload/).

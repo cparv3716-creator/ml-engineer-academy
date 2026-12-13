@@ -1,0 +1,314 @@
+---
+id: ensembles-gradient-boosting
+title: "Gradient Boosting"
+status: published
+---
+
+# Gradient Boosting
+
+## Introduction
+Gradient boosting adds functions that approximate negative loss gradients. Squared-loss residual fitting is one special case, not the definition for every boosting objective.
+
+## Learning objectives
+- `ensembles-gradient-boosting-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ensembles-decision-trees`, `supervised-gradient-descent`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Functional descent treats training predictions as a vector.
+
+## Real-world motivation
+Use Iris development data to compare learning-rate/round-count pairs and track stage-wise validation loss. Keep stopping selection separate from final assessment.
+
+## Intuitive explanation
+Build the next small tree to correct the direction of the current model’s mistakes, then take a controlled step rather than replacing the whole model.
+
+Rather than repeatedly fitting the original target, gradient boosting asks each new learner to correct what the current ensemble gets wrong under a chosen loss. For squared error that correction is the residual. For another loss it is the negative derivative with respect to current predictions. The ensemble adds a small fitted correction, recomputes targets, and repeats.
+
+## Detailed theory
+Functional descent treats training predictions as a vector. Pseudo-residuals depend on the loss; logistic boosting uses probability residuals rather than raw class-code residuals. Learning rate, tree complexity and iteration count jointly regularize the additive model. Training loss decrease does not guarantee test improvement.
+
+Initialize the additive model to the constant minimizing loss. For squared loss this is mean target; for binary logistic loss with logits it is the log-odds of prevalence when both classes exist. In functional descent, the model values at training inputs are a vector. Compute negative gradients at each value, fit a regression tree to those pseudo-residuals, choose a step or leaf-specific adjustment, and add a shrunk update. Prediction on a new input sums the initial constant and all stored weak learners. The scratch squared-loss example uses an exact residual projection, so gamma=1; more general weak functions require line search or loss-specific leaf updates.
+
+For binary logistic loss with y=0 or 1 and raw score F, probability is sigmoid(F). The loss is log(1+exp(F))−yF and derivative with respect to F is p−y. Pseudo-residual y−p is bounded and is not the difference of a hard class label and prediction. Multiclass boosting requires vector scores and a suitable multiclass objective. Learning rate, tree size and number of rounds interact: small steps often need more rounds, and stopping belongs to development. Unlike AdaBoost, the negative gradient depends on the selected differentiable loss rather than one fixed exponential reweighting.
+
+## Mathematical formulation
+$r_{it}=-\partial\ell(y_i,F_i)/\partial F_i$, $F_t=F_{t-1}+\eta\gamma_th_t$. For half-squared loss, $r=y-F$ and a line-search coefficient is $\gamma=(r^Th)/(h^Th)$ when nonzero.
+
+## Explanation of every symbol
+F current prediction function, r pseudo-residual, h weak regression function, gamma step coefficient, eta shrinkage and t round.
+
+## Step-by-step derivation
+1. Differentiate loss with respect to each current prediction, not directly with respect to a tree threshold.
+
+2. Fit a weak learner to the negative-gradient targets.
+
+3. For squared loss along a fixed h, differentiate the quadratic in gamma to obtain the residual-product ratio.
+
+4. Apply shrinkage and repeat; recompute residuals after every update.
+
+### Derive residual gradient and least-squares line search
+
+**Step 1.** y_i target, F_i current score. Chain rule on squared residual gives derivative in prediction space.
+
+$$
+\ell_i=\tfrac12(y_i-F_i)^2,\quad \frac{\partial\ell_i}{\partial F_i}=F_i-y_i
+$$
+
+**Step 2.** For half-squared loss, pseudo-residual is ordinary residual.
+
+$$
+r_i=-\frac{\partial\ell_i}{\partial F_i}=y_i-F_i
+$$
+
+**Step 3.** h is fixed weak learner prediction vector, gamma scalar line-search coefficient. Expand quadratic.
+
+$$
+Q(\gamma)=\tfrac12\|r-\gamma h\|_2^2=\tfrac12(r^Tr-2\gamma r^Th+\gamma^2h^Th)
+$$
+
+**Step 4.** If h is nonzero, curvature h^Th is positive. If h=0, no correction is possible.
+
+$$
+Q^\prime(\gamma)=-r^Th+\gamma h^Th=0\implies\gamma^*=\frac{r^Th}{h^Th}
+$$
+
+**Step 5.** eta is shrinkage, generally positive and at most one in this example. For the perfect residual stump h=r, gamma=1.
+
+$$
+F_{\mathrm{new}}=F+\eta\gamma^*h
+$$
+
+**Step 6.** Initial half-MSE=2; new residuals (-1,-1,1,1) give half-MSE=.5. Each later round recomputes residuals.
+
+$$
+y=(0,0,4,4),\ F=(2,2,2,2),\ \eta=.5\implies F_{\mathrm{new}}=(1,1,3,3)
+$$
+
+**Step 7.** For binary log loss on raw logits, differentiate log-sum-exp to get probability residual. This is not raw squared error or hard-label residual.
+
+$$
+\ell_{\mathrm{log}}(F,y)=\log(1+e^F)-yF,\quad -\partial_F\ell=y-\frac1{1+e^{-F}}
+$$
+
+## Solved numerical example
+For targets (0,0,4,4), initial constant prediction is 2. Residuals are (-2,-2,2,2). A stump at 1.5 fits those residuals exactly; shrinkage 0.5 gives new predictions (1,1,3,3), reducing half-mean-squared loss from 2 to 0.5.
+
+If residual r=(2,1) and a restricted learner h=(1,1), then gamma=(2+1)/(1+1)=1.5. With eta=.5, correction is (.75,.75). New residual=(1.25,.25); half-MSE=(1.5625+.0625)/4=.40625 compared with initial (4+1)/4=1.25. A fitted least-squares leaf mean would already contain gamma scaling; do not multiply by it twice.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+x, y = np.arange(4.), np.array([0.,0.,4.,4.])
+F = np.full(4,y.mean())
+initial = np.mean((y-F)**2)/2
+for iteration in range(3):
+    residual = y-F
+    candidates = []
+    for threshold in [.5,1.5,2.5]:
+        left = x <= threshold
+        h = np.where(left,residual[left].mean(),residual[~left].mean())
+        candidates.append(h)
+    h = min(candidates,key=lambda h: np.sum((residual-h)**2))
+    F += .5*h
+    if iteration == 0:
+        np.testing.assert_allclose(F,[1.,1.,3.,3.])
+assert np.mean((y-F)**2)/2 < initial
+```
+
+**Code walkthrough.** The initial mean is the optimal constant under squared loss. Each round builds new residual targets and searches all tiny stump partitions. Leaf means implement least-squares projection of the residual. The first exact update is audited numerically; subsequent rounds must recompute residuals rather than fitting the original labels again.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Initialize training predictions to mean and calculate half-MSE.
+- Lines 5–11: Recompute negative gradient each round; fit candidate stump leaf means to residuals.
+- Lines 12–14: Choose best residual projection and apply shrinkage; audit first update.
+- Lines 15–16: Verify exact first predictions and lower final training loss.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The original F and residual arrays have one value per training row. Each threshold yields one vector of piecewise constant residual predictions. The candidate comparison uses sum of squared residual fitting errors. For queries, store each threshold and both leaf means rather than only the training vector F. Dot products r@h and h@h compute the scalar line search when shapes match.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.ensemble import GradientBoostingRegressor
+X = load_iris().data
+model = GradientBoostingRegressor(n_estimators=20,max_depth=2,learning_rate=.1,random_state=7).fit(X[:100,:3],X[:100,3])
+stages = list(model.staged_predict(X[100:,:3]))
+assert len(stages) == 20
+np.testing.assert_allclose(stages[-1],model.predict(X[100:,:3]))
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Fit a fixed stage-wise regressor on the constructed Iris feature-prediction task.
+- Lines 6–7: Collect every stage prediction and verify count.
+- Lines 8–8: Final stage must match full predict output.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Store scratch stump stages and inspect real stage-wise validation
+
+Implement the original four-row example with stored weak learners so it can predict new inputs. Verify the line-search ratio and a logistic pseudo-residual. Then compare two fixed learning rates on a random Iris regression development split.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.metrics import mean_squared_error
+x=np.arange(4.);y=np.array([0.,0.,4.,4.]);initial=y.mean();F=np.full(4,initial);stages=[]
+for _ in range(3):
+    r=y-F;choices=[]
+    for t in [.5,1.5,2.5]:
+        mask=x<=t;left=r[mask].mean();right=r[~mask].mean();h=np.where(mask,left,right)
+        choices.append((np.sum((r-h)**2),t,left,right,h))
+    _,t,left,right,h=min(choices,key=lambda row:row[0]);gamma=(r@h)/(h@h)
+    stages.append((t,.5*gamma*left,.5*gamma*right));F+=.5*gamma*h
+    print(f'Stage {len(stages)}: split={t}, gamma={gamma:.2f}, half MSE={np.mean((y-F)**2)/2:.6f}')
+def predict(z):
+    z=np.asarray(z);return initial+sum(np.where(z<=t,l,r) for t,l,r in stages)
+np.testing.assert_allclose(predict(x),F);np.testing.assert_allclose(F,[.25,.25,3.75,3.75])
+assert np.isclose(np.array([2.,1.])@np.ones(2)/2,1.5)
+assert np.isclose(1-1/(1+np.exp(0)),.5)
+X=load_iris().data;features=X[:,:3];target=X[:,3]
+a,b=train_test_split(np.arange(len(X)),test_size=.3,random_state=7)
+fig,ax=plt.subplots(figsize=(7,4))
+for eta in [.05,.3]:
+    model=GradientBoostingRegressor(n_estimators=80,max_depth=2,learning_rate=eta,random_state=7).fit(features[a],target[a])
+    tr=[mean_squared_error(target[a],p) for p in model.staged_predict(features[a])];va=[mean_squared_error(target[b],p) for p in model.staged_predict(features[b])]
+    assert len(tr)==len(va)==80
+    print(f'Rate {eta}: final train MSE={tr[-1]:.4f}, valid MSE={va[-1]:.4f}')
+    line,=ax.plot(np.arange(1,81),va,label=f'Valid eta={eta}');ax.plot(np.arange(1,81),tr,'--',color=line.get_color(),label=f'Train eta={eta}')
+ax.set(xlabel='Boosting stage',ylabel='MSE (cm squared)',title='Stage-wise development error');ax.legend(fontsize=8);fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–15: Fit successive residual stumps with stored threshold and scaled leaf values; report exact stage losses.
+- Lines 16–20: Predict from stored stage functions, verify training parity and final hand fixture, line-search and logistic residual.
+- Lines 21–29: Use a fixed Iris feature-prediction split, fit two stage policies, calculate actual MSE curves.
+- Lines 30–30: Label squared target units and development stage axis.
+
+**Observed output in the recorded environment.**
+
+```text
+Stage 1: split=1.5, gamma=1.00, half MSE=0.500000
+Stage 2: split=1.5, gamma=1.00, half MSE=0.125000
+Stage 3: split=1.5, gamma=1.00, half MSE=0.031250
+Rate 0.05: final train MSE=0.0191, valid MSE=0.0384
+Rate 0.3: final train MSE=0.0066, valid MSE=0.0510
+```
+
+The exact toy half-MSE sequence is .5, .125, .03125; it shrinks because residuals remain exactly representable. The Iris MSE plot is not half-MSE, and actual validation loss need not decrease. Tune stopping only on development; a fresh test is needed after selection.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Use Iris development data to compare learning-rate/round-count pairs and track stage-wise validation loss. Keep stopping selection separate from final assessment.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Loss must supply an appropriate gradient or defined surrogate. The squared-loss scratch update is not the residual rule for every classification loss.
+
+## Advantages
+Boosting adapts weak learners to many losses and nonlinear structure.
+
+## Limitations
+Boosting adapts weak learners to many losses and nonlinear structure; sequential fits, sensitive settings and overfitting require care. Bagging primarily reduces variance through averaging.
+
+## Common mistakes
+Do not fit original targets every round, reuse stale residuals, use ordinary residual for every loss, multiply leaf scaling twice, or choose best stage from final test. Record loss convention and shrinkage.
+
+## Comparison with alternatives
+Boosting adapts weak learners to many losses and nonlinear structure; sequential fits, sensitive settings and overfitting require care. Bagging primarily reduces variance through averaging. **Computational cost:** T sequential tree fits; inference cost grows with total retained tree nodes and path lengths.
+
+## Coding exercises
+Use shrinkage one for the first toy round. Hint: The stump fits every residual exactly. Answer: Predictions become (0,0,4,4) and training loss zero in this constructed problem; that is not a generalization result.
+
+## Mathematical exercises
+Derive the line-search coefficient for squared loss. Hint: Differentiate half the norm of r minus gamma h squared. Answer: Stationarity gives $h^Tr-\gamma h^Th=0$, so gamma is the stated ratio when h has nonzero norm.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: initial prediction
+
+**Hint 1.** Targets 2,4,9.
+
+**Hint 2.** Squared loss constant is mean.
+
+**Worked solution.** Initial prediction=5; residuals -3,-1,4 sum zero. Half-MSE=(9+1+16)/6=26/6.
+
+### 2. Calculation: line search
+
+**Hint 1.** r=(3,-1), h=(1,-1).
+
+**Hint 2.** Dot product=4, squared norm=2.
+
+**Worked solution.** Gamma=2. With eta=.25 correction=(.5,-.5), remaining residual=(2.5,-.5). Half-MSE=(6.25+.25)/4=1.625 versus initial 2.5.
+
+### 3. Engineering: classification loss
+
+**Hint 1.** Do not subtract hard labels from y.
+
+**Hint 2.** At logit 0, p=.5.
+
+**Worked solution.** For y=1 pseudo-residual=.5; y=0 gives -.5. Fit weak regression functions to these gradient targets and use loss-appropriate updates. Compare log loss on development; choose rounds/learning rate before final test.
+
+## Quiz with answer explanations
+Are raw residuals the negative gradient for every loss?
+
+A: Yes
+
+B: No
+
+Answer: B. They are specific to squared loss; other objectives produce different pseudo-residuals.
+
+## Real-world mini-project
+Use Iris development data to compare learning-rate/round-count pairs and track stage-wise validation loss. Keep stopping selection separate from final assessment. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Are raw residuals the negative gradient for every loss? Answer: They are specific to squared loss; other objectives produce different pseudo-residuals. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Gradient boosting adds functions that approximate negative loss gradients. Squared-loss residual fitting is one special case, not the definition for every boosting objective. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Compute negative gradient, fit weak correction, choose step, shrink and add, then recompute. Store functions for new inputs and assess stages on held-out development.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/ensemble.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

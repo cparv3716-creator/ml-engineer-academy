@@ -1,133 +1,295 @@
 ---
 id: deep-learning-sgd-momentum-and-rmsprop
-title: "Gradient descent, SGD, momentum and RMSProp"
+title: "SGD, Momentum and RMSProp"
 status: published
 ---
 
-# Gradient descent, SGD, momentum and RMSProp
-
-## Introduction
-An optimizer converts derivatives into parameter updates. Full-batch gradient descent uses the whole training set; SGD uses sampled observations or minibatches. Momentum and RMSProp modify how gradient history affects future steps.
-
-## Learning objectives
-- `deep-learning-sgd-momentum-and-rmsprop-apply`: compute sequential SGD, momentum and RMSProp updates and distinguish sampling noise from adaptive scaling.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `deep-learning-backpropagation-and-chain-rule`, `deep-learning-loss-functions`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# SGD, Momentum and RMSProp
 
-## Why the concept exists
-A gradient points uphill locally, but the step length and direction history still need rules. Narrow curved valleys can make plain descent oscillate; gradients of different scales can make one global step size inefficient.
+## 1. From gradient to movement
 
-## Real-world motivation
-Training a neural classifier on a CPU may require many small batches because the whole dataset does not fit in memory. A stable optimizer permits useful progress under noisy gradients, but cannot repair mislabeled data or leakage.
+Backpropagation tells us the sensitivity of a loss to the current parameters. It does not decide how far to move. An optimizer chooses an update rule. Consider training a classifier when the full dataset does not fit in memory: a small batch supplies an estimate of the gradient, but estimates vary between batches. A useful optimizer must handle this noise and curvature without losing the intended objective.
 
-## Intuitive explanation
-SGD follows the latest slope. Momentum keeps a rolling velocity, smoothing persistent directions. RMSProp remembers recent squared slopes and divides by their typical magnitude, shrinking steps along coordinates with large recent gradients.
+This lesson distinguishes full-batch gradient descent, stochastic/minibatch gradient descent (SGD), momentum and RMSProp. We will derive their recurrences, trace several actual steps and compare them on a two-dimensional quadratic. Review partial derivatives, the chain rule and loss reductions. The lab is a numerical optimizer experiment, not a claim about test accuracy.
 
-## Detailed theory
-A minibatch average is an unbiased full-data gradient estimate under uniform sampling and suitable independence assumptions, although its variance depends on batch construction. Momentum conventions differ: this lesson uses an unnormalized velocity accumulation. RMSProp maintains an exponential average of squared gradients. An epsilon protects the denominator but also affects updates for small gradients. These methods have state, so resumable training requires optimizer state as well as model weights. Shuffling correlated rows is not a substitute for a correct time-based evaluation split.
+## 2. Gradient descent and stochastic estimates
 
-## Mathematical formulation
-$\theta_{t+1}=\theta_t-\eta g_t$. Momentum uses $v_t=\beta v_{t-1}+g_t$ then subtracts $\eta v_t$. RMSProp uses $s_t=\rho s_{t-1}+(1-\rho)g_t^2$ then subtracts $\eta g_t/(\sqrt{s_t}+\epsilon)$ coordinatewise.
+Let $\theta\in\mathbb{R}^d$ collect the model's $d$ parameters. For a dataset of $N$ examples with individual losses $\ell_i(\theta)$, the full objective is $L(\theta)=N^{-1}\sum_i\ell_i(\theta)$. Let $g=\nabla_\theta L(\theta)$ be its gradient. The first-order Taylor approximation for a small displacement $\Delta\theta$ is
 
-## Explanation of every symbol
-$\theta_t$ is the parameter vector before step t, $g_t$ the loss gradient, eta the learning rate, v accumulated velocity and s squared-gradient history. Beta and rho are decay factors between zero and one; epsilon is a positive numerical stabilizer.
+$$
+L(\theta+\Delta\theta)\approx L(\theta)+g^T\Delta\theta.
+$$
 
-## Step-by-step derivation
-For a differentiable loss, the first-order change is approximately $g_t^T\Delta\theta$. Choosing $\Delta\theta=-\eta g_t$ makes it $-\eta\|g_t\|^2$, a local decrease for a sufficiently small step. Expanding the momentum recurrence shows older gradients weighted by powers of beta. Expanding RMSProp gives a weighted history of squared coordinate magnitudes.
+Taking $\Delta\theta=-\eta g$ with learning rate $\eta>0$ gives
 
-## Solved numerical example
-For loss theta squared divided by two, theta=2 and eta=0.1, SGD gives 1.8 then 1.62. Momentum with beta=0.9 starts v=2, then v=0.9*2+1.8=3.6, producing theta=1.44 on step two. It moves farther because both gradients agree.
+$$
+g^T\Delta\theta=-\eta g^Tg=-\eta\|g\|_2^2.
+$$
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+Unless $g=0$, this is negative. A sufficiently small step decreases a differentiable loss locally. A large step can increase the true loss because the approximation neglects curvature. If $\theta_t$ is the vector before update $t$, plain descent uses $\theta_{t+1}=\theta_t-\eta g_t$.
+
+A minibatch of size $B$ with indices $I_1,\ldots,I_B$ uses $g_t=B^{-1}\sum_{j=1}^B\nabla\ell_{I_j}(\theta_t)$. If each index is drawn uniformly from the fixed dataset (conditional on current parameters), then
+
+$$
+\begin{aligned}E[g_t\mid\theta_t]&=\frac1B\sum_j\frac1N\sum_i\nabla\ell_i(\theta_t)\\&=\nabla L(\theta_t).\end{aligned}
+$$
+
+Independent with-replacement sampling further gives covariance of the average equal to the single-example covariance divided by $B$. Without-replacement sampling, correlated examples, weighted sampling and sequential batches have other variance/dependence properties. Increasing batch size often reduces gradient noise, but changes memory, updates per epoch and the learning-rate tuning problem. The word SGD is commonly used for minibatch updates, not only single-example updates. For time-dependent data, do not shuffle the held-out split across the future just to obtain random training batches.
+
+### Worked scalar example and step-size stability
+
+Take $L(\theta)=\theta^2/2$, with one parameter, so $g=\theta$. Start at 2 with $\eta=0.1$. The first update gives $2-0.1(2)=1.8$. The second gives $1.8-0.1(1.8)=1.62$. Loss decreases from 2 to 1.62 to 1.3122. In general $\theta_t=(1-\eta)^t\theta_0$. For nonzero starting value, the magnitude contracts exactly when $|1-\eta|<1$, equivalently $0<\eta<2$. At $\eta=2$, the sign alternates but magnitude stays fixed; at $\eta=2.5$, magnitude multiplies by 1.5 each step. If curvature is $a>0$ in $L=a\theta^2/2$, the contraction condition is $0<\eta<2/a$. One step size therefore behaves differently along directions of different curvature.
+
+## 3. Momentum: remembering direction
+
+Momentum uses a velocity vector $v_t$ initialized at zero. This lesson uses the unnormalized convention (no $(1-\beta)$ factor) and ordinary, non-Nesterov momentum:
+
+$$
+v_t=\beta v_{t-1}+g_t,\qquad \theta_{t+1}=\theta_t-\eta v_t,
+$$
+
+where $0\leq\beta<1$ controls history and all vectors have the parameter shape. Take the first update at index 1, with $v_0=0$. Repeated substitution gives
+
+$$
+\begin{aligned}v_1&=g_1,\\v_2&=\beta g_1+g_2,\\v_3&=\beta^2g_1+\beta g_2+g_3,\\v_t&=\sum_{k=1}^t\beta^{t-k}g_k.\end{aligned}
+$$
+
+Persistent gradient directions add; rapidly alternating signs can partly cancel. If the gradient were constant $g$, then $v_t=g(1-\beta^t)/(1-\beta)$, so the asymptotic effective step along that direction is larger than plain descent. A convention that uses normalized exponential averages instead has a different step-size interpretation. Compare formulas before comparing optimizer names.
+
+With the original scalar example and $\beta=0.9$, step one: $g_1=2$, $v_1=2$, parameter 1.8. Step two: $g_2=1.8$, $v_2=0.9(2)+1.8=3.6$, parameter $1.8-0.1(3.6)=1.44$. Step three: $g_3=1.44$, $v_3=0.9(3.6)+1.44=4.68$, parameter 0.972. Momentum can move farther in persistent directions, but it can overshoot when the gradient changes sign. If the second supplied gradient were -1.8, then $v_2=0$, so the step would be zero, not a step in the new direction immediately.
+
+### Pure Python: compare update traces
+
+No third-party packages. Each algorithm gets its own initial parameter. The gradient is evaluated at the current parameter before an update, and velocity is retained across steps. The list includes initial position so the trajectory can be checked by hand.
 
 ```python
-theta=2.; v=0.; eta=.1
-for _ in range(2):
-    g=theta; v=.9*v+g; theta-=eta*v
-assert abs(theta-1.44)<1e-12
-plain=2.
-for _ in range(2): plain-=.1*plain
-assert abs(plain-1.62)<1e-12
+def optimize(theta, eta, beta, steps):
+    velocity = 0.0
+    trace = [theta]
+    for _ in range(steps):
+        gradient = theta  # derivative of theta^2 / 2
+        velocity = beta * velocity + gradient
+        theta -= eta * velocity
+        trace.append(theta)
+    return [round(v,6) for v in trace]
+print("SGD on full scalar objective:", optimize(2.,0.1,0.,3))
+print("momentum:", optimize(2.,0.1,0.9,3))
+print("unstable step:", optimize(2.,2.5,0.,3))
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output (verified locally):**
+
+    SGD on full scalar objective: [2.0, 1.8, 1.62, 1.458]
+    momentum: [2.0, 1.8, 1.44, 0.972]
+    unstable step: [2.0, -3.0, 4.5, -6.75]
+
+Here beta zero reproduces plain descent. The unstable trajectory increases magnitude at each step. This code uses exact full-objective gradients rather than sampled data. Change `eta` to 2 to observe the constant-magnitude oscillation predicted by the contraction argument.
+
+## 4. RMSProp: adapting coordinate scales
+
+A single learning rate can be too small along a flat direction and too large along a steep one. RMSProp maintains an exponentially weighted history of squared gradients, elementwise. Let $s_t$ have the same shape as $\theta$, initialized at zero; $0\leq\rho<1$ is decay and $\epsilon>0$ is a denominator stabilizer. In the convention used here,
+
+$$
+s_t=\rho s_{t-1}+(1-\rho)g_t^2,\qquad \theta_{t+1}=\theta_t-\eta\frac{g_t}{\sqrt{s_t}+\epsilon}.
+$$
+
+Squaring, square root and division are coordinatewise. Expanding the recurrence gives $(1-\rho)\sum_{k=1}^t\rho^{t-k}g_k^2$. This is an uncentered second-moment estimate, not a variance (no subtraction of mean). RMSProp as taught here does not bias-correct the initial zero state. Libraries can differ in epsilon placement and options such as momentum or centered estimates; the formula, not just the name, specifies the algorithm.
+
+Original two-coordinate example: $g=(2,0.2)$, $s_0=(0,0)$, $\rho=0.9$. Then
+
+$$
+s_1=0.1(4,0.04)=(0.4,0.004).
+$$
+
+With $\eta=0.1$ and negligible epsilon, both positive step magnitudes are approximately $0.1/\sqrt{0.1}=0.316228$. This is much closer in scale than the plain step $(0.2,0.02)$. The step is not always equal between coordinates: later gradients depend on their different histories. Suppose the next supplied gradients are $(1,0.4)$. Then $s_2=(0.36,0.0036)+0.1(1,0.16)=(0.46,0.0196)$. The next step is approximately $(0.147442,0.285714)$, illustrating adaptation. If epsilon dominates the denominator, exact scale invariance fails. If a coordinate gradient and its history are zero, positive epsilon avoids zero division and the step is zero.
+
+### NumPy — compare optimizer trajectories in a narrow valley
+
+The test objective is $L(u,v)=(u^2+20v^2)/2$, gradient $(u,20v)$, starting at `(2,1)`. The contour lines represent the same objective for every optimizer. For plain descent the largest curvature 20 requires learning rate below 0.1. We use 0.04 for all three as an illustrative matched-budget trial, not a fair claim of each algorithm's tuned optimum. The state arrays are separate for each run. NumPy and Matplotlib are CPU/browser-candidate dependencies.
 
 ```python
 import numpy as np
-g=np.array([2.,.2]); s=np.zeros(2); rho=.9
-s=rho*s+(1-rho)*g*g
-step=.1*g/(np.sqrt(s)+1e-8)
-np.testing.assert_allclose(s,[.4,.004])
-np.testing.assert_allclose(step[0],step[1],rtol=2e-6)
-assert np.isfinite(step).all()
+import matplotlib.pyplot as plt
+
+def objective(theta):
+    return 0.5*(theta[0]**2 + 20*theta[1]**2)
+def run(kind, eta=0.04, steps=60):
+    theta = np.array([2.,1.]); v = np.zeros(2); s = np.zeros(2)
+    path = [theta.copy()]
+    for _ in range(steps):
+        g = theta*np.array([1.,20.])
+        if kind == "momentum":
+            v = 0.9*v + g
+            delta = eta*v
+        elif kind == "RMSProp":
+            s = 0.9*s + 0.1*g*g
+            delta = eta*g/(np.sqrt(s)+1e-8)
+        else:
+            delta = eta*g
+        theta = theta - delta
+        path.append(theta.copy())
+    return np.array(path)
+g = np.array([2.,0.2]); s = 0.1*g*g
+print("RMSProp initial state:", np.round(s,6).tolist())
+print("first delta:", np.round(0.1*g/(np.sqrt(s)+1e-8),6).tolist())
+fig,axes = plt.subplots(1,2,figsize=(10,4))
+x,y = np.meshgrid(np.linspace(-2.5,2.5,100),np.linspace(-1.4,1.4,100))
+axes[0].contour(x,y,0.5*(x*x+20*y*y),levels=[0.1,0.5,1,2,4,8,12,18],colors="gray")
+for name in ["SGD","momentum","RMSProp"]:
+    path = run(name)
+    losses = [objective(t) for t in path]
+    print(name, "final loss:", round(losses[-1],8))
+    axes[0].plot(path[:,0],path[:,1],marker=".",markersize=3,label=name)
+    axes[1].semilogy(np.maximum(losses,1e-14),label=name)
+axes[0].set(xlabel="u",ylabel="v",title="Parameter paths")
+axes[1].set(xlabel="updates",ylabel="objective (log scale)",title="Same 60-step budget")
+for ax in axes:ax.legend()
+fig.tight_layout();plt.show()
 ```
 
-## Professional library implementation
-PyTorch SGD supports momentum; zero_grad clears the previous accumulated gradient before each new backward pass.
+**Expected output (verified locally):**
 
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+    RMSProp initial state: [0.4, 0.004]
+    first delta: [0.316228, 0.316228]
+    SGD final loss: 0.01491344
+    momentum final loss: 0.00775022
+    RMSProp final loss: 0.00204141
 
-```python optional
+The narrow contour valley reflects much greater curvature in the vertical coordinate. The trajectory and loss curves reveal overshoot and the effects of history. The plotted loss floor only avoids logarithm of zero and does not alter updates. To compare optimizers scientifically, sweep learning rates and report both convergence and matched compute; a single rate can favor one method unfairly. On actual data, a low training loss is not necessarily low validation loss.
+
+### Professional library — PyTorch state and update parity
+
+Native CPU PyTorch. `zero_grad(set_to_none=True)` clears accumulated gradients before each backward pass. The SGD momentum configuration matches the unnormalized recurrence used here. PyTorch's default RMSprop options can be configured to match our simple recurrence with `alpha=0.9` and epsilon outside the square root.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
 import torch
-p=torch.nn.Parameter(torch.tensor(2.))
-opt=torch.optim.SGD([p],lr=.1,momentum=.9)
-for _ in range(2):
-    opt.zero_grad(); loss=p.square()/2; loss.backward(); opt.step()
-assert torch.allclose(p.detach(),torch.tensor(1.44))
+p = torch.nn.Parameter(torch.tensor(2.,dtype=torch.float64))
+opt = torch.optim.SGD([p],lr=0.1,momentum=0.9)
+for t in range(1,3):
+    opt.zero_grad(set_to_none=True)
+    loss = p.square()/2
+    loss.backward()
+    opt.step()
+    v = opt.state[p]["momentum_buffer"].item()
+    print(f"step {t}: parameter={p.item():.6f}, velocity={v:.6f}")
+r = torch.nn.Parameter(torch.zeros(2,dtype=torch.float64))
+ropt = torch.optim.RMSprop([r],lr=0.1,alpha=0.9,eps=1e-8,momentum=0,centered=False)
+r.grad = torch.tensor([2.,0.2],dtype=torch.float64)
+ropt.step()
+print("RMSProp parameters:", [round(v,6) for v in r.tolist()])
+print("squared state:", [round(v,6) for v in ropt.state[r]["square_avg"].tolist()])
 ```
 
-## Output interpretation
-The two-step values expose momentum state and update ordering. RMSProp approximately equalizes these differently scaled initial gradients; epsilon prevents exact scale invariance.
+**Expected output (verified locally):**
 
-## Visualization
-```text
-batch -> loss -> gradient -> optimizer state -> parameter update -> next batch
-```
+    step 1: parameter=1.800000, velocity=2.000000
+    step 2: parameter=1.440000, velocity=3.600000
+    RMSProp parameters: [-0.316228, -0.316228]
+    squared state: [0.4, 0.004]
 
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+The original scalar trace and RMSProp first step agree with hand calculations. In the final RMSprop check we explicitly supply a gradient instead of training a model. Do not create a new optimizer object inside every batch; that would discard velocity and squared state. Save optimizer state, model weights, learning-rate schedule, random state and data iteration position when exact resumption matters. Gradient accumulation across minibatches is distinct from momentum: it changes the gradient fed into the optimizer before an update, whereas momentum is a retained optimizer state after earlier updates.
 
-## Practical implications
-Tune learning rate before adding complexity. Compare optimizers under a matched training budget, validation split and schedule. Save random-state and optimizer-state information when exact continuation matters.
+## 5. Practical choices and debugging
 
-## Assumptions
+Plain SGD needs little state beyond parameters and gradients. Momentum needs one additional vector; RMSProp needs a squared-history vector. A float32 vector of $d$ parameters needs about $4d$ bytes, excluding metadata and allocator overhead, so optimizer state matters for large models. In minibatch training, compute all parameter gradients before updating any parameter; otherwise some derivatives come from inconsistent parameter versions. Use a finite loss/gradient check and investigate exploding gradients before assuming clipping or an optimizer change fixes the model. Check actual objective reduction, learning rate and scheduler order. Use the registered learning-rate/gradient-descent labs to explore small and large steps; the stateful comparison is the runnable plot above.
+
+## 6. Exercises and solutions
+
+**Numerical.** Starting at 3 on $L=\theta^2/2$ with eta 0.2, plain descent gives 2.4, then 1.92. For momentum beta 0.5, first velocity 3, second velocity $1.5+2.4=3.9$, second position $2.4-0.78=1.62$.
+
+**Math.** For $L=5\theta^2/2$, solve the contraction condition. Hint: derivative is $5\theta$. Solution: multiplier $1-5\eta$ has absolute value below one iff $0<\eta<0.4$. At eta 0.4 the iterate oscillates.
+
+**RMSProp.** At fresh state, $g=-3,\rho=0.75,\eta=0.1$. Solution: $s=0.25(9)=2.25$; the signed delta is approximately $-0.1(3)/1.5=-0.2$; subtracting this increases the parameter by 0.2.
+
+**Debugging.** Loss drops when using one batch but spikes when accumulating two batches. Check reduction: if gradients of two means are summed rather than averaged when batches have equal size, gradient magnitude doubles. For unequal sizes weight each gradient by its share of total valid observations. Keep the momentum state across optimizer steps; zero gradient buffers at the start of the intended accumulation window, not between accumulated microbatches.
+
+**Coding project.** Run `run("SGD",eta=0.12)` in the contour example. The vertical coordinate is multiplied by $1-20(0.12)=-1.4$ each step, so the objective diverges unless it starts at zero. Try rates 0.01, 0.04, 0.08 for each algorithm; use separate runs with identical starting values and 60 updates. Record final and best objective, plot trajectories, and explain why comparing only equal rates is not enough to select a production optimizer.
+
+**Interview.** Why can momentum continue moving when the current gradient is zero? The velocity contains past gradients, so $v_t=\beta v_{t-1}$ may be nonzero. Why save optimizer state? These vectors determine the next update even when model weights match. Does RMSProp track variance? No, the basic form tracks uncentered squared gradient magnitude. A centered option is a different algorithmic configuration.
+
+## 7. Revision
+
+The gradient is local sensitivity; the optimizer chooses an update. SGD uses a full or sampled gradient, momentum accumulates a signed direction, RMSProp scales each coordinate by recent squared magnitude. Learning rate, reduction convention, state and data sampling are part of the actual training recipe. Verify optimizer arithmetic on a small fixture before comparing full training performance.
+
+Further reading: [PyTorch optimizers](https://docs.pytorch.org/docs/stable/optim.html), [Deep Learning, optimization](https://www.deeplearningbook.org/contents/optimization.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-sgd-momentum-and-rmsprop-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+For a differentiable loss, the first-order change is approximately $g_t^T\Delta\theta$. Choosing $\Delta\theta=-\eta g_t$ makes it $-\eta\|g_t\|^2$, a local decrease for a sufficiently small step. Expanding the momentum recurrence shows older gradients weighted by powers of beta. Expanding RMSProp gives a weighted history of squared coordinate magnitudes.
+
+### Guided mathematical steps
+
+**Step 1.** State the precise scalar objective.
+
+$$L(\theta)=\frac12\theta^2$$
+
+**Step 2.** Differentiate the half-square.
+
+$$g=\frac{dL}{d\theta}=\theta$$
+
+**Step 3.** Apply the separate descent update.
+
+$$\theta_{new}=\theta-\eta g=(1-\eta)\theta$$
+
+**Step 4.** For this quadratic only, derive the contraction interval.
+
+$$|1-\eta|<1\iff0<\eta<2$$
+
+**Step 5.** Evaluate two plain-descent steps at their current points.
+
+$$\theta_1=2-0.1(2)=1.8,\quad\theta_2=1.8-0.1(1.8)=1.62$$
+
+### Solved numerical example
+
+For loss theta squared divided by two, theta=2 and eta=0.1, SGD gives 1.8 then 1.62. Momentum with beta=0.9 starts v=2, then v=0.9*2+1.8=3.6, producing theta=1.44 on step two. It moves farther because both gradients agree.
+
+### Guided teaching lab
+
+Start parameter two, learning rate 0.1. Plain descent: gradient two gives 1.8; gradient 1.8 then gives 1.62. Momentum: velocity two gives 1.8; new velocity 0.9*2+1.8=3.6 gives 1.44. Both second steps begin at 1.8 but use different optimizer history.
+
+### Assumptions
+
 Local derivatives exist at the point or follow documented subgradient conventions. Sampling represents the intended objective. A local Taylor approximation does not justify arbitrarily large steps.
 
-## Advantages
-SGD has low state overhead; momentum exploits persistent directions; RMSProp adjusts coordinate scales using recent history.
+## Retained executable regression lab
 
-## Limitations
-Momentum can overshoot after direction changes. Adaptive scaling introduces extra hyperparameters. No method guarantees a global optimum for general neural networks.
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
-## Common mistakes
-Do not update a parameter before all simultaneous gradients are computed, reset optimizer state every batch, or confuse gradient accumulation with intentional larger-batch averaging.
+```python
+theta = 2.0
+v = 0.0
+eta = 0.1
+for _ in range(2):
+    g = theta
+    v = 0.9 * v + g
+    theta -= eta * v
+assert abs(theta - 1.44) < 1e-12
+plain = 2.0
+for _ in range(2):
+    plain -= 0.1 * plain
+assert abs(plain - 1.62) < 1e-12
+```
 
-## Comparison with alternatives
-Full-batch descent has deterministic gradients for a fixed dataset but higher per-step cost. Adam combines first and second moment estimates with explicit bias correction.
-
-## Coding exercises
-Reverse the second gradient sign while retaining momentum state. Answer: with first velocity 2 and second gradient -1.8, the new velocity is zero for beta=0.9. Resetting state would instead move in the new direction immediately.
-
-## Mathematical exercises
-For theta squared divided by two, when does plain descent converge? Answer: theta after a step is (1-eta)theta, so its magnitude contracts when the learning rate is strictly between zero and two; eta=2 oscillates without contraction.
-
-## Quiz with answer explanations
-Does RMSProp store only the latest raw gradient? A: yes; B: no. Answer B. It stores an exponentially weighted history of squared gradients for coordinate scaling.
-
-## Real-world mini-project
-Optimize a two-coordinate quadratic with different curvatures. Deliver loss trajectories for SGD, momentum and RMSProp, equal-budget comparisons and a learning-rate sweep. Report numerical convergence on this synthetic objective separately from model generalization.
-
-## Interview questions
-Why save optimizer state? Answer: velocities and squared-gradient averages determine the next update. Why can a large step increase loss? Answer: local linear reasoning neglects curvature over a large displacement.
-
-## Revision summary
-Gradients describe local sensitivity. Optimizers add step size, sampling and state; their conventions must be explicit and independently checked.
-
-## Further reading
-- [PyTorch optimizers](https://docs.pytorch.org/docs/stable/optim.html).
-- [Deep Learning, optimization](https://www.deeplearningbook.org/contents/optimization.html).
+```python
+import numpy as np
+g = np.array([2.0, 0.2])
+s = np.zeros(2)
+rho = 0.9
+s = rho * s + (1 - rho) * g * g
+step = 0.1 * g / (np.sqrt(s) + 1e-08)
+np.testing.assert_allclose(s, [0.4, 0.004])
+np.testing.assert_allclose(step[0], step[1], rtol=2e-06)
+assert np.isfinite(step).all()
+```

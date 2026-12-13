@@ -1,139 +1,341 @@
 ---
 id: mlops-workflow-orchestration-airflow-and-prefect
-title: "Workflow orchestration: dependencies, retries and idempotent partitions"
+title: "Workflow orchestration, Airflow and Prefect"
 status: published
 ---
 
-# Workflow orchestration: dependencies, retries and idempotent partitions
-
-## Introduction
-An orchestrator schedules tasks, tracks their state and manages dependency execution and retries. Airflow and Prefect provide implementations with different workflow models. Correct orchestration still depends on deterministic inputs and safe task side effects.
-
-## Learning objectives
-- `mlops-workflow-orchestration-airflow-and-prefect-apply`: construct a dependency order, detect cycles and design retry-safe versioned task outputs.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `mlops-model-serialization`, `software-engineering-clean-code-and-project-architecture`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Workflow orchestration, Airflow and Prefect
 
-## Why the concept exists
-A training workflow has dependencies: data validation must precede training and evaluation must precede release selection. Manual sequencing and unrecorded retries become unreliable as workflows grow.
+## Why a training notebook is not a scheduled workflow
 
-## Real-world motivation
-A daily feature pipeline can validate a specific date partition, create features and train a candidate. Retrying a failed task must not duplicate rows or silently read a newer partition.
+A daily ML pipeline must extract a specific date partition, validate it, compute features, train or score, evaluate and publish a reviewed result. If the database is temporarily unavailable, a retry may succeed. If the schema is invalid, repeating the exact same input wastes resources. If a worker crashes after writing output but before recording success, the scheduler may repeat the operation. An orchestrator coordinates dependencies, scheduling, task states, retries and observability; it cannot automatically make every side effect safe.
 
-## Intuitive explanation
-The scheduler manages a checklist with prerequisites. Each task should behave like a well-defined transaction: either publish a complete result for its input identity or report failure.
+You will compute a dependency order and critical path, simulate a retry-safe partition workflow, and compare native Airflow and Prefect definitions. You should know Python functions, data/model artifact identities and basic project architecture. All core cells are local CPU simulations with synthetic data. No scheduler, server or deployment is created here.
 
-## Detailed theory
-Represent dependencies as a directed acyclic graph when tasks have a static dependency structure. Topological order is not unique; it only requires every parent before its child. Retries imply at-least-once attempts, so tasks should be idempotent or use deduplication/transactional writes. Read explicit partition/version inputs rather than latest or current time. Write temporary results and atomically publish references under the storage system's actual semantics. Pass small artifact references between tasks rather than huge in-memory tables through scheduler metadata. Airflow supports scheduled dependency workflows; Prefect supports Python-centric flows and tasks. Neither automatically proves data quality or model suitability.
+## DAGs, state and partitions
 
-## Mathematical formulation
-For dependency graph G=(V,E), a valid order places u before v for every edge u to v. A task idempotence goal is f(f_effect(s)) producing no additional externally visible effect on a repeated identical input, under a clearly defined output/key policy.
+A directed acyclic graph (DAG) consists of task vertices and prerequisite edges, with no directed cycle. A task can run when every required predecessor succeeded. A topological order is any sequence that places each predecessor before its dependents. Independent tasks may run in parallel, but scheduling capacity and resources constrain actual wall time. A cycle such as train depending on evaluate and evaluate depending on train is impossible under these dependencies; reject it rather than wait forever.
 
-## Explanation of every symbol
-V is the task set, E prerequisite edges, u a parent task and v a dependent task. The idempotence statement concerns observable side effects, not merely returning the same Python value.
+```text
+                         validate (2 min)
+                          /           \
+                features (4)       labels (3)
+                          \           /
+                           train (5)
+                               |
+                          evaluate (2)
+                               |
+                      reviewed release decision
 
-## Step-by-step derivation
+Each task carries the same explicit partition and input revision.
+A retry repeats that identity, not whatever data is latest now.
+```
+
+A task is a unit of work; a run is a particular workflow execution; an attempt is one execution of a task that may fail and retry. Record run ID, logical partition, source/version, attempt count, timestamps, state, outputs and error reason. Pass small artifact references, not large datasets through scheduler metadata. Backfill means executing a historical partition with its declared inputs and time rules; it is not equivalent to repeatedly running today's job. A late-arriving correction should create a new explicit input revision rather than rewriting a past run's provenance.
+
+## Mathematics: order and critical path
+
+Let $V$ be the set of tasks and $E$ the directed edges. For each edge $(u,v)\in E$, a valid order places $u$ before $v$. If task $v$ takes duration $d_v$ and has predecessor set $P_v$, its earliest finish time under unlimited workers and no overhead is
+
+$$
+F_v=d_v+\max_{u\in P_v}F_u,
+$$
+
+where the maximum over an empty predecessor set is zero. This follows because a task cannot start before its slowest prerequisite finishes; then add its own duration. For the diagram, validate finishes at 2. Features finish at $2+4=6$ and labels at $2+3=5$. Train waits until both finish, so
+
+$$
+F_{train}=5+\max(6,5)=11.
+$$
+
+Evaluate finishes at $11+2=13$ minutes. Serial execution would require $2+4+3+5+2=16$ minutes. The critical path is validate-features-train-evaluate, length 13; with sufficient parallelism, labels finishes before features. Actual scheduling, retries, resource constraints, data transfer and queueing may make wall time longer. These are supplied durations, not actual orchestration measurements.
+
+## Pure Python: topological ordering and earliest finish
+
+The graph is stored as task name to a list of parent names. The algorithm repeatedly selects all ready tasks; if no task is ready while work remains, a cycle exists. It also rejects unknown parent names. After obtaining order, compute each finish time using already computed parent finishes.
+
+```python
+def topological_order(graph):
+    if any(not set(parents) <= graph.keys() for parents in graph.values()):
+        raise ValueError('unknown parent')
+    done, remaining = [], set(graph)
+    while remaining:
+        ready = sorted(n for n in remaining if set(graph[n]) <= set(done))
+        if not ready:
+            raise ValueError('cycle')
+        done.extend(ready)
+        remaining.difference_update(ready)
+    return done
+
+
+def finish_times(graph, durations):
+    if set(graph) != set(durations) or any(d < 0 for d in durations.values()):
+        raise ValueError('invalid durations')
+    finish = {}
+    for node in topological_order(graph):
+        finish[node] = durations[node] + max((finish[p] for p in graph[node]), default=0)
+    return finish
+
+graph = {'validate': [], 'features': ['validate'], 'labels': ['validate'],
+         'train': ['features', 'labels'], 'evaluate': ['train']}
+duration = dict(validate=2, features=4, labels=3, train=5, evaluate=2)
+print('Order:', topological_order(graph))
+print('Finish:', finish_times(graph, duration))
+try:
+    topological_order({'train': ['evaluate'], 'evaluate': ['train']})
+except ValueError as error:
+    print('Rejected:', error)
+```
+
+**Expected output:**
+
+```text
+Order: ['validate', 'features', 'labels', 'train', 'evaluate']
+Finish: {'validate': 2, 'features': 6, 'labels': 5, 'train': 11, 'evaluate': 13}
+Rejected: cycle
+```
+
+`remaining` contains unscheduled task names; the subset check selects tasks whose parents are all done. Sorting ready tasks makes the chosen valid order deterministic; other valid topological orders exist. No ready node with remaining tasks signals a cycle after unknown-parent validation. `max(..., default=0)` handles roots. Durations are small nonnegative integers here; for external durations also enforce finite numeric types. This simple scan is adequate for a tiny teaching graph; a production DAG can use efficient indegree/adjacency structures. Try an unknown parent or a graph with two independent roots.
+
+## Retry semantics: at least once is not exactly once
+
+A scheduler may reattempt a task after a timeout even if the task produced an external effect. Idempotence for a fixed input key means applying the same effect twice leaves the same observable state as once: if $S$ is the storage state and $f_k$ is an operation for key $k$, then $f_k(f_k(S))=f_k(S)$ under the declared policy. An append of the same record twice is not idempotent. A conditional insert/upsert by a stable key can be, if it rejects conflicting content and uses real transactional/atomic semantics. The key must include partition, input revision and transformation/model revision; using `now()` on retries changes the logical input.
+
+The local simulator below deliberately fails after publishing one complete synthetic result. The second attempt uses the same key, recognizes the already published identical output and does not append another record. It uses a dictionary and is single-process only; a real workflow needs persistent transactional storage, bounded retries/backoff/jitter, deadlines and cancellation semantics.
+
+```python
+store = {}
+
+
+def publish(key, value):
+    if key in store:
+        if store[key] != value:
+            raise ValueError('conflicting output')
+        return 'already complete'
+    store[key] = value
+    return 'published'
+
+
+def run_partition(key, values, fail_after_write=False):
+    if not values:
+        raise ValueError('empty input')  # permanent validation error
+    result = sum(values) / len(values)
+    status = publish(key, result)
+    print(status)
+    if fail_after_write:
+        raise TimeoutError('worker lost acknowledgement')
+    return result
+
+key = ('2026-01-01', 'data-v1', 'mean-v1')
+for attempt in (1, 2):
+    try:
+        result = run_partition(key, [1., 3.], fail_after_write=(attempt == 1))
+        print('Completed:', result)
+        break
+    except TimeoutError as error:
+        print('Retryable:', error)
+print('Output count:', len(store))
+try:
+    run_partition(key, [1., 9.])
+except ValueError as error:
+    print('Rejected:', error)
+```
+
+**Expected output:**
+
+```text
+published
+Retryable: worker lost acknowledgement
+already complete
+Completed: 2.0
+Output count: 1
+Rejected: conflicting output
+```
+
+The first attempt publishes mean 2 and loses its acknowledgement. On retry, the same logical input and output key yield the same value, so `publish` recognizes it. Changing values under the same key is a conflicting output, indicating a broken identity/determinism contract. A permanent validation failure is not caught by the retry loop. The dictionary is not durable or concurrency-safe; a real store must atomically enforce one published key (or transactional deduplication). Persist data before publishing a complete reference; after a crash inspect partial outputs and restore according to storage semantics.
+
+## Visualize scheduling with a calculated Gantt chart
+
+The plot uses the hand-computed earliest start/finish times, not actual observed scheduler traces. Features and labels overlap; the train task starts only after both complete. Move the labels duration to 6 minutes in your own calculation: it then finishes at 8, becoming the critical branch, and evaluation completes at 15.
+
+```python
+import matplotlib.pyplot as plt
+
+rows = [('validate', 0, 2), ('features', 2, 4), ('labels', 2, 3),
+        ('train', 6, 5), ('evaluate', 11, 2)]
+fig, ax = plt.subplots(figsize=(7, 3.8))
+for name, start, duration in rows:
+    ax.barh(name, duration, left=start)
+    ax.text(start + duration / 2, name, str(duration), ha='center', va='center')
+ax.invert_yaxis()
+ax.set(xlabel='Earliest elapsed minutes', title='Calculated schedule, unlimited workers', xlim=(0, 14))
+plt.tight_layout()
+plt.show()
+print('Calculated completion:', max(start + duration for _, start, duration in rows))
+```
+
+**Expected output:**
+
+```text
+Calculated completion: 13
+```
+
+Horizontal bar positions represent time, not measured latency. The graph dependency rule determines starts. With only one worker, independent tasks cannot overlap and the 16-minute serial duration may apply. In real systems record actual task timestamps, wait, attempt and resource metrics.
+
+## Optional native library examples
+
+Airflow and Prefect both offer task/flow state, scheduling and retry primitives, but their execution models and installed APIs differ. Airflow typically defines scheduled DAGs with explicit run/data intervals and task dependencies; Prefect emphasizes Python flows and task calls/futures. Choose from operational needs: scheduling/backfills, execution environments, durable state, UI, team experience and data boundaries. Neither replaces data validation or release policy.
+
+### Airflow 3.x TaskFlow definition (native, unexecuted)
+
+Requires Apache Airflow 3.x and its matching dependencies (including Pendulum). The author environment has no Airflow. Save this in a **separate learner Airflow DAG directory** after following the installed release's local setup guide. It creates a manually triggered DAG definition, not a live run, and no external service or file write is part of the tasks. The tiny returned strings/numbers are acceptable teaching XCom payloads; real data should be passed via authorized artifact references. `schedule=None` disables automatic scheduling. Use the UI or the installed release's local DAG test command to execute only in a learner-owned local setup and inspect task logs; the definition cell itself only prints its DAG ID.
+
+```python optional
+import pendulum
+from airflow.sdk import dag, task
+
+@dag(dag_id='academy_partition', schedule=None,
+     start_date=pendulum.datetime(2026, 1, 1, tz='UTC'), catchup=False)
+def academy_partition():
+    @task
+    def validate(partition):
+        if partition != '2026-01-01':
+            raise ValueError('unknown synthetic partition')
+        return {'partition': partition, 'values': [1., 3.]}
+
+    @task
+    def summarize(record):
+        return {'partition': record['partition'], 'mean': sum(record['values']) / len(record['values'])}
+
+    @task
+    def report(record):
+        print(record)
+
+    report(summarize(validate('2026-01-01')))
+
+academy_dag = academy_partition()
+if __name__ == '__main__':
+    print('Defined:', academy_dag.dag_id)
+```
+
+**Expected output (not yet executed; optional environment):**
+
+```text
+Defined: academy_partition
+```
+
+During DAG definition, decorated task calls create dependency references, not immediate execution of task bodies. When actually run in a configured Airflow environment, `validate` supplies the fixed synthetic partition, `summarize` computes mean 2 and `report` logs the result. The displayed stdout above is only expected definition output; runtime logs and scheduling are unverified. Use time-zone-aware logical intervals for real scheduled pipelines and explicit partition parameters; do not substitute current wall time. Configure retries only for appropriate transient failures. Airflow 2.x imports differ; use version-specific documentation rather than mixing APIs.
+
+### Prefect 3.x local flow (native, unexecuted)
+
+Requires Prefect 3.x and compatible native dependencies. The author environment lacks Prefect. Run in a clean learner-owned local profile, not a shared/cloud-connected profile; local Prefect execution can initialize its temporary/local orchestration services and log metadata. Check the installed release's setup and disable external connections as appropriate. The cell computes the same synthetic result with no remote data or deployment. The validation task has no retries because invalid input is permanent; real transient acquisition tasks can use bounded `retries` and `retry_delay_seconds` with appropriate conditions.
+
+```python optional
+from prefect import flow, task
+
+@task(retries=0)
+def validate(values):
+    if not values:
+        raise ValueError('empty partition')
+    return list(values)
+
+@task(retries=0)
+def summarize(values):
+    return sum(values) / len(values)
+
+@flow(name='academy-local-partition')
+def local_flow(values):
+    valid = validate(values)
+    return summarize(valid)
+
+if __name__ == '__main__':
+    print('Mean:', local_flow([1., 3.]))
+```
+
+**Expected output (not yet executed; optional environment):**
+
+```text
+Mean: 2.0
+```
+
+A decorated flow invokes tasks whose run states and results are tracked by Prefect. This sequential call passes a small value directly; concurrency can use supported task submission/futures when independent work exists. Package logging and local server behavior are version/environment dependent, so the expected line is not an execution claim. Capture actual logs and exit status in the target environment before claiming success. For production pass immutable input and output references and implement transactional side-effect safety independently of task retries.
+
+## Practice and solutions
+
+**1. Numerical.** If features takes 4 minutes and labels 6, with other durations unchanged, validate finishes at 2, features at 6, labels at 8, train at 13 and evaluate at 15. The labels branch becomes critical. This assumes unlimited workers and no overhead; serial total is 19 minutes.
+
+**2. Concept.** Why shouldn't a retry call `datetime.now()` to decide the data partition? A retry at midnight may use a different day from the original logical run. Pass explicit partition and version; log actual attempt time separately. Backfill historical partitions with the correct historical availability rules.
+
+**3. Debug.** A worker appends output, times out, and a retry appends it again. Solution: use a stable output key and transaction/conditional publication. Detect already complete identical data and reject conflicts. A scheduler state of failed is not proof that external side effects did not happen.
+
+**4. Coding.** Add a `publish_report` task depending on `evaluate` with duration 1. Solution: extend the graph with `'publish_report': ['evaluate']` and duration with `publish_report=1`. Topological ordering puts it last; earliest finish $13+1=14$ in original graph. A task called publish should not automatically promote a model without separate approval; it publishes evaluation evidence only.
+
+**5. Interview.** What belongs in task metadata? Run/partition/version, small output reference, counts, timestamps, status and diagnostics. Large datasets should live in authorized storage with explicit contracts. Avoid exposing sensitive values via logs or scheduler metadata; control access and retention.
+
+## Mini-project and revision
+
+Build a local synthetic partition workflow with validate, transform, summarize and report tasks. Include explicit data revisions, a deliberate transient first-attempt failure after one complete write, a permanent invalid input and a cycle test. Record actual attempts and exactly one complete local result. If Airflow/Prefect is installed, port the workflow to an isolated learner setup and capture real task states; otherwise keep the native examples unexecuted. The orchestrator coordinates order and retries; versioned data and transactional output policies make reruns meaningful. A completed training task is not deployment authorization.
+
+## References
+
+- [Airflow 3 TaskFlow tutorial](https://airflow.apache.org/docs/apache-airflow/stable/tutorial_taskflow_api.html)
+- [Airflow best practices](https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html)
+- [Prefect 3 flows](https://docs.prefect.io/v3/concepts/flows) and [tasks](https://docs.prefect.io/v3/concepts/tasks)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-workflow-orchestration-airflow-and-prefect-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Define task input/output identities and dependencies. Check for unknown parents and cycles. Schedule ready tasks, store completion evidence and retry only under the declared policy. On retry, resolve the same source partition and overwrite/upsert or recognize the same completed output key safely. Keep release promotion separate from a merely completed training task.
 
-## Solved numerical example
+### Solved numerical example
+
 Tasks validate, train and evaluate require order validate before train before evaluate. Running the same partition twice should leave one complete output reference, not two duplicate append rows.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Guided teaching lab
+
+validate has no parent and becomes ready first; train waits for validate; evaluate waits for train. Assigning store[(data-v1,partition-1)] twice leaves one mapping entry in the toy idempotency model. That dictionary is not a distributed transaction implementation.
+
+### Assumptions
+
+Dependencies are acyclic and task input identities are stable. Actual storage supplies the chosen atomicity or transaction mechanisms.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def order(graph):
-    done=[]; remaining=set(graph)
-    if any(not set(parents)<=set(graph) for parents in graph.values()): raise ValueError('unknown parent')
+    done = []
+    remaining = set(graph)
+    if any((not set(parents) <= set(graph) for parents in graph.values())):
+        raise ValueError('unknown parent')
     while remaining:
-        ready=sorted(n for n in remaining if set(graph[n])<=set(done))
-        if not ready: raise ValueError('cycle')
-        done.extend(ready); remaining.difference_update(ready)
+        ready = sorted((n for n in remaining if set(graph[n]) <= set(done)))
+        if not ready:
+            raise ValueError('cycle')
+        done.extend(ready)
+        remaining.difference_update(ready)
     return done
-assert order({'validate':[],'train':['validate'],'evaluate':['train']})==['validate','train','evaluate']
-store={}; key=('data-v1','partition-1'); store[key]='complete'; store[key]='complete'
-assert len(store)==1
+assert order({'validate': [], 'train': ['validate'], 'evaluate': ['train']}) == ['validate', 'train', 'evaluate']
+store = {}
+key = ('data-v1', 'partition-1')
+store[key] = 'complete'
+store[key] = 'complete'
+assert len(store) == 1
 ```
-
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
 
 ```python
 import numpy as np
-attempt_durations=np.array([2.,3.,1.])
-assert attempt_durations.sum()==6.
-completed=np.array([False,False,True]); assert completed.sum()==1
+attempt_durations = np.array([2.0, 3.0, 1.0])
+assert attempt_durations.sum() == 6.0
+completed = np.array([False, False, True])
+assert completed.sum() == 1
 ```
-
-## Professional library implementation
-Prefect local flow mechanics can wrap pure tasks. This illustrative flow performs no network or deployment action; package behavior must be verified in its environment. Airflow equivalents require a configured scheduler and version-appropriate DAG API.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-from prefect import flow,task
-@task(retries=1)
-def validate(values):
-    if not values: raise ValueError('empty')
-    return tuple(values)
-@task
-def summarize(values): return sum(values)/len(values)
-@flow
-def local_flow(values): return summarize(validate(values))
-assert local_flow([1.,3.])==2.
-```
-
-## Output interpretation
-The local graph establishes one valid order and a stable-key simulation avoids duplicate references. It is not a persistent workflow engine or proof of transactional writes in a remote object store.
-
-## Visualization
-```text
-explicit partition -> validation task -> feature / training task -> evaluation task -> reviewed promotion
-                              retries reuse input identity and output key
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Bound retries and timeouts, classify transient versus permanent failures and preserve failed-task diagnostics. Test reruns on the same partition and recovery after partial output.
-
-## Assumptions
-Dependencies are acyclic and task input identities are stable. Actual storage supplies the chosen atomicity or transaction mechanisms.
-
-## Advantages
-Orchestration makes dependencies, attempts and failures observable and supports repeatable scheduled work.
-
-## Limitations
-Schedulers add operational dependencies and cannot make nonidempotent side effects safe automatically.
-
-## Common mistakes
-Reading latest data on retry, appending duplicates, hiding partial outputs as success and putting large datasets in task-state metadata cause unreliable workflows.
-
-## Comparison with alternatives
-A shell script can sequence simple work; an orchestrator adds scheduling and state. Data validation and experiment tracking remain separate components linked by artifacts.
-
-## Coding exercises
-Create a cycle train depends on evaluate and evaluate on train. Answer: no ready task exists, so reject the graph with an explicit cycle error instead of hanging.
-
-## Mathematical exercises
-Why can now() as a critical input break reruns? Answer: the same logical task attempt can select different data or output partitions at a later clock time.
-
-## Quiz with answer explanations
-Does retrying guarantee exactly one external side effect? A: yes; B: no. Answer B. Idempotency or transactional deduplication must be implemented at the task boundary.
-
-## Real-world mini-project
-Build a local three-stage partitioned workflow with a deliberately failing first attempt. Deliver retry-safe outputs, unknown/cycle rejection, artifact references and actual rerun evidence. Optional Airflow/Prefect execution must be labeled separately.
-
-## Interview questions
-Why task references instead of huge payloads? Answer: scheduler metadata is not a data lake. Why separate permanent validation errors? Answer: repeating unchanged invalid input will not repair it.
-
-## Revision summary
-Orchestration coordinates tasks; explicit input identity and idempotent publication make retries meaningful. Validate dependencies and observe real attempts.
-
-## Further reading
-- [Airflow best practices](https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html).
-- [Prefect workflows](https://docs.prefect.io/v3/concepts/flows).

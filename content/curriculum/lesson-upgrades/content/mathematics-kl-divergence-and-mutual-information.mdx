@@ -1,0 +1,449 @@
+---
+id: mathematics-kl-divergence-and-mutual-information
+title: "KL divergence and mutual information"
+status: published
+---
+
+Required lesson IDs: `mathematics-entropy-and-cross-entropy`, `mathematics-conditional-probability-and-bayes-theorem`.
+
+# KL divergence and mutual information
+
+## 1. Comparing distributions instead of individual numbers
+
+A language model assigns probabilities to the next token. A compression system assigns probabilities to symbols. A classifier assigns probabilities to labels. We often need to know how much a probability model differs from a reference, not just whether its most likely outcome is correct. Kullback-Leibler divergence (KL) measures how much extra expected log loss we incur by using one distribution in place of another. Mutual information (MI) uses the same idea to measure how much knowing one variable tells us about another, including nonlinear relationships.
+
+**Learning objectives:** derive the identity between cross entropy and KL, prove KL nonnegativity, compute both quantities from probability tables, implement zero-support handling, interpret mutual information as uncertainty reduction, distinguish exact distributions from finite sample estimates, and identify leakage in feature selection.
+
+**Prerequisites:** conditional probability, joint and marginal distributions, entropy and cross entropy. Throughout this lesson logarithms are natural, so information is in nats unless specified otherwise.
+
+## 2. Directed excess log loss
+
+Let $p=(p_1,\ldots,p_k)$ and $q=(q_1,\ldots,q_k)$ be distributions on the same $k$ ordered outcomes. Define
+
+$$
+H(p)=-\sum_i p_i\log p_i,\qquad H(p,q)=-\sum_i p_i\log q_i.
+$$
+
+The first is the expected surprise under the true distribution itself; the second is the expected surprise when using the forecast distribution. Subtract them:
+
+$$
+H(p,q)-H(p)=-\sum_i p_i\log q_i+\sum_i p_i\log p_i.
+$$
+
+Combine the two sums and use the logarithm quotient rule:
+
+$$
+\boxed{D_{KL}(p\Vert q)=\sum_{i:p_i>0}p_i\log\frac{p_i}{q_i}=H(p,q)-H(p).}
+$$
+
+The notation $p\Vert q$ emphasizes direction. The weights come from $p$. If $p_i=0$, skip the term. If $p_i>0$ but $q_i=0$, the divergence is positive infinity: that model rules out a possible observation. Finite KL requires the support of $p$ (all positive-probability outcomes) to be included in the support of $q$. Both distributions are normalized. Individual terms may be negative if $q_i>p_i$; it is the total that cannot be negative.
+
+### 2.1 Proof: KL cannot be negative
+
+First prove the auxiliary inequality $\log u\le u-1$ for positive real $u$. Define $g(u)=u-1-\log u$. Its derivative is $g'(u)=1-1/u$, which is negative for $0<u<1$, zero at 1, and positive for $u>1$. Thus $g$ attains its unique minimum $g(1)=0$. Equality requires $u=1$.
+
+If KL is infinite, nonnegativity is immediate. Otherwise, let $S=\{i:p_i>0\}$, so $q_i>0$ on $S$. For $i\in S$, set $u=q_i/p_i$ in the inequality:
+
+$$
+-\log(q_i/p_i)\ge 1-q_i/p_i.
+$$
+
+Multiplying by positive $p_i$ preserves the inequality:
+
+$$
+p_i\log(p_i/q_i)\ge p_i-q_i.
+$$
+
+Sum over $S$:
+
+$$
+D_{KL}(p\Vert q)\ge\sum_{i\in S}p_i-\sum_{i\in S}q_i=1-\sum_{i\in S}q_i\ge0.
+$$
+
+The last inequality holds because $q$ has total mass one. Equality in the first bound requires $p_i=q_i$ on $S$; then $q$ has no mass outside $S$. Conversely if $p=q$, every positive-support ratio is one. Therefore
+
+$$
+\boxed{D_{KL}(p\Vert q)=0\iff p=q.}
+$$
+
+This proves that cross entropy is minimized when the forecast matches the true distribution, even for more than two classes. It also proves the entropy upper bound: if $u_i=1/k$ is uniform, $D_{KL}(p\Vert u)=\log k-H(p)\ge0$. Rearrangement gives $H(p)\le\log k$, with equality only at uniformity.
+
+### 2.2 Numerical calculation and asymmetry
+
+Take $p=(0.5,0.5)$ and $q=(0.75,0.25)$. The first outcome contributes
+
+$$
+0.5\log(0.5/0.75)=0.5\log(2/3)\approx-0.202733.
+$$
+
+The second contributes $0.5\log2\approx0.346574$. Therefore
+
+$$
+D_{KL}(p\Vert q)=0.5\log(4/3)\approx\boxed{0.143841}.
+$$
+
+Reverse the distributions:
+
+$$
+D_{KL}(q\Vert p)=0.75\log(1.5)+0.25\log(0.5)
+$$
+
+$$
+=0.304099-0.173287=\boxed{0.130812}.
+$$
+
+Both results are positive but not equal. KL is not a metric; besides asymmetry, it does not generally satisfy the triangle inequality. For example, for Bernoulli distributions with probabilities 0.1, 0.5 and 0.9, the first-to-third KL is about 1.758, while the sum of first-to-second and second-to-third is about 0.879. You can calculate this using the native implementation below. Jensen-Shannon divergence instead averages KL to a mixture: with $m=(p+q)/2$, it is $[D_{KL}(p\Vert m)+D_{KL}(q\Vert m)]/2$. It is symmetric and between zero and $\log2$ nats, and finite even for disjoint supports. These quantities answer different questions; select one that fits the application.
+
+## 3. From marginal uncertainty to dependence
+
+Suppose $X$ is an image feature taking value 0 or 1 and $Y$ is a binary label. If we know the probability of each label but not how it relates to the feature, our information is incomplete. A joint table $p(x,y)=P(X=x,Y=y)$ supplies both values together. Marginals are
+
+$$
+p_X(x)=\sum_y p(x,y),\qquad p_Y(y)=\sum_x p(x,y).
+$$
+
+Under independence the joint table would be $p_X(x)p_Y(y)$. This product also sums to one over all pairs. If a joint cell is positive, both associated marginals are positive; therefore its product-of-marginals denominator is positive. Mutual information is the KL from the actual joint distribution to this independence model:
+
+$$
+\boxed{I(X;Y)=\sum_{x,y:p(x,y)>0}p(x,y)\log\frac{p(x,y)}{p_X(x)p_Y(y)}.}
+$$
+
+Unlike directed KL on arbitrary distributions, MI is symmetric in the names of the two variables. Since it is KL, it is nonnegative, and it is zero exactly when the joint distribution equals the marginal product, which defines independence.
+
+### 3.1 Derive the entropy identities
+
+Expand the log ratio and separate its terms:
+
+$$
+I(X;Y)=\sum_{x,y}p(x,y)\log p(x,y)-\sum_{x,y}p(x,y)\log p_X(x)-\sum_{x,y}p(x,y)\log p_Y(y).
+$$
+
+All sums use the zero-mass convention. In the second term $\log p_X(x)$ does not depend on $y$, so summing over $y$ first gives $p_X(x)$. The third term similarly uses $p_Y(y)$. By entropy definitions,
+
+$$
+I(X;Y)=-H(X,Y)+H(X)+H(Y).
+$$
+
+Conditional entropy is the expected uncertainty after observing $Y$:
+
+$$
+H(X\mid Y)=-\sum_{x,y:p(x,y)>0}p(x,y)\log p(x\mid y).
+$$
+
+Substitute $p(x\mid y)=p(x,y)/p_Y(y)$ for positive joint cells and expand the quotient:
+
+$$
+H(X\mid Y)=-\sum_{x,y}p(x,y)\log p(x,y)+\sum_{x,y}p(x,y)\log p_Y(y).
+$$
+
+$$
+=H(X,Y)-H(Y).
+$$
+
+Combine the identities:
+
+$$
+\boxed{I(X;Y)=H(X)-H(X\mid Y)=H(Y)-H(Y\mid X).}
+$$
+
+Observing $Y$ reduces uncertainty about $X$ by this amount *on average*. For a particular observed value, conditional entropy can actually be larger than unconditional entropy. For discrete finite variables, conditional entropy is nonnegative, hence $I(X;Y)\le\min(H(X),H(Y))$. Continuous-variable differential entropy behaves differently; use appropriate density-based definitions and do not assume the same entropy bounds automatically.
+
+## 4. Work through two binary tables
+
+Consider fair identical variables, $Y=X$, so $P(0,0)=P(1,1)=0.5$ and cross cells are zero. Compare joint and independent tables:
+
+```text
+Actual joint                   Product of marginals
+             Y=0   Y=1                     Y=0   Y=1
+X=0          .50   .00         X=0          .25   .25
+X=1          .00   .50         X=1          .25   .25
+```
+
+Each marginal is $(0.5,0.5)$, so every independence cell is $0.5\cdot0.5=0.25$. Only the diagonal cells contribute to MI:
+
+$$
+I(X;Y)=0.5\log(0.5/0.25)+0.5\log(0.5/0.25)
+$$
+
+$$
+=\log2\approx0.693147\ \text{nats}=1\ \text{bit}.
+$$
+
+Knowing the first fair bit completely determines the second. In contrast, if all four joint cells are 0.25, each ratio is one, so MI is zero. Independence does not require uniform marginals; it requires factorization into the actual marginals.
+
+### 4.1 Dependence without linear correlation
+
+Let $X$ be equally likely to be -1, 0 or 1, and set $Y=X^2$. Then $E[X]=0$, $E[Y]=2/3$, and $E[XY]=E[X^3]=0$. The covariance $E[XY]-E[X]E[Y]$ is zero, and both variances are positive, so correlation is zero. Nevertheless $Y$ is completely determined by $X$. Thus $H(Y\mid X)=0$ and
+
+$$
+I(X;Y)=H(Y)=-\frac13\log\frac13-\frac23\log\frac23\approx0.636514.
+$$
+
+MI can detect this dependence while linear correlation misses it. However, positive MI does not establish that one variable causes the other. A shared cause can explain dependence.
+
+## 5. Native Python: implement directed KL and test support
+
+**Purpose and requirements.** Native Python; evaluate KL with normalized aligned inputs and explicit support checks.
+
+```python
+from math import log, inf, isclose
+
+def kl(p,q):
+    if not p or len(p)!=len(q):
+        raise ValueError("Align distributions first")
+    for a in (p,q):
+        if any(not 0<=x<=1 for x in a) or not isclose(sum(a),1,abs_tol=1e-12,rel_tol=1e-12):
+            raise ValueError("Invalid distribution")
+    total=0.0
+    for a,b in zip(p,q):
+        if a==0:
+            continue
+        if b==0:
+            return inf
+        total+=a*(log(a)-log(b))
+    return total
+
+p,q=[.5,.5],[.75,.25]
+print(f"Forward: {kl(p,q):.6f}")
+print(f"Reverse: {kl(q,p):.6f}")
+print("Support mismatch:",kl([.5,.5],[1,0]))
+a,b,c=[.1,.9],[.5,.5],[.9,.1]
+print(f"Triangle test: {kl(a,c):.6f} > {kl(a,b)+kl(b,c):.6f}")
+```
+
+**Expected printed output**
+
+```text
+Forward: 0.143841
+Reverse: 0.130812
+Support mismatch: inf
+Triangle test: 1.757780 > 0.878890
+```
+
+Using a difference of logs avoids forming a potentially enormous ratio. Skip zero reference mass, but return infinity for zero forecast mass on reference support. The triangle comparison is a concrete metric counterexample.
+
+## 6. NumPy: contingency tables and visual reasoning
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; compare exact joint probabilities with the product of their marginals.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+joint=np.array([[.5,0.],[0.,.5]])
+independent=joint.sum(axis=1)[:,None]*joint.sum(axis=0)[None,:]
+mask=joint>0
+mi=np.sum(joint[mask]*(np.log(joint[mask])-np.log(independent[mask])))
+print(f"MI: {mi:.6f} nats")
+fig,axes=plt.subplots(1,2,figsize=(7,3.7),layout="constrained")
+for ax,table,title in zip(axes,[joint,independent],["Actual joint","Independent reference"]):
+    im=ax.imshow(table,vmin=0,vmax=.5,cmap="Blues")
+    for i in range(2):
+        for j in range(2):
+            ax.text(j,i,f"{table[i,j]:.2f}",ha="center",va="center",color="white" if table[i,j]>.3 else "black")
+    ax.set(xticks=[0,1],yticks=[0,1],xlabel="Y",ylabel="X",title=title)
+fig.colorbar(im,ax=axes,label="Probability",shrink=.8)
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+MI: 0.693147 nats
+```
+
+The inserted axes make the outer-product shapes explicit. Mask before logging so zero joint cells do not create NaN values. The shared color bar makes cell mass comparable across panels. Replace the joint with a table of 0.25 entries to obtain zero MI.
+
+Interpret the joint-versus-product heatmaps using the printed labels and identical color scale. In the independent case they would look identical. In a perfectly linked case the diagonal entries exceed the independence expectation and cross cells vanish. The computation is linear in the number of table cells once counts are available. When using arrays, row marginals must have shape `(r,1)` and column marginals `(1,c)` before multiplying, so the result has shape `(r,c)`.
+
+## 7. Professional library: feature analysis with a training-only threshold
+
+**Purpose and requirements.** Optional SciPy and scikit-learn; estimate discrete dependence between training-only binned petal length and species.
+
+```python
+import numpy as np
+from scipy.special import rel_entr
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mutual_info_score
+X,y=load_iris(return_X_y=True)
+Xtr,_,ytr,_=train_test_split(X,y,test_size=.3,random_state=7,stratify=y)
+binned=(Xtr[:,2]>=np.median(Xtr[:,2])).astype(int)
+counts=np.zeros((2,3),dtype=int)
+np.add.at(counts,(binned,ytr),1)
+p=counts/counts.sum()
+q=np.outer(p.sum(axis=1),p.sum(axis=0))
+print("Training rows:",counts.sum())
+print("Count table:",counts.tolist())
+print("Manual and library agree:",bool(np.isclose(rel_entr(p,q).sum(),mutual_info_score(binned,ytr))))
+print(f"Reference KL: {rel_entr([.5,.5],[.75,.25]).sum():.6f}")
+```
+
+**Expected printed output**
+
+```text
+Training rows: 105
+Count table: [[35, 17, 0], [0, 18, 35]]
+Manual and library agree: True
+Reference KL: 0.143841
+```
+
+The stratified split uses a fixed seed. `np.add.at` accumulates repeated table coordinates correctly. Normalize counts once and form the outer product. SciPy rel_entr sums the exact cell contributions, while the library score starts from labels and estimates the same empirical table. The count table is not an independent test result.
+
+The threshold is computed using training features only. `mutual_info_score` estimates discrete MI from empirical joint frequencies, not the MI of a continuous measurement. The library receives the binned feature and class labels, not raw probability arrays. To apply selection correctly, fit preprocessing and feature selection on each training fold; never select features based on held-out labels. The example compares estimators of the same training table, not predictive performance. Finer binning may make apparent MI grow because a sparse table can memorize sample associations; use validation and appropriate estimation methods rather than assuming higher empirical MI proves a useful feature.
+
+## 8. Applications and limitations
+
+- **Distribution comparison:** KL evaluates the expected extra loss of a candidate distribution under a reference. Changing the direction changes which errors are heavily weighted. Inspect zeros rather than silently adding epsilon; smoothing changes the distributions.
+- **Representation learning:** some generative models regularize a learned latent distribution toward a prior using a KL term. A density-based KL involves an integral rather than a finite sum, and support and integrability still matter.
+- **Feature selection:** MI can rank categorical or appropriately discretized features by association with a target. Redundant features can each have high MI without adding independent value. Joint feature interactions (such as XOR) may be missed by individual feature scores.
+- **Decision trees:** information gain equals empirical target entropy minus the weighted child entropy. It is empirical MI between the split indicator and target. High-cardinality splits may overfit; constrain complexity and evaluate on unseen data.
+
+Distinguish three problems: exactly computing from known distributions, estimating from finite samples, and using the estimate in a modeling decision. The last two have additional uncertainty. For continuous variables, joint densities and marginal densities replace probability masses, and estimation is sensitive to bandwidth, neighbor count or binning. Do not compare incompatible units. An extremely negative estimate from a naive algorithm is not a valid negative population MI; review the estimator and numerical error. Small floating-point negative residuals near zero can arise from rounding in exact table formulas.
+
+## 9. Practice and fully worked solutions
+
+### A. Compute a new directed KL
+
+For $p=(0.8,0.2)$ and $q=(0.5,0.5)$, compute KL. **Hint:** ratios are 1.6 and 0.4.
+
+**Solution:** $0.8\log1.6+0.2\log0.4=0.376003-0.183258=0.192745$ nats. Reverse direction gives $0.5\log0.625+0.5\log2.5=-0.235002+0.458145=0.223144$. Negative individual terms are not contradictions.
+
+### B. Recognize the support problem
+
+Compute KL for $p=(1,0),q=(0.5,0.5)$ and its reverse.
+
+**Solution:** forward KL is $1\log(1/0.5)=\log2$. Reverse KL is infinite because the second outcome has positive mass in the first argument and zero in the second. Skip zero first-argument mass; do not skip positive mass divided by zero.
+
+### C. Compute MI from counts
+
+A joint count table is `[[30,10],[10,30]]`, total 80. Derive MI in nats. **Hint:** normalize once, compute both marginal distributions, then each cell ratio.
+
+**Solution:** each row and column total is 40, giving marginal probabilities 0.5. Diagonal probabilities are $30/80=0.375$ and off-diagonal $10/80=0.125$. Each independent cell has mass 0.25. Therefore
+
+$$
+I=2(0.375\log1.5)+2(0.125\log0.5)
+$$
+
+$$
+=0.304099-0.173287=\boxed{0.130812}.
+$$
+
+The feature carries information but is not perfectly linked to the label. To convert to bits divide by $\log2$, giving approximately 0.188722 bits.
+
+### D. Debug broadcasting
+
+A NumPy learner writes `joint.sum(axis=1)*joint.sum(axis=0)` for a square joint table. Why is this wrong?
+
+**Solution:** both reductions give one-dimensional arrays. Their elementwise product pairs only corresponding indices, not every row with every column. Use `joint.sum(axis=1)[:,None] * joint.sum(axis=0)[None,:]` or `np.outer` to construct the full independence table. For a rectangular table the bad expression may even raise a shape mismatch; equal lengths can hide the bug.
+
+### E. Coding/interview exercise: XOR
+
+Independent fair binary features $A,B$ produce $Y=1$ if exactly one feature is 1. What information is in either feature alone, and in the pair? **Hint:** enumerate four equally likely cases.
+
+**Purpose and requirements.** Optional scikit-learn; enumerate XOR outcomes and compare individual and combined features.
+
+```python
+from sklearn.metrics import mutual_info_score
+a=[0,0,1,1]
+b=[0,1,0,1]
+y=[x^z for x,z in zip(a,b)]
+pair=[2*x+z for x,z in zip(a,b)]
+print(f"MI(A,Y): {mutual_info_score(a,y):.6f}")
+print(f"MI(B,Y): {mutual_info_score(b,y):.6f}")
+print(f"MI(pair,Y): {mutual_info_score(pair,y):.6f}")
+```
+
+**Expected printed output**
+
+```text
+MI(A,Y): 0.000000
+MI(B,Y): 0.000000
+MI(pair,Y): 0.693147
+```
+
+The `^` operator computes XOR for binary integers; `2*x+z` encodes the four possible pairs without collision. Each row is one equally likely case, so the empirical distribution is exactly the specified distribution.
+
+**Solution:** for either feature alone the label remains fair conditional on its value, so both individual MIs are zero. The pair identifies the label exactly, giving joint feature MI of $\log2$. This is why a univariate feature-selection rule can discard useful interacting features.
+
+### F. Real-world leakage
+
+A credit dataset includes a feature called `decision_recorded_after_review`. It has extremely high MI with the final approval label. Should you automatically include it?
+
+**Solution:** no. Establish the prediction timestamp and data availability. If that field is produced only after the decision, it leaks future information and cannot be used for pre-decision prediction. High MI is association, not availability or causation. Restrict candidate features to those available at inference, then estimate selection criteria using training data and evaluate independently.
+
+## 10. Revision and further reading
+
+KL is directed excess expected log loss; a zero-support mismatch may give infinity. MI is KL of the joint against the marginal product, hence symmetric in variable names, zero under independence, and equal to average uncertainty reduction. Exact formulas do not remove estimation error or leakage. Normalize tables, state logarithm units, and inspect the entire ML workflow.
+
+- [Stanford information theory notes](https://web.stanford.edu/class/ee376a/)
+- [SciPy relative entropy function](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.rel_entr.html)
+- [scikit-learn mutual information score](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.mutual_info_score.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mathematics-kl-divergence-and-mutual-information-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Apply $\log u\le u-1$ to $u=q_i/p_i$ on positive p support. Then $-\sum_ip_i\log(q_i/p_i)\ge\sum_i(p_i-q_i)\ge0$, with equality only when the distributions agree, including support. For mutual information, expand the log ratio into $\log p(x,y)-\log p(x)-\log p(y)$; summing each marginal term over the other variable gives the entropy identity. Independence makes the ratio one everywhere with positive joint mass, giving zero.
+
+### Guided mathematical steps
+
+**Step 1.** p and q are normalized discrete distributions; assume q_i>0 wherever p_i>0 for a finite result.
+
+$$D_{\mathrm{KL}}(p\Vert q)=\sum_{i:p_i>0}p_i\log(p_i/q_i)$$
+
+**Step 2.** Insert p=(0.5,0.5), q=(0.75,0.25), then combine logarithms.
+
+$$D_{\mathrm{KL}}(p\Vert q)=\tfrac12\log(2/3)+\tfrac12\log2=\tfrac12\log(4/3)$$
+
+**Step 3.** Mutual information compares joint probabilities p_xy with the product of their marginals p_x and p_y.
+
+$$I(X;Y)=\sum_{x,y:p_{xy}>0}p_{xy}\log\frac{p_{xy}}{p_xp_y}$$
+
+**Step 4.** For identical fair binary variables, only the two diagonal cells have positive mass.
+
+$$I(X;Y)=2(0.5\log(0.5/0.25))=\log2$$
+
+### Solved numerical example
+
+For p equal to $(0.5,0.5)$ and q equal to $(0.75,0.25)$, KL is $0.5\log(2/3)+0.5\log2=0.5\log(4/3)$, approximately 0.1438 nats. For two identical fair binary variables, joint mass is 0.5 on each diagonal cell and zero off diagonal. Each positive ratio is $0.5/0.25=2$, so mutual information is log 2 nats.
+
+### Guided teaching lab
+
+For p=[0.5,0.5], q=[0.75,0.25], KL is half log(4/3), about 0.14384 nats. Identical fair binary variables have joint mass 0.5 on each diagonal cell. Marginal products are 0.25 everywhere; each positive ratio is two, giving mutual information log two. Independent fair variables instead have joint 0.25 in every cell and information zero.
+
+### Assumptions
+
+Finite discrete examples use exact probability tables. The proof needs appropriate absolute continuity for finite KL. Continuous MI uses densities and must not be confused with arbitrary histogram estimates.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+p, q = np.array([.5, .5]), np.array([.75, .25])
+kl = np.sum(p*np.log(p/q))
+np.testing.assert_allclose(kl, .5*np.log(4/3))
+joint = np.array([[.5, 0.], [0., .5]])
+independent = joint.sum(axis=1)[:, None] * joint.sum(axis=0)[None, :]
+mask = joint > 0
+mi = np.sum(joint[mask]*np.log(joint[mask]/independent[mask]))
+np.testing.assert_allclose(mi, np.log(2.))
+```
+
+```python
+import numpy as np
+from scipy.special import rel_entr
+from sklearn.datasets import load_iris
+from sklearn.metrics import mutual_info_score
+np.testing.assert_allclose(rel_entr([.5, .5], [.75, .25]).sum(), .5*np.log(4/3))
+y = load_iris().target
+np.testing.assert_allclose(mutual_info_score(y, y), np.log(3.))
+assert mutual_info_score(y, y[::-1]) >= 0
+```

@@ -1,0 +1,319 @@
+---
+id: data-tools-csv-excel-json-and-sql-integration
+title: "CSV, Excel, JSON and SQL integration"
+status: published
+---
+
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+
+# CSV, Excel, JSON and SQL integration
+
+When an upstream service exports a dataset, its representation is not necessarily the representation required by a model. A customer ID of `001` is an identifier, not the integer 1. A blank numeric field may mean unknown, not zero. Data ingestion is the process of converting serialized records to typed columns while preserving their intended meaning.
+
+## Learning objectives
+
+- Read CSV and records-oriented JSON using explicit dtypes and missing-value policies.
+- Round-trip a small Excel workbook while explaining stored values versus cell formatting.
+- Query SQLite through pandas using bound parameters and a deterministic order.
+- Validate names, key uniqueness, ranges and missingness before accepting an export.
+- Compare file formats and database pushdown for reproducible ML ingestion.
+
+Prerequisites: Python dictionaries, pandas DataFrames and missing values. Standard-library CSV and SQLite work natively; pandas is required for DataFrame readers, and `openpyxl` is required for the optional Excel example. No external database or credentials are used. The examples operate on trusted synthetic text and an in-memory database.
+
+## 1. Specify the data contract before reading
+
+| Field | Meaning | Representation | Constraint |
+|---|---|---|---|
+| id | Entity label | String | Nonempty, unique, preserve zeros |
+| minutes | Observed duration | Nullable floating point | Nonnegative if known |
+| date | Observation date | Datetime | ISO date, reject unexpected text |
+
+The source may be CSV text, a JSON record list, a workbook, or a table in a database. Each format has a different representation, but your contract should preserve the same fields. Do not treat strings such as `NA` as missing identifiers unless the source specification says so.
+
+```text
+serialized input --> parse --> typed columns --> validate contract
+                                              |                 |
+                                              v                 v
+                                        rejected rows      usable data
+```
+
+A parser only answers whether the format can be decoded. Validation separately checks whether the decoded records satisfy your domain constraints.
+
+## 2. Pure Python CSV reference
+
+```python
+from io import StringIO
+import csv
+source = StringIO('id,minutes\n001,30\n002,\n003,0\n')
+rows = list(csv.DictReader(source))
+parsed = [{'id': r['id'], 'minutes': float(r['minutes']) if r['minutes'] else None}
+          for r in rows]
+print(parsed)
+```
+
+Expected output:
+
+```text
+[{'id': '001', 'minutes': 30.0}, {'id': '002', 'minutes': None}, {'id': '003', 'minutes': 0.0}]
+```
+
+`DictReader` maps the header fields to text values for each row. The conversion explicitly turns only an empty duration string into `None`. The string `'0'` is nonempty and parses to 0.0. A malformed number raises an error; a real importer should record the rejected record and reason. For real files, specify encoding and use `newline=''` when opening a CSV for the standard library reader. Do not split lines naively on commas: quoted fields may contain commas or line breaks.
+
+## 3. Pandas CSV and explicit schema
+
+```python
+from io import StringIO
+import pandas as pd
+text = 'id,minutes,date\n001,30,2026-01-01\n002,,2026-01-02\n003,0,2026-01-03\n'
+inferred = pd.read_csv(StringIO(text))
+print(inferred.id.tolist())
+df = pd.read_csv(StringIO(text), dtype={'id':'string','minutes':'Float64'},
+                 keep_default_na=False, na_values={'minutes':['']},
+                 parse_dates=['date'])
+print(df.to_string(index=False))
+print(df.id.tolist(), df.minutes.isna().tolist())
+print(df.id.is_unique, df.date.dtype.name)
+```
+
+Expected output:
+
+```text
+[1, 2, 3]
+ id  minutes       date
+001     30.0 2026-01-01
+002     <NA> 2026-01-02
+003      0.0 2026-01-03
+['001', '002', '003'] [False, True, False]
+True datetime64[ns]
+```
+
+Without a dtype, numeric inference loses leading zeros. The explicit schema retains them. `keep_default_na=False` disables default missing markers, and `na_values` declares an empty duration as missing without turning identifier text like `NA` into missing. Use `pd.to_datetime` with an explicit format and `errors='raise'` for strict dates when necessary; `parse_dates` alone is not a complete guarantee of uniform date semantics. Inspect dtypes and uniqueness before selecting numeric columns with `to_numpy`.
+
+For files from other systems, specify encoding, delimiter, decimal convention, and quote behavior when they differ from defaults. A file with malformed rows should not be silently skipped to make a model run. Record input count, rejected count and accepted count so that the ingestion report accounts for every record.
+
+## 4. JSON records and loss-aware round trips
+
+JSON can represent nested lists and objects, but a DataFrame is rectangular. `orient='records'` represents a list of row objects. An index-oriented or column-oriented export has a different structure. Nested JSON may need normalization with `pd.json_normalize`, and dates and nullable dtypes may require explicit reconstruction.
+
+```python
+from io import StringIO
+import pandas as pd
+original = pd.DataFrame({'id':pd.array(['001','002'], dtype='string'),
+                         'value':pd.array([3,None], dtype='Int64')})
+encoded = original.to_json(orient='records')
+print(encoded)
+loaded = pd.read_json(StringIO(encoded), orient='records',
+                      dtype={'id':'string','value':'Int64'})
+print(loaded.to_string(index=False))
+print(loaded.equals(original))
+```
+
+Expected output:
+
+```text
+[{"id":"001","value":3},{"id":"002","value":null}]
+ id  value
+001      3
+002   <NA>
+True
+```
+
+The JSON literal `null` represents missing. `StringIO` makes it explicit that the argument is JSON content, not a filesystem path. `equals` checks values and dtypes, so it is stronger than just counting rows. If you serialize datetimes, choose a time convention such as ISO strings and validate timezone and precision after loading. JSON serialization is not automatically lossless for every numeric precision, index or categorical dtype.
+
+## 5. Optional native Excel example
+
+An Excel workbook has sheets, cell types and display formats. A numeric cell containing 1 can be displayed as `001` by a number format; that is not the same stored text as `'001'`. If the upstream export stores identifiers numerically, reading with a string dtype may return `'1'` rather than recovering the intended label. Require textual IDs in the source or a documented fixed-width reconstruction rule.
+
+```python
+from io import BytesIO
+import pandas as pd
+original = pd.DataFrame({'id':['001','002'], 'value':[3,5]})
+buffer = BytesIO()
+original.to_excel(buffer, index=False, sheet_name='data', engine='openpyxl')
+buffer.seek(0)
+loaded = pd.read_excel(buffer, sheet_name='data',
+                       dtype={'id':'string'}, engine='openpyxl')
+print(loaded.to_string(index=False))
+print(loaded.id.tolist(), loaded.value.tolist())
+```
+
+Expected output:
+
+```text
+ id  value
+001      3
+002      5
+['001', '002'] [3, 5]
+```
+
+`BytesIO` holds workbook bytes in memory. `to_excel` writes textual IDs and excludes the pandas index; `seek(0)` rewinds the stream before reading. `sheet_name` selects a sheet, and the engine implements workbook parsing. Install `openpyxl` in a native environment; the academy's browser runtime may not load this optional package. Do not execute macros from untrusted workbooks or assume formulas are evaluated when read; cached formula values can be stale. Use file-size and schema limits for untrusted input.
+
+## 6. SQL: filter near the stored data
+
+Suppose two measurements contain values 3 and 5. We want rows whose value is strictly greater than 3. The logical predicate is $I_i=1$ when value $v_i>3$, and 0 otherwise. For $v_1=3,v_2=5$, the indicators are 0 and 1; the retained count is $0+1=1$. Note the difference between `>` and `>=`: the latter would retain both rows.
+
+```python
+import sqlite3
+from contextlib import closing
+import pandas as pd
+original = pd.DataFrame({'id':['001','002'], 'value':[3,5]})
+with closing(sqlite3.connect(':memory:')) as conn:
+    original.to_sql('measurements', conn, index=False)
+    print(pd.read_sql_query('SELECT id,value FROM measurements ORDER BY id', conn).to_string(index=False))
+    query = 'SELECT id,value FROM measurements WHERE value > ? ORDER BY id'
+    selected = pd.read_sql_query(query, conn, params=(3,))
+    print(selected.to_string(index=False))
+    print('retained:', len(selected))
+```
+
+Expected output:
+
+```text
+ id  value
+001      3
+002      5
+ id  value
+002      5
+retained: 1
+```
+
+The connection creates an isolated temporary database; `closing` closes it at the end. The parameter tuple binds the comparison value to `?` instead of interpolating text into the query. Parameterization protects data values; table and column identifiers require an allowlist or a safe query construction API. `ORDER BY` provides a deterministic order for this unique ID fixture. Avoid retrieving unused columns or huge tables merely to filter them in Python. SQLite is native/offline; the site's browser SQL playground is a different database runtime and does not guarantee Python's sqlite3 support.
+
+## 7. Validate instead of silently repairing
+
+```python
+import pandas as pd
+from io import StringIO
+text = 'id,value\n001,3\n001,4\n002,-2\n'
+df = pd.read_csv(StringIO(text), dtype={'id':'string'})
+print(df[df.id.duplicated(keep=False)].to_string(index=False))
+print(df.loc[df.value < 0, 'id'].tolist())
+print('accepted:', bool(df.id.is_unique and df.value.ge(0).all()))
+```
+
+Expected output:
+
+```text
+ id  value
+001      3
+001      4
+['002']
+accepted: False
+```
+
+`duplicated(keep=False)` identifies all rows sharing a repeated key. Negative values violate the illustrative nonnegative contract. Do not resolve conflicting IDs by arbitrary row order; investigate source version, event grain or business rule. A valid ingestion report records which fields fail, where they came from, and how the issue is resolved.
+
+CSV is portable and streamable but loosely typed. JSON handles nested API data; workbook files serve human reporting; SQL is appropriate for selective retrieval and joins. Parquet, covered separately, is column-oriented and typically preserves more type metadata. For large data, read selected columns, use chunks or push down filters. Test actual resource needs rather than extrapolating a tiny fixture.
+
+## 8. Practice and worked solutions
+
+**Conceptual.** Why is a string ID not a model quantity? Solution: arithmetic on labels is meaningless, and numeric conversion can collapse distinct labels such as `'01'` and `'1'`. Store IDs as text and exclude them from numeric predictors unless there is a justified feature representation.
+
+**Numerical.** Out of four records, two are valid, one repeats a key and one has a negative value. What fraction passes if the two latter records are rejected? Hint: define the denominator. Solution: $2/4=0.5$ or 50%; document whether all members of repeated-key groups are rejected, because that can change the count.
+
+**Coding.** Preserve an ID named `NA` while parsing an empty measurement as missing. Hint: explicit missing markers. Solution:
+
+```python
+import pandas as pd
+from io import StringIO
+df = pd.read_csv(StringIO('id,value\nNA,\n001,0\n'),
+    dtype={'id':'string','value':'Float64'}, keep_default_na=False,
+    na_values={'value':['']})
+print(df.id.tolist())
+print(df.value.isna().tolist())
+```
+
+Expected output:
+
+```text
+['NA', '001']
+[True, False]
+```
+
+The policy applies missing markers only to `value`. Zero is known and the text ID survives.
+
+**Debugging.** A JSON round trip changes IDs to integers. Solution: use records orientation and specify the identifier dtype when reading, validate the exact strings and uniqueness against the source. If the JSON already stores numeric IDs, leading zero information may already be lost; repair requires an external specification.
+
+**Applied mini-project.** Create a two-row export with IDs `001`,`002`, values 3,5. Round-trip through JSON and Excel using the cells above and compare ID lists; load into SQLite and retrieve only `002` for threshold 3. Add a repeated ID and reject it before accepting the dataset. Report the optional Excel dependency and the absence of external credentials.
+
+**Interview.** Does passing a SQL string through pandas make it injection-safe? No. Use bound parameters for values and validate identifier choices; pandas itself does not turn arbitrary interpolated query text into a safe parameterized statement.
+
+## Revision and references
+
+Preserve semantic dtypes, missingness and identity at ingestion. Validate counts and keys after every round trip, use explicit JSON orientation and sheet selection, and bind SQL values. A convenient reader is not a schema validator.
+
+- [Pandas IO tools](https://pandas.pydata.org/docs/user_guide/io.html)
+- [Python csv](https://docs.python.org/3/library/csv.html)
+- [Python sqlite3](https://docs.python.org/3/library/sqlite3.html)
+- [openpyxl documentation](https://openpyxl.readthedocs.io/en/stable/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-csv-excel-json-and-sql-integration-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Two source rows become two loaded rows. Filtering values greater than 3 retains one row, with value 5. ID 001 is a three-character label, not the integer 1. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+Two source rows become two loaded rows. Filtering values greater than 3 retains one row, with value 5. ID 001 is a three-character label, not the integer 1.
+
+### Guided teaching lab
+
+The CSV fixture has IDs 001 and 002 and durations thirty and missing. The independent format-round-trip fixture has values three and five. Its SQL predicate value>3 excludes the first record and keeps ID 002. The two fixtures are intentionally independent; do not attach the SQL values to the CSV durations.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+from io import StringIO
+source = StringIO("""id,minutes
+001,30
+002,
+""")
+frame = pd.read_csv(source, dtype={"id":"string", "minutes":"Float64"})
+assert frame["id"].tolist() == ["001", "002"]
+assert frame["minutes"].isna().tolist() == [False, True]
+assert frame.columns.tolist() == ["id", "minutes"]
+```
+
+```python
+import pandas as pd, sqlite3
+from io import StringIO, BytesIO
+from contextlib import closing
+data = pd.DataFrame({"id":["001","002"], "value":[3,5]})
+records = data.to_json(orient="records")
+loaded = pd.read_json(StringIO(records), orient="records", dtype={"id":"string"})
+assert loaded["id"].tolist() == ["001","002"]
+buffer = BytesIO()
+data.to_excel(buffer, index=False, engine="openpyxl")
+buffer.seek(0)
+excel = pd.read_excel(buffer, dtype={"id":"string"}, engine="openpyxl")
+assert excel["id"].tolist() == ["001","002"]
+with closing(sqlite3.connect(":memory:")) as db:
+    data.to_sql("measurements", db, index=False)
+    subset = pd.read_sql_query("SELECT id,value FROM measurements WHERE value > ? ORDER BY id", db, params=(3,))
+assert subset["id"].tolist() == ["002"]
+```
+
+```python
+import pandas as pd
+from io import StringIO
+data = pd.read_csv(StringIO("""id,value
+001,3
+001,4
+"""), dtype={"id":"string"})
+assert data["id"].duplicated().tolist() == [False, True]
+assert not data["id"].is_unique
+```

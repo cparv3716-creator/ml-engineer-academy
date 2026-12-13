@@ -1,128 +1,292 @@
 ---
 id: deep-learning-cnn
-title: "Convolutional neural networks: local filters and shared weights"
+title: "CNN"
 status: published
 ---
 
-# Convolutional neural networks: local filters and shared weights
-
-## Introduction
-A convolutional network reuses a small learned filter across positions. This encodes locality and parameter sharing, making it useful for grids such as images. We calculate a complete small filter operation before discussing channels, padding and pooling.
-
-## Learning objectives
-- `deep-learning-cnn-apply`: calculate a convolutional output, derive spatial dimensions and distinguish shared filters from dense connections.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`, `specialized-convolution-kernels-and-pooling`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# CNN
 
-## Why the concept exists
-A dense layer connected to every image pixel ignores spatial locality and can require many parameters. Reusing a local filter detects a pattern wherever it appears while keeping parameter count independent of image area.
+## 1. Why local filters matter
 
-## Real-world motivation
-An image quality classifier can detect local edges or textures before combining them into image-level evidence. Real deployment still needs checks for lighting changes, resolution changes and class-dependent errors.
+Imagine identifying a vertical scratch in a manufactured panel. It may occur on the left, right or center. A dense layer gives each pixel position its own independent weights; a convolution reuses the same small detector at every location. The detector learns *what* to recognize, while its output map tells us *where* it responded. This reduces trainable parameters, preserves spatial structure and creates useful inductive bias when nearby values matter. The same idea works for a regularly sampled sensor sequence.
 
-## Intuitive explanation
-Slide a stencil over the image, multiply corresponding entries and sum. One filter produces one response map. Several learned filters produce several channels, which subsequent layers combine into increasingly task-specific representations.
+A convolutional neural network (CNN) is a composition of learned convolutional filters, nonlinearities and often pooling, normalization and a prediction head. A fixed edge detector is a teaching example, not a trained classifier. This lesson assumes the earlier dense-layer and image-kernel foundations.
 
-## Detailed theory
-Most deep-learning libraries implement cross-correlation, without reversing the filter; it is conventionally called convolution. Each output channel has a kernel spanning every input channel. Stride controls movement; padding controls borders; dilation spaces kernel positions. Pooling aggregates nearby responses without learned kernel weights. Translation equivariance is an architectural tendency under suitable conditions, not complete translation invariance: padding, strides, boundaries and pooling affect it. A classifier usually combines feature maps using pooling and a final prediction head. Data augmentation should reflect legitimate label-preserving transformations.
+## 2. One-dimensional cross-correlation
 
-## Mathematical formulation
-For a single valid one-dimensional filter, $y_i=\sum_{j=0}^{K-1}w_jx_{i+j}+b$. For spatial input length N, padding P, stride S and dilation D, output length is $\lfloor(N+2P-D(K-1)-1)/S\rfloor+1$.
+Let input $x$ have length $N$, filter $w$ length $K$, stride $S$, symmetric zero padding $P$, dilation $D$ and scalar bias $b$. Indices start at zero. Let $\bar x$ denote the padded input. At output position $i$,
 
-## Explanation of every symbol
-x is the input sequence, w the shared filter, b one filter bias, i an output position and j a filter offset. K is kernel size; N,P,S,D describe input length, padding, stride and dilation. Apply the output-length formula independently to image height and width.
+$$
+y_i=b+\sum_{j=0}^{K-1}w_j\bar x_{iS+jD}.
+$$
 
-## Step-by-step derivation
-A dilated kernel spans D(K-1)+1 input positions. After adding both padded borders, subtract that span to count how far the first position may move. Divide by stride, take the floor for complete placements and add the initial placement. The same weight vector appears in every local sum, establishing parameter sharing.
+The filter entries are not reversed. This is cross-correlation, conventionally called convolution in deep learning. Mathematical convolution reverses the kernel; both can learn the same class of filters if weights are trainable, but hand calculations with prescribed weights must use the correct convention.
 
-## Solved numerical example
-For input [1,2,3,4], filter [1,-1], zero bias and stride one, valid output is [-1,-1,-1]. With an RGB input, eight 3-by-3 filters have 8*(3*3*3+1)=224 parameters including biases, independent of image width and height.
+With input $(1,2,3,4)$, filter $(1,-1)$, bias zero, stride one, no padding and unit dilation, the three windows are $(1,2),(2,3),(3,4)$. Compute:
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+$$
+\begin{aligned}y_0&=1(1)-1(2)=-1,\\y_1&=1(2)-1(3)=-1,\\y_2&=1(3)-1(4)=-1.\end{aligned}
+$$
+
+The signed response detects local differences. Negating the filter makes each response $+1$. Notice that every response uses the same two weights. This is weight sharing, not three separate trainable filters.
+
+The effective span of a dilated kernel is $D(K-1)+1$: there are $K-1$ gaps of size $D$ plus the first sample. A start index must leave enough room for that span. Thus the maximum admissible start is $N+2P-D(K-1)-1$. Taking all stride multiples including zero gives
+
+$$
+N_{out}=\left\lfloor\frac{N+2P-D(K-1)-1}{S}\right\rfloor+1.
+$$
+
+Assume positive integer $N,K,S,D$, nonnegative integer $P$ and sufficient padded input; otherwise this operation is invalid. For $N=10,K=3,P=0,S=2,D=1$, starts are $0,2,4,6$. Starting at 8 would require index 10, outside the input. Hence four outputs, not five.
+
+### Pure Python: trace the windows
+
+This implementation makes padding, stride and dilation explicit. The list of start positions implements the same floor formula, without calculating unused positions. No packages are required.
 
 ```python
-x=[1.,2.,3.,4.]; w=[1.,-1.]
-y=[sum(w[j]*x[i+j] for j in range(len(w))) for i in range(len(x)-len(w)+1)]
-assert y==[-1.,-1.,-1.]
-assert 8*(3*3*3+1)==224
+def corr1d(x,w,b=0.,stride=1,padding=0,dilation=1):
+    if not x or not w or stride<1 or dilation<1 or padding<0:
+        raise ValueError("invalid size or placement")
+    padded=[0.]*padding+list(x)+[0.]*padding
+    span=dilation*(len(w)-1)+1
+    if len(padded)<span:raise ValueError("kernel exceeds input")
+    return [b+sum(v*padded[i+j*dilation] for j,v in enumerate(w))
+            for i in range(0,len(padded)-span+1,stride)]
+print(corr1d([1,2,3,4],[1,-1]))
+print(corr1d([1,2,3,4],[1,-1],padding=1))
+print(corr1d(list(range(10)),[1,1,1],stride=2))
+print(corr1d([1,2,3,4],[1,-1],dilation=2))
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output (verified locally):**
+
+    [-1.0, -1.0, -1.0]
+    [-1.0, -1.0, -1.0, -1.0, 4.0]
+    [3.0, 9.0, 15.0, 21.0]
+    [-2.0, -2.0]
+
+Padding introduces new border responses because synthetic zeros are now neighbors. Dilation samples values two positions apart in the last example. A kernel is a learned set of coefficients; its output depends on the actual signal.
+
+## 3. Two dimensions and multiple channels
+
+Use a channel-first batch layout $X$ with shape $(B,C_{in},H,W)$, where $B$ is batch size, $C_{in}$ input channels, and $H,W$ spatial dimensions. A dense (ungrouped) convolution with $C_{out}$ filters of spatial size $K_h\times K_w$ stores weights $A$ of shape $(C_{out},C_{in},K_h,K_w)$ and one bias per output channel. With unit stride and valid padding,
+
+$$
+Y_{n,o,i,j}=b_o+\sum_{c=0}^{C_{in}-1}\sum_{u=0}^{K_h-1}\sum_{v=0}^{K_w-1}A_{o,c,u,v}X_{n,c,i+u,j+v}.
+$$
+
+Here $n$ indexes images, $o$ output channels, $i,j$ output positions, $c$ input channels and $u,v$ spatial offsets. Apply the one-dimensional formula independently to height and width, including their own stride, padding and dilation. Output shape is $(B,C_{out},H_{out},W_{out})$.
+
+A filter sums evidence across input channels: it is not a separate detector for each image channel. For a two-channel 2-by-2 patch, let channel zero contain rows $(1,2),(3,4)$ and channel one contain rows $(2,0),(1,1)$. Use channel-zero kernel rows $(1,0),(0,-1)$ and channel-one kernel rows $(0,1),(1,0)$, with bias $0.5$. The first contribution is $1-4=-3$; the second is $0+1=1$. Thus output $-3+1+0.5=-1.5$.
+
+Parameter count (with bias) is
+
+$$
+C_{out}(C_{in}K_hK_w+1).
+$$
+
+Eight 3-by-3 RGB filters have $8(3\cdot3\cdot3+1)=224$ parameters regardless of image size. A dense map from a 32-by-32 RGB image to eight outputs needs $8(32\cdot32\cdot3+1)=24584$ weights and biases, although its output has a different spatial meaning. The convolution still performs more work on a larger image because it visits more patches.
+
+### NumPy: see a learned-feature style map
+
+Here `sliding_window_view` makes a view of every valid 3-by-3 image patch. `einsum` multiplies matching kernel entries and sums over the two patch axes. This particular fixed vertical-edge stencil responds most at the intensity transition. The output has shape $(4,6)$ for a $(6,8)$ image. The heatmap displays actual calculated values. NumPy and Matplotlib are needed.
 
 ```python
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
-x=np.array([1.,2.,3.,4.]); windows=sliding_window_view(x,2)
-y=windows@np.array([1.,-1.])
-np.testing.assert_allclose(y,[-1.,-1.,-1.])
-assert (8+2*1-1*(3-1)-1)//2+1==4
+import matplotlib.pyplot as plt
+X=np.zeros((6,8)); X[:,4:]=1
+kernel=np.array([[-1,0,1],[-1,0,1],[-1,0,1]])
+windows=sliding_window_view(X,(3,3))
+Y=np.einsum('ijuv,uv->ij',windows,kernel)
+print("patch view",windows.shape,"output",Y.shape)
+print("first response row",Y[0].tolist())
+patch=np.array([[[1,2],[3,4]],[[2,0],[1,1]]])
+weight=np.array([[[1,0],[0,-1]],[[0,1],[1,0]]])
+print("two-channel response",float((patch*weight).sum()+.5))
+fig,ax=plt.subplots(1,3,figsize=(9,3),layout='constrained')
+for a,v,title in zip(ax,[X,kernel,Y],["Input image","Shared filter","Response map"]):
+    im=a.imshow(v,cmap='RdBu_r',vmin=-3,vmax=3);a.set_title(title);a.set_xlabel('column');a.set_ylabel('row')
+fig.colorbar(im,ax=ax,shrink=.7);plt.show()
 ```
 
-## Professional library implementation
-PyTorch Conv1d expects batch, channel and length axes. Set the weight explicitly to verify cross-correlation rather than relying on a random filter.
+**Expected output (verified locally):**
 
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+    patch view (4, 6, 3, 3) output (4, 6)
+    first response row [0.0, 0.0, 3.0, 3.0, 0.0, 0.0]
+    two-channel response -1.5
 
-```python optional
-import torch
-conv=torch.nn.Conv1d(1,1,kernel_size=2,bias=False)
-with torch.no_grad(): conv.weight.copy_(torch.tensor([[[1.,-1.]]]))
-x=torch.tensor([[[1.,2.,3.,4.]]])
-assert torch.equal(conv(x),torch.tensor([[[-1.,-1.,-1.]]]))
-```
+The two bright response columns correspond to windows crossing the border. A later ReLU may suppress negative evidence; a trained layer may learn different signs or orientations. A pooling stage reduces spatial size, not trainable filter count.
 
-## Output interpretation
-The filter reports neighboring differences; it does not identify an object or learn a useful image representation. The shape check demonstrates how stride changes the number of complete placements.
+## 4. Building a hierarchy
 
-## Visualization
 ```text
-image grid -> shared local kernels -> feature maps -> nonlinearity -> pooling -> head
+image (B,3,32,32)
+  -> Conv2d(3,8,3,padding=1) (B,8,32,32)
+  -> ReLU (B,8,32,32)
+  -> max-pool(2,stride=2) (B,8,16,16)
+  -> Conv2d(8,16,3,padding=1) (B,16,16,16)
+  -> ReLU -> global average pool (B,16,1,1)
+  -> flatten spatial axes (B,16) -> linear head (B,classes)
 ```
 
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+A max pool chooses the largest value in each local region. Average pooling sums and divides by region size. Neither ordinarily has learned weights. Global average pooling aggregates every spatial position of each channel. It reduces parameters relative to flattening the entire feature map, but may discard precise location needed in detection or segmentation.
 
-## Practical implications
-Assert channel layout and input normalization. Split by subject or acquisition source where images are correlated. Test border behavior and resize policy because these change what patterns the model sees.
+Receptive field means the input region that can affect a particular output. Let $r_l$ be receptive-field width and $j_l$ the input-coordinate jump between adjacent positions of layer $l$. Initialize $r_0=j_0=1$. For kernel size $k_l$, dilation $d_l$ and stride $s_l$,
 
-## Assumptions
+$$
+r_l=r_{l-1}+(k_l-1)d_lj_{l-1},\qquad j_l=j_{l-1}s_l.
+$$
+
+For two valid stride-one 3-wide layers, receptive field grows from one to three to five, not nine. Insert stride-two pooling of width two between them: $r$ becomes 3, then 4 with jump 2, then 8. Near borders, part of the theoretical receptive field may be padding. The actual learned influence need not be uniform over that field.
+
+For a stride-one convolution without border effects, translating the input translates the response (equivariance). Invariance means the output itself stays unchanged. Pooling can reduce sensitivity to a shift but striding, boundaries and sampling can break equivariance. Do not claim arbitrary translation invariance.
+
+## 5. How filters learn
+
+For the simple 1D case without padding, stride or dilation, let $g_i=\partial L/\partial y_i$ be the upstream derivative of scalar loss $L$. The same weight $w_j$ contributes to every $y_i$. Apply the chain rule and sum paths:
+
+$$
+\frac{\partial L}{\partial w_j}=\sum_i g_i\frac{\partial y_i}{\partial w_j}=\sum_i g_i x_{i+j},\quad \frac{\partial L}{\partial b}=\sum_i g_i.
+$$
+
+For input $(1,2,3,4)$ and upstream gradient $(1,2,1)$, the two weight gradients are $1+4+3=8$ and $2+6+4=12$; bias gradient is four. These are sums of contributions, not local updates at each spatial site. Input gradients likewise sum every output path that reads a position.
+
+### PyTorch CPU: verify the response, gradients and classifier shapes
+
+Requires native PyTorch; no GPU, dataset or pretrained download. A prescribed filter removes randomness from the derivative check. The final small model uses randomly initialized weights only to inspect shape and count, not to claim classification accuracy.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+conv=nn.Conv1d(1,1,2,bias=True)
+with torch.no_grad():
+    conv.weight.copy_(torch.tensor([[[1.,-1.]]]))
+    conv.bias.zero_()
+x=torch.tensor([[[1.,2.,3.,4.]]])
+y=conv(x);(y*torch.tensor([[[1.,2.,1.]]])).sum().backward()
+print("response",y.detach().flatten().tolist())
+print("weight gradient",conv.weight.grad.flatten().tolist(),"bias",conv.bias.grad.tolist())
+model=nn.Sequential(nn.Conv2d(3,8,3,padding=1),nn.ReLU(),nn.MaxPool2d(2),
+                    nn.Conv2d(8,16,3,padding=1),nn.ReLU(),nn.AdaptiveAvgPool2d(1),
+                    nn.Flatten(1),nn.Linear(16,3))
+h=torch.zeros(2,3,32,32)
+for layer in model:
+    h=layer(h);print(type(layer).__name__,tuple(h.shape))
+print("parameter count",sum(p.numel() for p in model.parameters()))
+```
+
+**Expected output (verified locally):**
+
+    response [-1.0, -1.0, -1.0]
+    weight gradient [8.0, 12.0] bias [4.0]
+    Conv2d (2, 8, 32, 32)
+    ReLU (2, 8, 32, 32)
+    MaxPool2d (2, 8, 16, 16)
+    Conv2d (2, 16, 16, 16)
+    ReLU (2, 16, 16, 16)
+    AdaptiveAvgPool2d (2, 16, 1, 1)
+    Flatten (2, 16)
+    Linear (2, 3)
+    parameter count 1443
+
+Bias is zeroed for the calculation; `backward` receives a scalar weighted sum with exactly the desired upstream gradient. Compare eight and twelve against the algebra. `Flatten(1)` keeps batch axis zero. A real classifier additionally needs data, a target-compatible loss, train/validation/test partitions, optimizer and learning evaluation.
+
+## 6. Engineering checklist and exercises
+
+Use channel layout explicitly; PyTorch uses NCHW, other APIs may default to NHWC. Preserve resize/normalization at inference. Split correlated photographs by patient/device/acquisition group before augmentation. Test border behavior and shifts that preserve the label. Monitor per-class errors; a CNN can learn background or acquisition artifacts rather than the object. Choose kernel, width and dilation through validation rather than assuming more depth always helps.
+
+**Exercise 1 — placement.** For $N=12,K=3,D=2,P=1,S=2$, compute output length. *Hint:* find effective span. **Solution:** span 5, padded length 14, last allowable start 9, starts 0,2,4,6,8; output length 5.
+
+**Exercise 2 — shapes and count.** Input $(4,3,28,28)$, six 5-by-5 filters, stride 2 and padding 2. **Solution:** per-axis floor $(28+4-5)/2$ plus one = 14; output $(4,6,14,14)$. Parameter count $6(3\cdot25+1)=456$. Doubling batch doubles activations but not parameters.
+
+**Exercise 3 — debugging.** An image tensor shape $(8,32,32,3)$ is fed to `Conv2d(3,8,3)`. What is wrong? **Solution:** the layer reads axis one as channel count 32, not 3. Use `x.permute(0,3,1,2)` for NHWC input; verify dimensions and dtype before training, and avoid arbitrary reshape which scrambles values.
+
+**Exercise 4 — update calculation.** For the earlier weight gradient and learning rate 0.01, one SGD step gives weights $(1-0.08,-1-0.12)=(0.92,-1.12)$ and bias $-0.04$. Recompute first output: $0.92-2.24-0.04=-1.36$. Gradients of the weighted-sum objective do not automatically improve classification; that objective was designed only for derivative verification.
+
+**Exercise 5 — design.** Local scratch detection requires both image label and exact scratch position. **Solution:** start with convolutional backbone, preserve a spatial feature map and design a pixel or region prediction head. Global pooling may serve the image label, but cannot directly recover position; evaluate localization separately, split by manufactured panel and inspect failure cases.
+
+**Interview:** Why are filters shared? Shared local patterns and fewer parameters. Why is dilation different from stride? Dilation changes sampling *inside* a window; stride changes distances *between* windows. Why does a deeper stack expand context? Each layer combines earlier receptive fields according to the jump formula. Which operation is a conventional framework convolution? Cross-correlation with learned, unflipped weights.
+
+**Revision:** compute kernel span and placements first, check shape/channel orientation, count parameters separately from computation, trace weight-gradient summation, and distinguish equivariance from invariance.
+
+## References
+
+- [Deep Learning, convolutional networks](https://www.deeplearningbook.org/contents/convnets.html)
+- [PyTorch Conv2d](https://docs.pytorch.org/docs/stable/generated/torch.nn.Conv2d.html)
+- [PyTorch Conv1d](https://docs.pytorch.org/docs/stable/generated/torch.nn.Conv1d.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-cnn-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+A dilated kernel spans D(K-1)+1 input positions. After adding both padded borders, subtract that span to count how far the first position may move. Divide by stride, take the floor for complete placements and add the initial placement. The same weight vector appears in every local sum, establishing parameter sharing.
+
+### Guided mathematical steps
+
+**Step 1.** For valid stride-one cross-correlation, k is kernel length, w weights, b bias and i window start.
+
+$$y_i=\sum_{j=0}^{k-1}w_jx_{i+j}+b$$
+
+**Step 2.** Calculate the first two-element window.
+
+$$y_0=1(1)+(-1)(2)=-1$$
+
+**Step 3.** Reuse the same weights at the other valid positions.
+
+$$y_1=1(2)-3=-1,\quad y_2=1(3)-4=-1$$
+
+**Step 4.** For the separate 2D RGB example, P counts weights plus one bias per output channel.
+
+$$P=C_{\mathrm{out}}(C_{\mathrm{in}}k_hk_w+1)=8(3\cdot3\cdot3+1)=224$$
+
+### Solved numerical example
+
+For input [1,2,3,4], filter [1,-1], zero bias and stride one, valid output is [-1,-1,-1]. With an RGB input, eight 3-by-3 filters have 8*(3*3*3+1)=224 parameters including biases, independent of image width and height.
+
+### Guided teaching lab
+
+Input [1,2,3,4] with [1,-1] gives windows [1,2],[2,3],[3,4]. Dot products are 1-2,2-3,3-4, all minus one. Eight RGB 3-by-3 filters each need twenty-seven weights and one bias, totaling 8*28=224, independent of image width.
+
+### Assumptions
+
 Local grid neighborhoods contain meaningful structure. Filter sharing across locations is appropriate. The core example uses valid padding, unit dilation and no trained parameters.
 
-## Advantages
-Local connectivity reduces parameter count and reuses pattern detectors across positions. Efficient libraries provide batched convolution kernels.
+## Retained executable regression lab
 
-## Limitations
-Long-range relationships may require depth, dilation or attention. Small shifts can change strided outputs. Dataset shortcuts and acquisition artifacts remain possible.
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
-## Common mistakes
-Mixing channel-first and channel-last layouts, assuming library filters are mathematically flipped, or claiming pooling guarantees all translation invariance causes incorrect reasoning.
+```python
+input_values = [1.0, 2.0, 3.0, 4.0]
+kernel = [1.0, -1.0]
+outputs = []
+valid_window_count = len(input_values) - len(kernel) + 1
+for window_start in range(valid_window_count):
+    window_score = 0.0
+    for kernel_position in range(len(kernel)):
+        input_position = window_start + kernel_position
+        contribution = kernel[kernel_position] * input_values[input_position]
+        window_score = window_score + contribution
+    outputs.append(window_score)
+assert outputs == [-1.0, -1.0, -1.0]
+assert 8 * (3 * 3 * 3 + 1) == 224
+```
 
-## Comparison with alternatives
-Dense layers make unrestricted connections but discard locality unless encoded in features. Attention connects positions through data-dependent weights rather than fixed local kernel placement.
-
-## Coding exercises
-Use filter [-1,1] instead. Answer: all three outputs become +1. This sign reversal is a quick check that input and kernel ordering are understood.
-
-## Mathematical exercises
-Find output length for N=10,K=3,P=0,S=2,D=1. Answer: floor((10-3)/2)+1=4, corresponding to starts 0,2,4,6.
-
-## Quiz with answer explanations
-Does increasing image width increase the number of parameters in a fixed convolution layer? A: yes; B: no. Answer B. The same filters are reused, although activation size and computation increase.
-
-## Real-world mini-project
-Create synthetic stripe images with documented generation rules and train a small CPU CNN in the optional framework. Deliver group-safe splits, shape tests, a confusion matrix and failures under shifted brightness or stripe position. Report measured results only.
-
-## Interview questions
-What is the difference between a kernel and a feature map? Answer: learned local weights versus position-indexed responses. Why multiple input channels? Answer: each filter combines local evidence across all channels.
-
-## Revision summary
-CNNs combine locality, shared weights and hierarchical representations. Calculate output shapes and distinguish equivariance from blanket invariance claims.
-
-## Further reading
-- [PyTorch Conv2d](https://docs.pytorch.org/docs/stable/generated/torch.nn.Conv2d.html).
-- [Deep Learning, convolutional networks](https://www.deeplearningbook.org/contents/convnets.html).
+```python
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+x = np.array([1.0, 2.0, 3.0, 4.0])
+windows = sliding_window_view(x, 2)
+y = windows @ np.array([1.0, -1.0])
+np.testing.assert_allclose(y, [-1.0, -1.0, -1.0])
+assert (8 + 2 * 1 - 1 * (3 - 1) - 1) // 2 + 1 == 4
+```

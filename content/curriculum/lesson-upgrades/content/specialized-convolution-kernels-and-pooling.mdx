@@ -1,0 +1,248 @@
+---
+id: specialized-convolution-kernels-and-pooling
+title: "Convolution, kernels and pooling"
+status: published
+---
+
+Required lesson IDs: `specialized-image-processing-pixels-and-channels`.
+
+# Convolution, kernels and pooling
+
+## 1. A local filter is a reusable measuring stencil
+
+If a factory camera shows a scratch, neighboring pixels may differ sharply even when overall brightness changes. A local kernel can detect such differences by combining nearby samples. Smoothing averages nearby pixels and suppresses noise, but may erase a tiny scratch. A learned CNN kernel uses the same arithmetic with coefficients optimized from training data.
+
+You will calculate kernel responses, derive spatial output size and receptive field, compare correlation and convolution, implement pooling and inspect information lost by downsampling. Review image arrays, dtype and channel layout. The fixtures are synthetic and chosen to make every intermediate result checkable.
+
+## 2. Derive one response and a whole feature map
+
+Let $X\in\mathbb R^{H\times W}$ be a single-channel image and $K\in\mathbb R^{K_h\times K_w}$ a kernel. Deep-learning libraries usually implement **cross-correlation**, often named convolution: align an unflipped kernel with a patch, multiply corresponding entries, and sum. For stride 1, no padding and no bias,
+
+$$Y_{ij}=\sum_{a=0}^{K_h-1}\sum_{b=0}^{K_w-1}K_{ab}X_{i+a,j+b}.$$
+
+Indices i,j locate the output and a,b locate kernel coefficients. The same K is reused at every spatial position. The original patch and kernel are
+
+$$X=\begin{bmatrix}1&2\\3&4\end{bmatrix},\qquad K=\begin{bmatrix}1&0\\0&-1\end{bmatrix}.$$
+
+Only one complete placement fits. Compute $1\cdot1+2\cdot0+3\cdot0+4\cdot(-1)=-3$. The mean of patch values is $(1+2+3+4)/4=2.5$; maximum is 4. These are different operations.
+
+Now take a 3-by-3 ramp $X=\begin{bmatrix}1&2&3\\4&5&6\\7&8&9\end{bmatrix}$. A 2-by-2 kernel moves through four valid placements (top-left indices `(0,0),(0,1),(1,0),(1,1)`). Their diagonal differences are 1-5, 2-6, 4-8, 5-9, all -4. Thus
+
+$$Y=\begin{bmatrix}-4&-4\\-4&-4\end{bmatrix}.$$
+
+Mathematical convolution flips the kernel on both spatial axes before this correlation operation. For the diagonal kernel above, flipping negates it, so convolution yields +4. Transposition is not the same as a 180-degree flip; the diagonal fixture is symmetric under transpose, so test an asymmetric kernel such as `[1,2;0,-1]` as well. On original patch, unflipped result $1+4-4=1$, transposed kernel $1+0+6-4=3$. Border choices matter: zero padding can create artificial edge responses; reflection or replication make different assumptions.
+
+## 3. Shape, stride, dilation and receptive field
+
+Stride s specifies how far the kernel advances. Dilation d spaces coefficients apart. For kernel length k, effective span is $k_{\text{eff}}=d(k-1)+1$. If both sides have padding p, input length n becomes $n+2p$. A placement at index $is$ fits when $is+k_{\text{eff}}\le n+2p$. Solve for the largest integer i, then count index zero:
+
+$$n_{\text{out}}=\left\lfloor\frac{n+2p-d(k-1)-1}{s}\right\rfloor+1.$$
+
+Require a valid positive output, with positive integer k,s,d and nonnegative padding; asymmetric padding requires sum of both sides instead of 2p. Apply the formula separately to height and width. For n=7,k=3,p=1,s=2,d=1, $(7+2-3)/2=3$, plus one gives 4. A stride greater than one subsamples and may discard details or alias high frequencies; it does not guarantee exact shift invariance.
+
+For C input channels and F output channels, standard dense convolution uses one kernel bank of shape `(F,C,Kh,Kw)` in PyTorch convention. For output f, sum contributions from every input channel and optionally add one bias $b_f$:
+
+$$Y_{fij}=b_f+\sum_{c=1}^{C}\sum_{a,b}K_{fcab}X_{c,i+a,j+b}.$$
+
+Weights are shared across spatial positions, but not necessarily across output channels. Parameters = $F(CK_hK_w+1)$ with one bias per filter. Weight gradients sum contributions from every placement because each is another use of the same parameter. Grouped/depthwise convolutions restrict channel connectivity; the parameter formula changes accordingly.
+
+A receptive field is the nominal input span that can influence one output. Track field size r and spacing j between neighboring receptive field centers. Start $r_0=j_0=1$. At layer l with effective kernel span k_eff and stride s,
+
+$$r_l=r_{l-1}+(k_{\text{eff}}-1)j_{l-1},\qquad j_l=j_{l-1}s.$$
+
+Two stride-one 3-by-3 layers give r=3 then 5; three give 7. If the first stride is 2, then second 3-by-3 stride-one layer gives r=3+2·2=7, with j=2. Nominal field may include padding outside the actual image and does not imply all pixels influence the output equally.
+
+## 4. Pooling summarizes a patch, but loses detail
+
+For patch P with m scalar entries, average pooling gives $\frac1m\sum_{u\in P}u$ and max pooling gives $\max_{u\in P}u$. They have no learned per-pixel weights. Typical 2-by-2 stride-two pooling halves even spatial dimensions and retains channel count. Average favors distributed intensity, max retains strong responses. For patch `[1,2;3,4]`, mean 2.5, max 4. Two distinct patches `[4,0;0,0]` and `[0,0;0,4]` produce identical mean 1 and max 4: location is lost. Max pooling may retain a strong isolated feature but cannot identify where within that patch. Average pooling can dilute it. In backpropagation away from ties, average sends upstream derivative equally to all patch entries; max routes it to the selected maximum. Ties depend on implementation/subgradient policy. A strided learned convolution is another way to downsample; it can learn weights but also discards samples.
+
+## 5. Implement and compare actual operators
+
+### Pure Python: valid cross-correlation and pooling
+
+No dependencies. Both functions use complete placements only. The inputs are rectangular nonempty numeric lists and stride is positive. The scratch implementation computes each scalar by loops rather than hidden library convolution.
+
+```python
+def correlate(X,K,stride=1):
+    h,w=len(X),len(X[0]);kh,kw=len(K),len(K[0])
+    if stride<1 or kh>h or kw>w:raise ValueError('invalid placement')
+    return [[sum(K[a][b]*X[i+a][j+b] for a in range(kh) for b in range(kw)) for j in range(0,w-kw+1,stride)] for i in range(0,h-kh+1,stride)]
+def pool(X,kh,kw,stride,kind):
+    if kind not in ('max','mean'):raise ValueError('unknown pooling')
+    h,w=len(X),len(X[0]);out=[]
+    for i in range(0,h-kh+1,stride):
+        row=[]
+        for j in range(0,w-kw+1,stride):
+            p=[X[i+a][j+b] for a in range(kh) for b in range(kw)]
+            row.append(max(p) if kind=='max' else sum(p)/len(p))
+        out.append(row)
+    return out
+patch=[[1,2],[3,4]];K=[[1,0],[0,-1]]
+print('patch response',correlate(patch,K),'mean',pool(patch,2,2,1,'mean'),'max',pool(patch,2,2,1,'max'))
+X=[[1,2,3],[4,5,6],[7,8,9]];Y=correlate(X,K)
+print('ramp correlation',Y);print('flipped kernel',correlate(X,[r[::-1] for r in K[::-1]]))
+assert Y==[[-4,-4],[-4,-4]]
+A=[[1,2],[0,-1]];AT=list(map(list,zip(*A)))
+print('asymmetric response',correlate(patch,A),'transposed',correlate(patch,AT))
+```
+
+**Expected output (verified locally):**
+
+    patch response [[-3]] mean [[2.5]] max [[4]]
+    ramp correlation [[-4, -4], [-4, -4]]
+    flipped kernel [[4, 4], [4, 4]]
+    asymmetric response [[1]] transposed [[3]]
+
+The nested comprehensions visit output row/column starts, then coefficient offsets. Mean/max pooling visits the same local patches without multiplying weights. For production validate rectangular shapes, finite values, positive integer geometry and explicit dtype; use vectorized or optimized operators for speed.
+
+### NumPy/SciPy: orientation and visual filter laboratory
+
+Requires NumPy, SciPy and Matplotlib. `sliding_window_view` exposes shape `(out_h,out_w,kh,kw)` without copying all values in normal view usage; `einsum` sums kernel offsets. SciPy correlation provides an independent equality check. Visualize step-edge and impulse responses, and compare max/mean pooling on a sparse grid. Fixed scales help interpret maps; filter responses may be negative.
+
+```python
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+from scipy.signal import correlate2d,convolve2d
+import matplotlib.pyplot as plt
+X=np.arange(1.,10.).reshape(3,3);K=np.array([[1.,0.],[0.,-1.]])
+p=sliding_window_view(X,(2,2));Y=np.einsum('ijab,ab->ij',p,K)
+print('patch view',p.shape,'response',Y.tolist(),'mean',p.mean(axis=(-1,-2)).tolist())
+np.testing.assert_allclose(Y,correlate2d(X,K,mode='valid'))
+np.testing.assert_allclose(convolve2d(X,K,mode='valid'),-Y)
+step=np.zeros((8,8));step[:,4:]=1;edge=np.array([[-1,0,1],[-1,0,1],[-1,0,1]])
+response=correlate2d(step,edge,mode='same',boundary='symm')
+impulse=np.zeros((8,8));impulse[2,3]=4;windows=sliding_window_view(impulse,(2,2))[::2,::2]
+avg=windows.mean(axis=(-1,-2));mx=windows.max(axis=(-1,-2))
+print('impulse pooled peaks',avg.max(),mx.max());print('edge maximum',response.max())
+fig,ax=plt.subplots(1,5,figsize=(11,2.7))
+for a,v,t,lo,hi in zip(ax,[step,response,impulse,avg,mx],['step','edge response','impulse','mean pool','max pool'],[0,-3,0,0,0],[1,3,4,4,4]):
+    a.imshow(v,cmap='coolwarm' if t=='edge response' else 'gray',vmin=lo,vmax=hi,interpolation='nearest');a.set_title(t);a.axis('off')
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    patch view (2, 2, 2, 2) response [[-4.0, -4.0], [-4.0, -4.0]] mean [[3.0, 4.0], [6.0, 7.0]]
+    impulse pooled peaks 1.0 4.0
+    edge maximum 3.0
+
+The edge kernel detects the vertical brightness transition. Symmetric border handling avoids the zero-padding response on the exterior of the bright region. The impulse's average is diluted to 1 while max retains 4; both lose exact location. These are fixed filters, not trained detectors.
+
+### PyTorch: shape and shared-weight gradient check
+
+Requires PyTorch native CPU. Use a 3-by-3 input and single 2-by-2 filter without bias. Set coefficients to K, sum all outputs and backpropagate. For the top-left coefficient, derivative of the summed outputs equals $1+2+4+5=12$; other offsets similarly sum their aligned pixels. Also test stride-two 3-by-3 padded output size for n=7 and pool shapes.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+x=torch.arange(1.,10.).reshape(1,1,3,3);conv=torch.nn.Conv2d(1,1,2,bias=False)
+with torch.no_grad():conv.weight.copy_(torch.tensor([[[[1.,0.],[0.,-1.]]]]))
+y=conv(x);print('response',y.detach().reshape(2,2).tolist());y.sum().backward()
+print('shared kernel gradient',conv.weight.grad.reshape(2,2).tolist())
+torch.testing.assert_close(conv.weight.grad,torch.tensor([[[[12.,16.],[24.,28.]]]]))
+x2=torch.zeros(2,3,7,7);layer=torch.nn.Conv2d(3,5,3,stride=2,padding=1)
+print('conv output',tuple(layer(x2).shape),'parameters',sum(p.numel() for p in layer.parameters()))
+print('pool output',tuple(torch.nn.MaxPool2d(2,2)(x2).shape))
+assert layer(x2).shape==(2,5,4,4)
+```
+
+**Expected output (verified locally):**
+
+    response [[-4.0, -4.0], [-4.0, -4.0]]
+    shared kernel gradient [[12.0, 16.0], [24.0, 28.0]]
+    conv output (2, 5, 4, 4) parameters 140
+    pool output (2, 3, 3, 3)
+
+The exact gradient confirms repeated parameter use, not just orientation. The batch axis is preserved; 5 output channels have $5(3\cdot3\cdot3+1)=140$ parameters. Max pooling on 7-by-7 with kernel/stride 2 and no padding produces 3-by-3 using floor geometry, not 4-by-4. The model is not trained on a dataset.
+
+## 6. Practice, debugging and application
+
+**1. Orientation.** For `[1,2;3,4]` and `[1,2;0,-1]`, response 1. Transpose gives 3 as shown above; flip gives $-1\cdot1+0\cdot2+2\cdot3+1\cdot4=9$. Write all four products and compare the scratch and SciPy operators.
+
+**2. Shape.** n=12,k=3,d=2,p=2,s=2: effective span 5; output $\lfloor(12+4-5)/2\rfloor+1=6$. Both spatial dimensions must be calculated separately for nonsquare input.
+
+**3. Receptive field.** Three stride-one 3-by-3 layers yield 3,5,7. If first stride=2 then subsequent strides=1, r=3,7,11, j=2. Hint: multiply increment by previous jump, not current stride.
+
+**4. Parameters.** 16 output filters, 3 input channels, 5x5 kernel and bias: $16(3\cdot25+1)=1216$. Spatial size does not alter shared parameter count.
+
+**5. Debug.** Scratch output -4, another library +4. Compare flip conventions first (correlation vs mathematical convolution), then padding, stride, axes and dtype. Test an impulse and asymmetric kernel; do not assume different results mean bad weights.
+
+**6. Mini-project.** Extend the NumPy fixture to an 8x8 checkerboard and test mean/maximum pooling at strides 1 and 2, zero vs symmetric padding and a blur kernel. Record shape, range, edge response and small-object information loss. Compare actual filter results, not trained classification claims. Use the scratch/library equality checks above as a reference.
+
+**Interview:** Why is convolution parameter efficient? The same coefficients apply to many positions. Why can pooling lose detection accuracy for tiny objects? It discards location and may dilute signal. Why sum gradients? Each parameter contributes to multiple outputs. **Revision:** distinguish filter orientation, valid placements, shape and receptive field, channel connectivity, and fixed pooling aggregation.
+
+## References
+
+- [SciPy correlate2d](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.correlate2d.html)
+- [PyTorch Conv2d](https://docs.pytorch.org/docs/stable/generated/torch.nn.Conv2d.html)
+- [Deep Learning, convolutional networks](https://www.deeplearningbook.org/contents/convnets.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-convolution-kernels-and-pooling-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Choose one complete input patch and align each kernel coordinate. Sum elementwise products to obtain one response. Move by the stated stride and repeat. For pooling, replace the weighted product with a fixed aggregate. Two stacked stride-one 3-by-3 local operations have a 5-by-5 receptive field because the second neighborhood combines overlapping first-layer neighborhoods.
+
+### Guided mathematical steps
+
+**Step 1.** P is the patch, K the unflipped kernel and r the local cross-correlation response.
+
+$$r=\sum_{i,j}P_{ij}K_{ij}$$
+
+**Step 2.** Enumerate all four products.
+
+$$r=1(1)+2(0)+3(0)+4(-1)=-3$$
+
+**Step 3.** Pooling summaries use different operations from the signed filter response.
+
+$$\mathrm{mean}(P)=(1+2+3+4)/4=2.5,\quad\max(P)=4$$
+
+### Solved numerical example
+
+For patch [[1,2],[3,4]] and kernel [[1,0],[0,-1]], the response is 1-4=-3. Its mean pool is 2.5 and max pool is four. These summaries answer different questions and are not interchangeable.
+
+### Guided teaching lab
+
+Patch [[1,2],[3,4]] times kernel [[1,0],[0,-1]] contributes [1,0,0,-4], totaling minus three. The same patch’s mean is ten divided by four=2.5, and maximum four. These outputs answer distinct questions.
+
+### Assumptions
+
+The core operator has one channel, unit stride and valid padding. The image ramp is synthetic and chosen for exact arithmetic.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+patch = [[1.0, 2.0], [3.0, 4.0]]
+kernel = [[1.0, 0.0], [0.0, -1.0]]
+response = sum((patch[i][j] * kernel[i][j] for i in range(2) for j in range(2)))
+values = [v for row in patch for v in row]
+assert response == -3.0 and sum(values) / len(values) == 2.5 and (max(values) == 4.0)
+```
+
+```python
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+X = np.arange(1.0, 10.0).reshape(3, 3)
+W = np.array([[1.0, 0.0], [0.0, -1.0]])
+patches = sliding_window_view(X, (2, 2))
+Y = np.einsum('ijab,ab->ij', patches, W)
+np.testing.assert_allclose(Y, np.full((2, 2), -4.0))
+np.testing.assert_allclose(patches.mean(axis=(-1, -2)), [[3.0, 4.0], [6.0, 7.0]])
+```
+
+```python
+import numpy as np
+from scipy.signal import correlate2d
+X = np.arange(1.0, 10.0).reshape(3, 3)
+W = np.array([[1.0, 0.0], [0.0, -1.0]])
+np.testing.assert_allclose(correlate2d(X, W, mode='valid'), np.full((2, 2), -4.0))
+```

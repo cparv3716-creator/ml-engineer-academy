@@ -1,0 +1,238 @@
+---
+id: development-jupyter
+title: "Jupyter"
+status: published
+---
+
+Required lesson IDs: `python-installation-and-environment-setup`.
+
+# Jupyter
+
+## A notebook is an interactive document and a live process
+
+Jupyter notebooks combine code cells, Markdown explanations, rich outputs, and metadata. A kernel executes the code and holds variables in memory. This is useful for exploring a dataset and explaining an experiment, but the visual cell order can differ from the order in which code actually executed. A notebook that looks correct can fail when restarted.
+
+You will create a small notebook, distinguish saved content from kernel state, select and verify the kernel, restart and execute from top to bottom, and move reusable computations into pure functions. You need Python basics; this lesson does not require access to an external dataset.
+
+## Setup and first notebook
+
+In an approved project virtual environment, install the project-compatible JupyterLab and ipykernel distributions using the intended interpreter's `-m pip` command. For example, `python -m pip install jupyterlab ipykernel` installs the requested distributions from your configured approved package source; pin the versions in your own reproducibility plan. Launch locally with `python -m jupyterlab` or the documented `jupyter lab` entry point for the activated environment. Do not expose an unauthenticated notebook server publicly. This installation and GUI launch are learner instructions, not performed as part of this lesson's authoring evidence.
+
+Open a new notebook with the intended Python kernel. A Markdown cell explains the experiment; a code cell executes Python. Run a code cell using the interface's run action or Shift+Enter. In the first code cell inspect `sys.executable`, `sys.prefix` and `sys.version`; verify the kernel environment rather than relying on the shell that launched the UI. Kernel selection can be independent of the Jupyter server process. If necessary, register/select an approved kernel for the project environment using ipykernel's documented setup.
+
+```text
+.ipynb file                  running Python kernel
+  markdown, source   ------>  execute code cells
+  saved output        <------  results / display / errors
+  metadata                    live variables / loaded modules
+```
+
+Saving the `.ipynb` can preserve source, metadata and outputs, but it does not serialize every live variable. Restarting the kernel clears in-memory state. Reopening a saved notebook can display old output without re-executing the code.
+
+## Learn why execution order matters
+
+Imagine the first cell sets a counter to zero and the second cell increments it. Running the second cell twice gives two, even if the document displays only one increment cell. Execution counts reflect a history, not proof that the source now shown generated the output. The following local illustration models this state with an explicit dictionary, not a live kernel or arbitrary code evaluation.
+
+### Illustrate repeated cell execution using explicit state
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+state = {"counter": 0}
+
+def increment_cell(namespace):
+    namespace["counter"] += 1
+    return namespace["counter"]
+
+print(increment_cell(state))
+print(increment_cell(state))
+fresh = {"counter": 0}
+print("after restart model:", increment_cell(fresh))
+```
+
+**Expected stdout:**
+
+```text
+1
+2
+after restart model: 1
+```
+
+The state dictionary represents a small part of kernel memory. A repeated call changes the same object; a fresh dictionary models reinitialization. This is an illustration, not an emulation of all notebook execution behavior.
+
+### A hidden dependency
+
+A later cell that calculates a mean from `values` needs an earlier executed cell defining `values`. Deleting or moving that earlier cell does not necessarily remove a variable already stored in memory. Restart the kernel and run the notebook in visible order. If a required definition is missing, the failure becomes observable instead of being masked by stale state.
+
+## Inspect the saved notebook structure
+
+The notebook format is JSON with cells and metadata. Code cells can include execution counts and outputs; Markdown cells contain explanatory source. An exported `.py` file cannot preserve every rich output or notebook metadata. `nbformat` provides the official Python interface for creating and validating notebook structures. `nbclient` can execute a notebook with an installed kernel. The next lab creates a tiny notebook with explicit fixture and calculation, then executes it in a native kernel. This is separate from the interactive Jupyter UI.
+
+### Execute a fresh notebook with explicit inputs
+
+**Requires:** nbformat, nbclient, ipykernel.
+
+**Runtime:** Native CPython with Jupyter python3 kernel installed and local process/socket permission. Not a browser-runner lab.
+
+Runtime boundary: Optional native/framework environment: nbclient, nbformat. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import nbformat
+from nbclient import NotebookClient
+from tempfile import TemporaryDirectory
+
+notebook = nbformat.v4.new_notebook(cells=[
+    nbformat.v4.new_markdown_cell("# Synthetic experiment"),
+    nbformat.v4.new_code_cell("values = [2, 4, 6]"),
+    nbformat.v4.new_code_cell("result = sum(values) / len(values)\nprint(result)\nassert result == 4.0"),
+])
+nbformat.validate(notebook)
+print("initial count is None:", notebook.cells[1].execution_count is None)
+with TemporaryDirectory() as directory:
+    executed = NotebookClient(notebook, timeout=30, kernel_name="python3",
+                              resources={"metadata": {"path": directory}}).execute()
+print("cell types:", [cell.cell_type for cell in executed.cells])
+print("output:", executed.cells[2].outputs[0].text.strip())
+print("executed:", executed.cells[1].execution_count is not None)
+```
+
+**Expected stdout:**
+
+```text
+initial count is None: True
+cell types: ['markdown', 'code', 'code']
+output: 4.0
+executed: True
+```
+
+The notebook starts with unexecuted code cells and an explanatory Markdown cell. nbformat validates the document. NotebookClient launches the installed python3 kernel and runs the cells in order in a temporary working directory. The final output is the known mean 4.0. This demonstrates actual local notebook execution if the required kernel is installed; it does not test the graphical interface or the academy browser.
+
+## Reproducibility checklist for exploratory work
+
+Keep imports, non-secret configuration and input descriptions near the top. Prefer small explicit inputs and functions that take arguments over cells that mutate global data. Do not rely on a previously deleted cell. Before sharing a notebook, restart its kernel and run all cells in order. Check exceptions and known outputs. Record Python, package versions, data version, random seeds where applicable, and which hardware was actually used. A seed does not guarantee bit-for-bit results across different hardware, versions or nondeterministic operations.
+
+Review saved outputs, metadata, and paths for private data or credentials. Clear outputs where appropriate before committing or sharing, and regenerate authorized results separately. A notebook format can contain rich output that a viewer renders; treat unfamiliar notebooks and code as untrusted. Exporting Markdown or Python source does not establish reproducibility by itself.
+
+## Practice with full solutions
+
+### 1. Predict state and explain a failure
+
+Cell A defines `values = [2,4,6]`. Cell B calculates `sum(values)/len(values)`. You execute A and B, delete A, and run B again successfully. Why might B fail after restart?
+
+**Solution.** The live kernel retained values from A even after its source was removed. Restart clears that state. B depends on a missing definition and will raise NameError. Restore an explicit definition or pass the values as an argument from a documented fixture.
+
+### 2. Move a computation out of hidden state
+
+Write a reusable mean function with explicit input, check two ordinary inputs and reject empty input.
+
+### Worked pure-function solution
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def mean(values):
+    if not values:
+        raise ValueError("empty values")
+    return sum(values) / len(values)
+
+print(mean([2, 4, 6]))
+print(mean([1, 2]))
+try:
+    mean([])
+except ValueError:
+    print("empty rejected")
+```
+
+**Expected stdout:**
+
+```text
+4.0
+1.5
+empty rejected
+```
+
+The caller provides the complete fixture. Neither call depends on a previously defined cell variable. The function rejects an undefined empty mean. This pure function can be moved into a module and unit-tested outside Jupyter.
+
+### 3. Interpret saved outputs
+
+A notebook shows a chart and an execution count of 17, but its code now uses a different input file. Does the saved chart prove the new input ran?
+
+**Solution.** No. The output could be from a previous execution. Verify the input version, restart the kernel, run all, and check the newly generated output against expectations. Preserve an approved artifact separately if it matters. Do not assume all prior kernel objects survived saving.
+
+### 4. ML mini-project: reproducible experiment notebook
+
+**Worked plan.** Create a Markdown cell describing the synthetic fixture `[2,4,6]` and expected mean 4. In code cells import necessary modules, declare the fixture, define the pure mean function, calculate the mean and assert the known answer. Add a singleton fixture and an explicit empty-input test. Record kernel identity and dependency versions. Restart and run all. Confirm every output is current, remove private data from outputs, and save the notebook and any required artifacts. Extract reusable logic into a tested module when the project grows.
+
+## Interview and revision
+
+- The notebook document is saved source and outputs; the kernel is a separate live execution process.
+- A repeated cell can change state; visual order is not necessarily execution order.
+- Restart and Run All tests whether visible code has explicit dependencies.
+- Verify the selected kernel's interpreter and dependencies, not just the launching shell.
+- Use functions for reusable logic and protect notebook outputs when sharing.
+
+References: [JupyterLab notebooks](https://jupyterlab.readthedocs.io/en/stable/user/notebook.html), [Notebook format](https://nbformat.readthedocs.io/en/latest/format_description.html), [nbclient](https://nbclient.readthedocs.io/en/latest/).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `development-jupyter-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Running an increment cell twice changes state twice even if only one cell is visible. Execution count is a historical marker, not proof that saved outputs match current inputs. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+Running an increment cell twice changes state twice even if only one cell is visible. Execution count is a historical marker, not proof that saved outputs match current inputs.
+
+### Guided teaching lab
+
+Executing values=[2,4,6] then the mean cell stores result four. Executing only the mean cell in a new empty namespace raises NameError because values does not exist. The notebook JSON fixture contains no outputs and execution_count None, not a completed computation.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. Retained as a labelled optional demonstration, not a portable core execution claim.
+
+```python optional-runtime
+namespace = {}
+cell1 = 'values = [2,4,6]'
+cell2 = 'result = sum(values)/len(values)'
+exec(cell1, namespace)
+exec(cell2, namespace)
+assert namespace['result'] == 4
+fresh = {}
+try:
+    exec(cell2, fresh)
+except NameError:
+    pass
+else:
+    raise AssertionError('hidden dependency not exposed')
+```
+
+```python
+import json
+notebook = {"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[
+    {"cell_type":"markdown","metadata":{},"source":["# Experiment"]},
+    {"cell_type":"code","metadata":{},"source":["value = 2 + 3"],"outputs":[],"execution_count":None}]}
+decoded = json.loads(json.dumps(notebook))
+assert decoded["cells"][1]["execution_count"] is None
+assert decoded["cells"][1]["outputs"] == []
+```
+
+```python
+def mean(values):
+    if not values: raise ValueError("empty values")
+    return sum(values)/len(values)
+assert mean([2,4,6]) == 4
+assert mean([1,2]) == 1.5
+```

@@ -4,47 +4,204 @@ title: "Plotly"
 status: published
 ---
 
-# Plotly
-
-## Introduction
-Plotly figures describe interactive charts as structured data and layout. Build inspectable scatter and line figures and understand what is required to share them outside a notebook.
-
-## Learning objectives
-- `data-tools-plotly-apply`: apply tools plotly to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Plotly
 
-## Why the concept exists
-Prepare an inspectable chart artifact with clear labels and a documented sharing policy. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+When a static chart contains many measurements, a reader may need to inspect exact coordinates or temporarily hide a series. Plotly builds interactive figures that can be displayed in compatible notebooks or exported to HTML. Interactivity does not change the underlying statistic, and sharing the figure can expose information that is invisible at first glance.
 
-## Real-world motivation
-Prepare an inspectable chart artifact with clear labels and a documented sharing policy.
+## Learning objectives
 
-## Intuitive explanation
-A figure is a collection of traces plus instructions for labels, axes, legends and browser interaction.
+- Build an interactive scatter chart using Plotly Express and understand traces and layouts.
+- Use graph objects to control the marks and order explicitly.
+- Inspect figure data and distinguish creating an HTML file from hosting a website.
+- Make informed choices about privacy, performance, offline use and static output.
 
-## Detailed theory
-Plotly Express maps columns to traces with concise syntax; graph_objects gives explicit trace and layout control. A trace represents a series of points, and separate color groups often become separate traces. line charts connect supplied order, so sorting remains the author’s responsibility. Hover data can expose sensitive columns even when they are not drawn on an axis; review exported figure JSON before sharing. to_html can include the JavaScript runtime inline for a self-contained HTML document or reference an external runtime for a smaller document. These are different offline and deployment tradeoffs. Static image export needs an additional rendering dependency and is not demonstrated here. A Python figure object does not automatically display inside every code runner; inspect JSON or explicitly export HTML in a supported environment. Interaction does not remove sampling bias or make an overloaded plot readable.
+Prerequisites: DataFrames and basic plots. Requires `plotly` and `pandas` in native Python. A compatible notebook or web browser is needed for interactive rendering; these examples verify figure construction and export without assuming the lesson's Python runner displays Plotly.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: Three rows split into groups of two and one, so the figure has two traces but three total points. Trace count and observation count are different quantities.
+## 1. The figure data model
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+Plotly Express maps columns to marks. Graph objects (`plotly.graph_objects`) let us create the same types of objects more explicitly. A Figure contains a list of traces and a layout. A trace is a set of plotted elements such as points sharing a legend entry and styling; it is not necessarily an individual observation. The layout describes axes, title, legend and other figure-level attributes.
 
-## Step-by-step derivation
+| Record | x | y | Group |
+|---|---:|---:|---|
+| 1 | 1 | 2 | A |
+| 2 | 2 | 4 | A |
+| 3 | 3 | 3 | B |
+
+```text
+Figure
+  data[0] = trace A: x=[1,2], y=[2,4]
+  data[1] = trace B: x=[3],   y=[3]
+  layout  = title, axes, legend
+```
+
+If there are $G$ traces and trace $g$ has $n_g$ points, the total point count is $N=\sum_{g=1}^G n_g$. Here $G=2$ and $N=2+1=3$. A point may be represented more than once if the chart deliberately overlays traces; this count alone does not prove the source has unique records.
+
+## 2. Plotly Express: chart from a DataFrame
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import pandas as pd
+import plotly.express as px
+df = pd.DataFrame({'x':[1,2,3], 'y':[2,4,3], 'group':['A','A','B']})
+fig = px.scatter(df, x='x', y='y', color='group', symbol='group', title='Synthetic observations')
+fig.update_layout(xaxis_title='Input (units)', yaxis_title='Response (units)')
+print('Traces:', [(t.name, len(t.x)) for t in fig.data])
+print('Total points:', sum(len(t.x) for t in fig.data))
+print('Title:', fig.layout.title.text)
+```
+
+Expected output:
+
+```text
+Traces: [('A', 2), ('B', 1)]
+Total points: 3
+Title: Synthetic observations
+```
+
+Each categorical group has its own trace. Mapping both color and symbol gives redundant visual cues. Inspect `fig.data` to verify all records are represented. In a compatible notebook, `fig.show()` renders the figure; in this lesson's native evidence, the chart is exported as a self-contained HTML asset. Hover can show exact coordinates, and the legend can hide individual traces. Hidden traces are still included in the underlying figure data.
+
+## 3. Graph objects and ordering
+
+A connected line represents a sequence. Neither Plotly nor Matplotlib can infer chronology from arbitrary row order. Sort records by their real time coordinate first, keeping values paired. Here records arrive as `(3,7)`, `(1,2)`, `(2,4)`.
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import plotly.graph_objects as go
+records = sorted([(3,7), (1,2), (2,4)])
+x = [row[0] for row in records]
+y = [row[1] for row in records]
+fig = go.Figure(go.Scatter(x=x, y=y, mode='lines+markers', name='Response'))
+fig.update_layout(title='Chronological response', xaxis_title='Step', yaxis_title='Score')
+print('x:', list(fig.data[0].x))
+print('y:', list(fig.data[0].y))
+```
+
+Expected output:
+
+```text
+x: [1, 2, 3]
+y: [2, 4, 7]
+```
+
+Sorting paired tuples preserves observations. If the independent variable were a timestamp, parse it before sorting rather than relying on lexicographic ordering of ambiguous date strings. For unordered categories, use points or bars instead. If a missing time measurement breaks continuity, consider whether a gap should remain visible; do not silently interpolate unknown outcomes.
+
+## 4. Export and privacy
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import plotly.graph_objects as go
+fig = go.Figure(go.Scatter(x=[1,2,3], y=[2,4,3], mode='lines+markers'))
+fig.update_layout(xaxis_title='Step', yaxis_title='Score')
+html = fig.to_html(full_html=True, include_plotlyjs=True)
+print('HTML document:', '<html>' in html)
+print('Plot initialization present:', 'Plotly.newPlot' in html)
+print('Axis label:', fig.layout.xaxis.title.text)
+```
+
+Expected output:
+
+```text
+HTML document: True
+Plot initialization present: True
+Axis label: Step
+```
+
+`to_html` returns a string. Use `fig.write_html('chart.html', include_plotlyjs=True)` to write a local file, which embeds the JavaScript library for offline use. `include_plotlyjs='cdn'` produces a smaller file requiring access to a remote script. Hosting a chart involves a separate deployment and access-control decision. This lesson does not host anything.
+
+A figure includes its data, including hover fields, hidden traces and custom data. Someone receiving the HTML can inspect the embedded values. A hover tooltip may reveal names, emails, account IDs or sensitive values even when those are not visibly labelled. Omit confidential columns before creating the figure, aggregate or appropriately anonymize data, and inspect exported figure metadata. Turning off hover is not a security measure. The fixture in this lesson contains only synthetic measurements.
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import pandas as pd
+import plotly.express as px
+raw = pd.DataFrame({'duration':[10,20], 'score':[65,75], 'private_id':['secret-A','secret-B']})
+public = raw[['duration','score']].copy()
+fig = px.scatter(public, x='duration', y='score')
+serialized = fig.to_json()
+print('Private value absent:', 'secret-A' not in serialized and 'secret-B' not in serialized)
+print('Points:', len(fig.data[0].x))
+```
+
+Expected output:
+
+```text
+Private value absent: True
+Points: 2
+```
+
+The absence of these particular strings is a useful fixture test, not a general privacy audit. Even without IDs, unusual combinations of features may identify people. Consider disclosure risk for actual exports.
+
+## 5. When to choose Plotly
+
+Use interactive figures for exploration where zooming, hovering or toggling groups helps. For fixed academic reports, Matplotlib may be simpler and more reproducible. For exact values, tables can be clearer. Plotly's static image export typically needs an additional compatible renderer such as Kaleido, which is not required here. Browser performance depends on the number of points, trace structure and rendering backend. Aggregate responsibly, use sampling with an explicit method, or select an appropriate WebGL trace for large data; do not assume interactivity is automatically faster. Accessible outputs should include a textual description, units, and alternative tabular data.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Count points across traces, not just the number of trace objects. For the coding exercise, inspect each trace name and the length of its x-array; for disclosure review, check the serialized data as well as the visible marks.
+
+**Conceptual.** Two traces contain 4 and 7 points. How many marks? If each point is drawn once, $4+7=11$. This does not establish that there are 11 unique source records; they could overlap across traces.
+
+**Debugging.** An interactive chart correctly displays only three columns but the exported file includes a confidential name. Inspect `hover_data`, `custom_data`, trace names and serialized figure content. Construct the chart from an explicit approved projection before export, then check it. Hiding the name in the visible view is insufficient.
+
+**Coding.** Build a scatter chart with groups C,C,D and values `[4,7,5]` at positions `[1,2,3]`. Verify trace sizes, not screenshot pixels.
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import pandas as pd
+import plotly.express as px
+df = pd.DataFrame({'position':[1,2,3], 'value':[4,7,5], 'group':['C','C','D']})
+fig = px.scatter(df, x='position', y='value', color='group')
+print({t.name: len(t.x) for t in fig.data})
+```
+
+Expected output:
+
+```text
+{'C': 2, 'D': 1}
+```
+
+**Applied.** A team needs to explore model errors by date and cohort. Parse timestamps, sort each cohort's time series, define whether values are daily means or individual errors, and expose only approved fields. For a daily mean, show sample count as well, because one observation and 500 observations should not be interpreted alike. Save source and data version, generate an offline chart for approved recipients, and provide a static summary or table.
+
+**Interview.** What is the difference between a trace and a layout? Trace contains marks and their data; layout controls axes and presentation. Both can influence interpretation, but the layout does not create additional observations.
+
+## Summary and references
+
+Plotly Express is a high-level API; graph objects provide explicit control. Inspect trace values, preserve pairings when ordering, and treat an interactive export as a data disclosure. See [Plotly creating and updating figures](https://plotly.com/python/creating-and-updating-figures/), [line charts](https://plotly.com/python/line-charts/), and [interactive HTML export](https://plotly.com/python/interactive-html-export/).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-plotly-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Three rows split into groups of two and one, so the figure has two traces but three total points. Trace count and observation count are different quantities. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 Three rows split into groups of two and one, so the figure has two traces but three total points. Trace count and observation count are different quantities.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Guided teaching lab
+
+The three rows split into trace A with two points and trace B with one point, so len(fig.data)=2 while the total points remain three. Sorting the independent line fixture yields x=[1,2,3], y=[2,4,7]; lines then connect chronological positions rather than arbitrary input order.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import plotly.express as px
@@ -56,12 +213,6 @@ assert sum(len(trace.x) for trace in fig.data) == 3
 assert fig.layout.title.text == "Synthetic observations"
 ```
 
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Use Plotly for interaction, Matplotlib for controlled static output and a table when exact values matter more than visual patterns. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 import plotly.graph_objects as go
 fig = go.Figure(go.Scatter(x=[1,2,3], y=[2,4,3], mode="lines+markers", name="fixture"))
@@ -72,46 +223,6 @@ assert "<html>" in html and "Plotly.newPlot" in html
 assert fig.layout.xaxis.title.text == "Step"
 ```
 
-## Output interpretation
-The grouped scatter has two traces covering three observations. The second block produces real self-contained HTML text in memory, without claiming a live hosted visualization.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-Three rows split into groups of two and one, so the figure has two traces but three total points. Trace count and observation count are different quantities. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Prepare an inspectable chart artifact with clear labels and a documented sharing policy. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A figure is a collection of traces plus instructions for labels, axes, legends and browser interaction. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Self-contained HTML can be large; interactive rendering needs a browser. Large point sets and static image export have separate performance/dependency requirements.
-
-## Common mistakes
-Review hover/exported data for sensitive fields. Avoid claiming every notebook runner supports rich Plotly output or that HTML export is deployment.
-
-## Comparison with alternatives
-Use Plotly for interaction, Matplotlib for controlled static output and a table when exact values matter more than visual patterns.
-
-## Coding exercises
-Build a line whose x order is chronological even when input rows are not.
-
-Answer: Sort the data before creating the connected trace.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 import plotly.graph_objects as go
 points = sorted([(3,7),(1,2),(2,4)])
@@ -119,25 +230,3 @@ fig = go.Figure(go.Scatter(x=[p[0] for p in points], y=[p[1] for p in points], m
 assert list(fig.data[0].x) == [1,2,3]
 assert list(fig.data[0].y) == [2,4,7]
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: Three rows split into groups of two and one, so the figure has two traces but three total points. Trace count and observation count are different quantities.
-
-Answer: Three rows split into groups of two and one, so the figure has two traces but three total points. Trace count and observation count are different quantities. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Does converting a figure to HTML automatically host it on a public website? A: yes; B: no.
-
-Answer B. Serialization creates content. Hosting, access control and distribution are separate operations.
-
-## Real-world mini-project
-Prepare an inspectable chart artifact with clear labels and a documented sharing policy. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Review hover/exported data for sensitive fields. Avoid claiming every notebook runner supports rich Plotly output or that HTML export is deployment. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Plotly figures describe interactive charts as structured data and layout. Build inspectable scatter and line figures and understand what is required to share them outside a notebook. Remember the checked outcome: The grouped scatter has two traces covering three observations. The second block produces real self-contained HTML text in memory, without claiming a live hosted visualization. The main caution is: Self-contained HTML can be large; interactive rendering needs a browser. Large point sets and static image export have separate performance/dependency requirements.
-
-## Further reading
-- [Plotly Python fundamentals](https://plotly.com/python/creating-and-updating-figures/).

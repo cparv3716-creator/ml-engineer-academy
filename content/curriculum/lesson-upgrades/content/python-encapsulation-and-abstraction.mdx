@@ -1,0 +1,243 @@
+---
+id: python-encapsulation-and-abstraction
+title: "Encapsulation and abstraction"
+status: published
+---
+
+Required lesson IDs: `python-oop-classes-and-objects`.
+
+# Encapsulation and abstraction
+
+## Introduction and objectives
+
+Suppose a classifier uses a review threshold. If code anywhere can set that threshold to 2, every later decision may be wrong. Encapsulation groups state and operations and limits how callers are expected to manipulate the state. Abstraction exposes the essential contract—what the object does—without forcing callers to know implementation details.
+
+You know classes and objects. Learn public interfaces, internal conventions, properties, validation-before-mutation, abstract base classes and contract tests. These mechanisms support maintainability; they are not a security sandbox.
+
+## Encapsulation in Python
+
+Python normally allows attribute access. A leading underscore (`_value`) signals that an attribute is internal by convention; it does not prevent access. A double leading underscore triggers name mangling (roughly `_ClassName__value`) to reduce accidental collisions in subclasses. It does not hide secrets or enforce security. Access control for credentials and customer data belongs at an authorization/storage boundary, not in naming conventions.
+
+A property uses method logic while exposing attribute syntax. A getter computes or retrieves a value; a setter validates a proposed assignment before changing internal state. A read-only property has no setter. Clients should interact through a stable public interface rather than poking internal fields. Do not automatically add setters for every field: choose operations that preserve a meaningful invariant.
+
+## A threshold invariant
+
+A valid threshold t for an illustrative score policy belongs to the closed interval [0,1]. Values 0 and 1 are included. Reject non-numeric types, Boolean values, NaN and infinity, as well as values outside the interval. Validate the candidate first; a failed update must leave the old threshold unchanged.
+
+```text
+old threshold = 0.5
+         |
+ candidate = 2.0 --> validate --> outside [0,1] --> error
+         |                                       |
+         +----------------------------------- state remains 0.5
+candidate = 0.7 --> valid --> commit new threshold 0.7
+```
+
+This is a state invariant, not a derivation of the statistically optimal threshold. Choose a real threshold using validation data and a documented objective; test data is not for tuning.
+
+### Property with validated assignments
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+class Threshold:
+    def __init__(self, value):
+        self.value = value
+
+    @property
+    def value(self):
+        return self._value
+
+    @value.setter
+    def value(self, candidate):
+        if type(candidate) not in (int, float) or not 0 <= candidate <= 1:
+            raise ValueError("threshold must be in [0, 1]")
+        self._value = float(candidate)
+
+threshold = Threshold(0.5)
+try:
+    threshold.value = 2
+except ValueError as error:
+    print(error)
+print(threshold.value)
+threshold.value = 1
+print(threshold.value)
+```
+
+**Expected stdout:**
+
+```text
+threshold must be in [0, 1]
+0.5
+1.0
+```
+
+Initialization uses the public setter, so initial and later assignments share validation. The chained range comparison rejects nonfinite floats: NaN fails ordered comparisons and infinities are outside the bounds. The type check rejects bool and text. `_value` changes only after validation. This does not prevent a determined caller from assigning `_value` directly; the interface relies on normal Python conventions.
+
+## Abstraction: the contract rather than the algorithm
+
+A transformer might expose `transform(values)` and promise a list of outputs with one output per input in the same order. One implementation doubles each value; another adds one. Callers need the shared input/output semantics, not details of each algorithm. An abstract base class (ABC) can declare methods that subclasses must implement before instantiation. It catches missing implementations, not bad mathematics, hidden mutation or incorrect shapes. Tests are still necessary.
+
+Compare a plain function for stateless work, a property for meaningful attribute access, and an ABC for a shared object interface. Avoid a broad interface that promises everything but describes nothing. Abstract only stable domain concepts, not every line of implementation.
+
+### Define a transformer interface
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from abc import ABC, abstractmethod
+
+class Transformer(ABC):
+    @abstractmethod
+    def transform(self, values):
+        """Return one transformed value per input, preserving order."""
+
+class Doubler(Transformer):
+    def transform(self, values):
+        return [2 * x for x in values]
+
+print(Doubler().transform([1, 3]))
+print(Doubler().transform([]))
+try:
+    Transformer()
+except TypeError:
+    print("abstract class cannot be instantiated")
+```
+
+**Expected stdout:**
+
+```text
+[2, 6]
+[]
+abstract class cannot be instantiated
+```
+
+ABC and abstractmethod declare the required operation. Doubler implements it and returns a new list, preserving cardinality even for empty input. Instantiating the abstract base raises TypeError. The abstract method docstring records semantics that Python cannot prove; test concrete subclasses separately.
+
+## Practice with complete solutions
+
+1. Given threshold 0.5, propose -0.1, 0, 1, NaN. Solution: reject -0.1, accept 0, accept 1, reject NaN. After each rejection the prior accepted threshold should remain. The boundary values are legal, but their decision consequences need validation.
+2. Does `__password` protect a secret from code in the same process? Solution: no; mangling changes attribute lookup names to avoid collisions. Use a secrets manager, limited privileges and redacted logs; do not embed credentials in an object as a security measure.
+3. Debug a setter that first writes `_value = candidate`, then checks range. Hint: what if validation raises? Solution: validate first and only assign after all checks succeed, as in the example. Test old value after a rejected update.
+4. **ML mini-project:** configure a positive integer batch size at construction and expose it read-only. Test zero and reassignment. A genuinely immutable object may require stronger design, but a property communicates the public contract.
+
+### Worked read-only batch configuration
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+class Batch:
+    def __init__(self, size):
+        if type(size) is not int or size <= 0:
+            raise ValueError("positive integer required")
+        self._size = size
+
+    @property
+    def size(self):
+        return self._size
+
+batch = Batch(4)
+print(batch.size)
+for value in [0, True]:
+    try:
+        Batch(value)
+    except ValueError as error:
+        print(error)
+try:
+    batch.size = 8
+except AttributeError:
+    print("read-only public property")
+print(batch.size)
+```
+
+**Expected stdout:**
+
+```text
+4
+positive integer required
+positive integer required
+read-only public property
+4
+```
+
+Validation accepts exact ints only and rejects zero and bool. No setter exists, so ordinary assignment to `size` is rejected. The stored value remains 4. Direct manipulation of `_size` is outside the intended contract; this is not a security barrier.
+
+5. **Interview:** why use an abstraction instead of exposing internal fields? Solution: callers depend on stable semantics, allowing storage or algorithms to evolve. For example, a transformer may switch from a list loop to an array implementation while preserving output order and validation. A poorly defined abstraction merely moves confusion into another layer.
+
+## Revision and references
+
+Encapsulation protects invariants through normal interfaces; abstraction specifies required behavior. Validate before state mutation, use properties when access has logic, and use ABCs to declare operations while testing semantics. Do not equate naming conventions with security.
+
+- [Python property](https://docs.python.org/3/library/functions.html#property)
+- [Private variables and name mangling](https://docs.python.org/3/tutorial/classes.html#private-variables)
+- [abc](https://docs.python.org/3/library/abc.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-encapsulation-and-abstraction-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+The allowed closed interval is from 0 to 1. Values 0 and 1 are boundaries; 2 lies outside. Validation must occur before overwriting the previous 0.5. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+The allowed closed interval is from 0 to 1. Values 0 and 1 are boundaries; 2 lies outside. Validation must occur before overwriting the previous 0.5.
+
+### Guided teaching lab
+
+Threshold(0.5) first validates 0.5 and stores it. Assignment t.value=2 fails the interval test before storage; after catching ValueError, reading t.value still gives 0.5. This is why validation belongs before mutation.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+class Threshold:
+    def __init__(self, value): self.value = value
+    @property
+    def value(self): return self._value
+    @value.setter
+    def value(self, value):
+        if not 0 <= value <= 1: raise ValueError("probability required")
+        self._value = value
+t = Threshold(0.5)
+try: t.value = 2
+except ValueError: pass
+assert t.value == 0.5
+```
+
+```python
+from abc import ABC, abstractmethod
+class Transformer(ABC):
+    @abstractmethod
+    def transform(self, values): pass
+class Doubler(Transformer):
+    def transform(self, values): return [2*x for x in values]
+assert Doubler().transform([1, 3]) == [2, 6]
+try: Transformer()
+except TypeError: pass
+else: raise AssertionError("abstract class instantiated")
+```
+
+```python
+class Batch:
+    def __init__(self, size):
+        if type(size) is not int or size <= 0: raise ValueError("positive integer required")
+        self._size = size
+    @property
+    def size(self): return self._size
+b = Batch(4)
+assert b.size == 4
+try: b.size = 8
+except AttributeError: pass
+else: raise AssertionError("read-only property changed")
+```

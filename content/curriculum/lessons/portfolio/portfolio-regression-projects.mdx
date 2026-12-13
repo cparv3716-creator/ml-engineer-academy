@@ -1,59 +1,285 @@
 ---
 id: portfolio-regression-projects
-title: "Regression capstone: a complete baseline-to-report experiment"
+title: "Regression projects"
 status: published
 ---
 
-# Regression capstone: a complete baseline-to-report experiment
-
-## Introduction
-A regression portfolio project predicts a numeric target under a clear information boundary. This offline capstone uses a fully documented synthetic linear signal, a mean baseline and a train-only standardized Ridge model. It is not mislabeled as real house-price prediction.
-
-## Learning objectives
-- `portfolio-regression-projects-apply`: run a reproducible regression pipeline, compare held-out MAE/RMSE with a baseline and explain synthetic-data limitations.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `supervised-simple-linear-regression`, `evaluation-model-selection`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Regression projects
 
-## Why the concept exists
-A complete experiment demonstrates more than fitting an estimator: target construction, split policy, preprocessing, baseline and measured results must all be inspectable.
+## Project brief: predict a continuous target, not just fit a line
+A regression portfolio should show the whole chain from an available input to a held-out numeric prediction. A useful experiment begins with a prediction-time contract, compares against a simple baseline, trains without leaking test data and explains errors in the target's units. This capstone uses a fully documented synthetic linear signal. It is a controlled mechanics experiment, not a real housing-price, demand or clinical dataset.
 
-## Real-world motivation
-The synthetic signal is a controlled laboratory for model engineering. A real pricing or demand task would additionally need licensed data, prediction-time feature definitions and an appropriate geographic or chronological split.
+Review simple linear regression. Because model selection may not yet be available in the curriculum, recall the essential protocol here: training estimates parameters, validation or training-only cross-validation chooses hyperparameters, and a final untouched test set estimates performance of a frozen recipe. Do not repeatedly inspect test outcomes and then call the same set an untouched test. You will generate data, calculate regression errors from scratch, fit a train-only standardized Ridge model and compare it with a training-mean baseline, inspect residuals, and prepare reproducible evidence.
 
-## Intuitive explanation
-First ask whether predicting the training mean is competitive. Then test whether a fitted relationship improves errors on observations never used for fitting, while keeping the data-generation assumptions visible.
+The existing reference `content/curriculum/projects/code/portfolio_lab.py` defines `regression_project`; run `python projects/code/portfolio_lab.py regression` from the curriculum directory. The lesson preserves that recipe (160 Gaussian rows, seed 31, 25% holdout, Ridge alpha 1). The standalone labs below make its computations explicit, add shape and error checks, and produce a residual figure. No external dataset or GPU is required.
 
-## Detailed theory
-The complete regression_project function generates 160 three-feature Gaussian rows with seed 31, computes a known linear signal plus Gaussian noise and holds out 25%. A pipeline fits StandardScaler and Ridge only on training rows. DummyRegressor supplies a training-mean baseline. The report contains actual held-out MAE, RMSE, baseline MAE and row counts. The untouched test set is for a final fixed recipe; any tuning should use training-only cross-validation and a separate final test protocol. Synthetic data make assumptions explicit but cannot establish performance on real housing, finance or clinical decisions.
+## Define the experiment
+Each generated row $i$ has three dimensionless coordinates $x_{i0},x_{i1},x_{i2}$ sampled independently from a standard normal distribution. Let $\epsilon_i$ be independent Gaussian noise with mean 0 and standard deviation 0.2 in target units. The observed target is
 
-## Mathematical formulation
-The generated target is $y=2x_0-x_1+0.5x_2+\epsilon$, with zero-mean noise standard deviation 0.2. Report $MAE=n^{-1}\sum|y_i-\hat y_i|$ and $RMSE=\sqrt{n^{-1}\sum(y_i-\hat y_i)^2}$.
+$$
+y_i=2x_{i0}-x_{i1}+0.5x_{i2}+\epsilon_i.
+$$
 
-## Explanation of every symbol
-x0,x1,x2 are synthetic input coordinates, epsilon independent generated noise, y target and y-hat prediction. n counts held-out rows. Ridge strength is a training hyperparameter, not the noise standard deviation.
+The signal is deliberately linear and the noise is independent. For $x_i=(1,2,3)$, the noiseless value is $2(1)-2+0.5(3)=1.5$. If the noise realization is $-0.1$, observed target is 1.4. The noise is not an input feature. This design lets us know the generating assumptions; a real project would need a justified label, feature availability, missingness and grouping/time contract. Random splitting is appropriate for this independently generated fixture; for repeated entities or time-dependent records, use the corresponding group or temporal boundary.
 
-## Step-by-step derivation
-Generate and record the data recipe, split once and fit the baseline and pipeline on training rows. Predict test rows without refitting. Compute residuals, absolute errors and squared errors, then aggregate with stated units. Inspect residual slices and compare with the baseline under exactly the same test cases.
+```text
+documented generator (160 x 3, 160 targets)
+                |
+         one fixed split (seed 31)
+         /                       \
+  120 train rows                40 held-out rows
+    |            |                     |
+train mean   fit scaler + Ridge       transform with fitted scaler
+    |            |                     |
+    +---------- predictions on the SAME 40 rows
+                        |
+            MAE + RMSE + residuals + limitations
+```
 
-## Solved numerical example
-For true [2,4] and predictions [1,6], residuals are [1,-2], MAE=1.5 and RMSE=sqrt(2.5). Different sensitivity to large residuals explains why both metrics are useful.
+## Why use a baseline and Ridge?
+A constant prediction $b$ that minimizes training sum of squared errors $\sum_i(y_i-b)^2$ is the training mean. Differentiate with respect to $b$ to get $-2\sum_i(y_i-b)$; set to zero, giving $nb=\sum_i y_i$, hence $b=\bar y$. The second derivative $2n>0$ for nonempty training data confirms a minimum. It is not generally the MAE-minimizing constant (that is a median); we use the mean baseline to match the documented reference and evaluate both models by the same MAE.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+Ordinary least squares fits a linear combination of features by squared error. Ridge adds a penalty on the coefficient vector to reduce sensitivity to noise and correlated features. For training matrix $Z$ with standardized columns, coefficients $w$, intercept $b$ and hyperparameter $\alpha\geq0$, scikit-learn's Ridge objective is
+
+$$
+J(w,b)=\sum_{i=1}^{n}(y_i-b-z_i^T w)^2+\alpha\sum_{j=1}^{d} w_j^2.
+$$
+
+Here $z_i$ is row $i$ of the standardized training inputs, $d$ is feature count, $n$ training row count, and $\alpha$ controls shrinkage; it is not the target-noise standard deviation. The intercept is not penalized in this convention. Scaling from training mean and population standard deviation puts coordinates on comparable scales so the penalty has a consistent interpretation. A fitted scaler must be saved with the estimator and used unchanged on new rows. A constant feature needs a documented scale policy; scikit-learn handles zero variance by a unit scale.
+
+To see shrinkage, take one centered feature $z=(-1,1)$ and centered targets $y=(-2,2)$. Then $b=0$ and
+
+$$
+J(w)=(-2+w)^2+(2-w)^2+\alpha w^2.
+$$
+
+Expand: $J(w)=8-8w+(2+\alpha)w^2$. Differentiate: $J'(w)=-8+2(2+\alpha)w$. For $\alpha=0$, $w=8/4=2$. For $\alpha=2$, $w=8/8=1$. The positive second derivative $2(2+\alpha)$ establishes a minimum. Shrinkage intentionally biases coefficients toward zero; it can reduce variance but too much can underfit. This small centered example illustrates the principle, not the fitted coefficients of the three-feature capstone.
+
+## Evaluation mathematics and a hand-checkable fixture
+For $m$ held-out rows, true target $y_i$ and prediction $\hat y_i$, define residual $r_i=y_i-\hat y_i$. A positive residual is underprediction. Mean absolute error (MAE) and root mean squared error (RMSE) are
+
+$$
+MAE=\frac1m\sum_i|r_i|,\qquad RMSE=\sqrt{\frac1m\sum_i r_i^2}.
+$$
+
+Both have target units; squared error before taking the root has squared target units. For true `[2,4]` and predictions `[1,6]`, residuals `[1,-2]`; absolute errors `[1,2]`; squared errors `[1,4]`. Then $MAE=3/2=1.5$ and $RMSE=\sqrt{5/2}=\sqrt{2.5}\approx1.5811$. RMSE emphasizes large errors more. On the same nonempty finite residuals, $RMSE\geq MAE$ by Cauchy–Schwarz: $(\sum_i|r_i|)^2\leq m\sum_i r_i^2$. Divide by $m^2$ and take the nonnegative square root. Equality holds when all absolute errors are equal. If a report violates that ordering, inspect alignment, weighting or units.
+
+## Lab 1 — from-scratch metrics and NumPy shape checks
+Pure Python can implement the formulas directly. Explicitly reject differing lengths, empty cases and nonfinite numbers. A naive `zip` truncates to the shorter input; a metric must never silently compare mismatched observations.
 
 ```python
 import math
-y=[2.,4.]; pred=[1.,6.]; residual=[a-b for a,b in zip(y,pred)]
-assert sum(abs(v) for v in residual)/2==1.5
-assert abs(math.sqrt(sum(v*v for v in residual)/2)-math.sqrt(2.5))<1e-12
+
+def errors(actual, predicted):
+    if len(actual)!=len(predicted) or not actual:
+        raise ValueError('nonempty aligned targets required')
+    if not all(math.isfinite(v) for v in actual+predicted):
+        raise ValueError('finite values required')
+    residual = [y-p for y,p in zip(actual,predicted)]
+    mae = sum(abs(r) for r in residual)/len(residual)
+    rmse = math.sqrt(sum(r*r for r in residual)/len(residual))
+    return residual, mae, rmse
+r,mae,rmse=errors([2.,4.],[1.,6.])
+print('Residuals:',r)
+print(f'MAE={mae:.4f}; RMSE={rmse:.4f}')
+try:
+    errors([2.,4.],[1.])
+except ValueError as exc:
+    print('Rejected:',exc)
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output:**
+
+```text
+Residuals: [1.0, -2.0]
+MAE=1.5000; RMSE=1.5811
+Rejected: nonempty aligned targets required
+```
+
+The first checks enforce aligned nonempty lists and finite input. The residual list subtracts prediction from truth; absolute and squared sums give the metrics. The deliberately mismatched input is rejected before `zip` could discard a case. The teaching function assumes Python lists and ordinary representable magnitudes; extreme finite inputs can still overflow intermediate arithmetic, so production implementations should choose appropriate bounds/numeric strategies. Always join predictions to target row IDs before metric calculation.
+
+```python
+import numpy as np
+X=np.array([[1.,2.,3.],[0.,1.,2.]])
+w=np.array([2.,-1.,.5])
+print('X shape:',X.shape,'w shape:',w.shape)
+print('Noiseless targets:',(X@w).tolist())
+y=np.array([2.,4.]); prediction=np.array([1.,6.])
+if y.shape!=prediction.shape or y.ndim!=1:
+    raise ValueError('expected aligned 1-D vectors')
+r=y-prediction
+print(f'MAE={np.abs(r).mean():.4f}; RMSE={np.sqrt((r*r).mean()):.4f}')
+```
+
+**Expected output:**
+
+```text
+X shape: (2, 3) w shape: (3,)
+Noiseless targets: [1.5, 0.0]
+MAE=1.5000; RMSE=1.5811
+```
+
+The matrix-vector product combines three coordinates per row to yield shape (2,). Explicitly check both target vectors are one-dimensional and equal-shaped before subtraction. If a prediction had shape (2,1), NumPy could broadcast against shape (2,) to produce a 2-by-2 residual matrix; the resulting metric would compare unintended pairs. `abs` and squaring operate elementwise, then mean reduces over the observed cases. This independent implementation reproduces the hand values.
+
+## Lab 2 — complete reproducible regression capstone
+Generate the dataset with a local NumPy random generator. Split row IDs, not separately shuffled feature/target arrays, so identity and alignment are explicit. Fit `DummyRegressor(strategy='mean')` and `Pipeline(StandardScaler, Ridge)` only on training rows. The recipe uses a fixed alpha, not test-driven optimization. Print the split sizes, held-out metrics, baseline MAE and mean signed residual. The numeric output below was obtained in a local CPU run; library versions and floating-point details may change last decimals. It is evidence about this fixed synthetic recipe only.
+
+```python
+import numpy as np
+from sklearn.dummy import DummyRegressor
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+rng=np.random.default_rng(31)
+X=rng.normal(size=(160,3))
+y=2*X[:,0]-X[:,1]+.5*X[:,2]+rng.normal(scale=.2,size=160)
+train,test=train_test_split(np.arange(len(y)),test_size=.25,random_state=31)
+assert not set(train)&set(test) and len(train)+len(test)==len(y)
+base=DummyRegressor(strategy='mean').fit(X[train],y[train])
+model=make_pipeline(StandardScaler(),Ridge(alpha=1.)).fit(X[train],y[train])
+pred=model.predict(X[test]); baseline=base.predict(X[test])
+assert pred.shape==y[test].shape and np.isfinite(pred).all()
+r=y[test]-pred
+print('Train/test:',len(train),len(test))
+print(f'Ridge MAE: {mean_absolute_error(y[test],pred):.4f}')
+print(f'Ridge RMSE: {np.sqrt(mean_squared_error(y[test],pred)):.4f}')
+print(f'Mean baseline MAE: {mean_absolute_error(y[test],baseline):.4f}')
+print(f'Mean signed residual: {r.mean():.4f}')
+print('Metric parity:',bool(np.isclose(np.abs(r).mean(),mean_absolute_error(y[test],pred))))
+```
+
+**Expected output:**
+
+```text
+Train/test: 120 40
+Ridge MAE: 0.1697
+Ridge RMSE: 0.2122
+Mean baseline MAE: 1.6287
+Mean signed residual: -0.0205
+Metric parity: True
+```
+
+The seeded generator makes the synthetic recipe reproducible, and the split creates 120 training and 40 test IDs with no overlap. `make_pipeline` calls the scaler's fit on training rows, then fits Ridge to transformed training data; `predict` applies the already fitted scaler to test rows. The dummy model ignores the inputs and returns the training mean. Both predictions align to the exact same held-out IDs. The observed Ridge MAE is lower than baseline MAE for this run; it is not a guaranteed score for another seed or real data. Mean signed residual near zero does not mean errors are uniformly small; positive and negative values can cancel. The final independent metric verifies the MAE arithmetic. Do not alter alpha in response to this final test score; for selection, use cross-validation within the training boundary and an appropriate new final test protocol.
+
+## Lab 3 — visualize residuals rather than hide them behind one score
+A prediction-versus-actual scatter shows agreement relative to the diagonal. A residual-versus-predicted scatter makes systematic bias, changing variance and outliers easier to inspect. The next self-contained cell recreates the fixed experiment and draws both views. A visible residual pattern should motivate investigation, not automatic test-set tuning. The plot is based on generated data, not a production benchmark.
+
+```python
+import numpy as np
+from sklearn.dummy import DummyRegressor
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+rng=np.random.default_rng(31)
+X=rng.normal(size=(160,3))
+y=2*X[:,0]-X[:,1]+.5*X[:,2]+rng.normal(scale=.2,size=160)
+train,test=train_test_split(np.arange(len(y)),test_size=.25,random_state=31)
+assert not set(train)&set(test) and len(train)+len(test)==len(y)
+base=DummyRegressor(strategy='mean').fit(X[train],y[train])
+model=make_pipeline(StandardScaler(),Ridge(alpha=1.)).fit(X[train],y[train])
+pred=model.predict(X[test]); baseline=base.predict(X[test])
+assert pred.shape==y[test].shape and np.isfinite(pred).all()
+r=y[test]-pred
+import matplotlib.pyplot as plt
+fig,axes=plt.subplots(1,2,figsize=(9,4))
+lo=min(y[test].min(),pred.min()); hi=max(y[test].max(),pred.max())
+axes[0].scatter(y[test],pred,alpha=.75)
+axes[0].plot([lo,hi],[lo,hi],'k--',label='Perfect agreement')
+axes[0].set(xlabel='Actual target',ylabel='Predicted target',title='Held-out predictions')
+axes[0].legend()
+axes[1].scatter(pred,r,alpha=.75)
+axes[1].axhline(0,color='black',linestyle='--')
+axes[1].set(xlabel='Predicted target',ylabel='Actual - predicted',title='Held-out residuals')
+fig.suptitle('Synthetic regression, 40 held-out rows');fig.tight_layout();plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+The dashed diagonal marks perfect prediction; the right-hand zero line marks zero residual. Look for large errors, curvature and systematically wider residual spread at some predictions. This is a descriptive view of 40 test rows. If you revise the model after inspecting them, those rows have influenced selection and must not be reused as pristine final evidence. Save the actual plot, version and data-generation recipe.
+
+## Practical engineering decisions
+A real forecasting or price-regression system must define when a feature becomes available, units, data rights and whether rows share users, properties or time periods. Avoid labels leaking through features (for instance a future outcome recorded after prediction). Define a simple business baseline; compare all candidates on the same evaluation rows and units. For tuning, put the scaler inside the cross-validation pipeline, define an appropriate splitter, and select alpha using training-only validation. Final evaluation should be performed once after the recipe is frozen. The existing fixture deliberately chooses alpha 1 without tuning.
+
+A regression error of 0.17 is meaningful only in its target units and application context. If larger errors carry disproportionate cost, compare RMSE or a task-specific loss, not only MAE. Inspect slices by valid available features and time with adequate counts. OLS, Ridge and tree ensembles have different bias/variance and interpretation trade-offs; do not choose a more complex estimator solely because of its name. Record preprocessing, feature order, model state and environment for inference, and plan monitoring for input distributions and delayed residuals. A notebook plot is not evidence of a deployed service.
+
+## Exercises with complete solutions
+
+**1. Numerical.** Actual `[4,8,10]`, predictions `[3,11,10]`. Hint: residual is actual minus predicted. Solution: `[1,-3,0]`; absolute sum 4, squared sum 10, MAE $4/3\approx1.3333$, RMSE $\sqrt{10/3}\approx1.8257$. Mean signed residual $-2/3$ suggests overprediction on this small fixture but not a population bias.
+
+**2. Mathematical.** For the centered two-point example, find the Ridge coefficient for alpha 6. Solution: derivative $-8+2(2+6)w=0$ gives $w=8/16=0.5$. Positive curvature confirms a minimum. Compared with OLS slope 2, stronger regularization shrinks more.
+
+**3. Debugging.** A teammate standardizes all 160 rows and then splits. Solution: the scaler has seen test distribution statistics. Split IDs first, then use a pipeline fit on train. Any preprocessing learned from data, including imputation or feature selection, belongs within the training boundary. Fit again on allowed data only.
+
+**4. Coding.** Why not predict the overall mean including test targets? Solution: that baseline uses information unavailable at prediction time. Fit the dummy model on `y[train]` and predict test rows. Check `np.allclose(baseline, y[train].mean())` on the fixture. Record both baseline and model metrics on identical IDs.
+
+**5. Interview/application.** Increase generated noise from 0.2 to 0.8. What do you expect and how should you report it? Solution: higher independent noise makes target prediction harder on average; a particular finite split need not change monotonically. Create a separately documented synthetic experiment with that noise, a fixed recipe and a held-out evaluation boundary. Report actual metrics and distinguish the new generator from the original. Do not promise the observed score in advance.
+
+## Portfolio deliverable and revision
+Deliver the complete code, generator formula/seed, split IDs, baseline and model errors, residual plot, dependency versions and a model card stating synthetic scope. Include fixture tests for metrics and shape alignment. A next project may use permitted real data, but requires a new availability, target and split design. Explain why Ridge was used, why scaling is train-only, and why comparison to a baseline matters. A credible regression project is a reproducible experiment with honest error evidence.
+
+## Further reading
+- [Scikit-learn Ridge](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.Ridge.html).
+- [Scikit-learn model evaluation](https://scikit-learn.org/stable/modules/model_evaluation.html).
+- [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `portfolio-regression-projects-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Generate and record the data recipe, split once and fit the baseline and pipeline on training rows. Predict test rows without refitting. Compute residuals, absolute errors and squared errors, then aggregate with stated units. Inspect residual slices and compare with the baseline under exactly the same test cases.
+
+### Guided mathematical steps
+
+**Step 1.** e is truth-minus-prediction residual for this independent numerical fixture.
+
+$$e=(2-1,4-6)=(1,-2)$$
+
+**Step 2.** Average absolute errors.
+
+$$\mathrm{MAE}=(1+2)/2=1.5$$
+
+**Step 3.** Square before averaging and rooting; retain target units.
+
+$$\mathrm{RMSE}=\sqrt{(1+4)/2}=\sqrt{2.5}$$
+
+### Solved numerical example
+
+For true [2,4] and predictions [1,6], residuals are [1,-2], MAE=1.5 and RMSE=sqrt(2.5). Different sensitivity to large residuals explains why both metrics are useful.
+
+### Guided teaching lab
+
+True [2,4], predicted [1,6] give residuals [1,-2]. Absolute errors sum three over two cases, MAE 1.5. Squared errors sum five, so RMSE sqrt(2.5), about 1.581139. The complete capstone reports actual held-out measurements rather than these demonstration numbers.
+
+### Assumptions
+
+The synthetic process follows the stated linear/noise design. Random splitting is justified only for that generated independent-row experiment.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import math
+y = [2.0, 4.0]
+pred = [1.0, 6.0]
+residual = [a - b for a, b in zip(y, pred)]
+assert sum((abs(v) for v in residual)) / 2 == 1.5
+assert abs(math.sqrt(sum((v * v for v in residual)) / 2) - math.sqrt(2.5)) < 1e-12
+```
 
 ```python
 import numpy as np
@@ -61,9 +287,6 @@ x=np.array([[1.,2.,3.],[0.,1.,2.]])
 signal=x@np.array([2.,-1.,.5])
 np.testing.assert_allclose(signal,[1.5,0.])
 ```
-
-## Professional library implementation
-Run `python projects/code/portfolio_lab.py regression` for the complete generation/split/baseline/model/evaluation code. The following pipeline check is a tiny deterministic contract, not its held-out result.
 
 ```python
 from sklearn.pipeline import make_pipeline
@@ -74,53 +297,3 @@ m=make_pipeline(StandardScaler(),Ridge(alpha=.1)).fit([[0.],[1.],[2.]],[1.,3.,5.
 assert m.predict([[1.]]).shape==(1,)
 assert np.isfinite(m.predict([[1.]])).all()
 ```
-
-## Output interpretation
-The arithmetic fixtures verify metrics and target generation. The actual capstone MAE is recorded from execution in references/portfolio-results.json; no benchmark score is promised for another environment or dataset.
-
-## Visualization
-```text
-documented synthetic recipe -> fixed split -> train-only baseline/pipeline -> test predictions -> residual and baseline report
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Save the recipe, seed, split and environment. Include units, baseline comparisons and errors rather than only R-squared. Explain what would change for correlated real records.
-
-## Assumptions
-The synthetic process follows the stated linear/noise design. Random splitting is justified only for that generated independent-row experiment.
-
-## Advantages
-Known signal and offline data support reproducible debugging and transparent baseline comparisons.
-
-## Limitations
-Synthetic fit is not business validation. A real task may violate linearity, independence, coverage and stable target definitions.
-
-## Common mistakes
-Calling generated values real house prices, fitting scaling before splitting, tuning against the final test set and omitting a baseline overstate the project.
-
-## Comparison with alternatives
-OLS omits Ridge shrinkage; tree ensembles represent nonlinear partitions; a constant mean baseline tests whether learned features add useful signal.
-
-## Coding exercises
-Increase generated noise and rerun with a fresh documented evaluation protocol. Answer: expect more irreducible error, but report actual measurements rather than guaranteeing a particular score.
-
-## Mathematical exercises
-Can RMSE be smaller than MAE on the same residuals? Answer: not under their ordinary nonnegative finite definitions; the root-mean-square is at least the mean absolute value.
-
-## Quiz with answer explanations
-Should the scaler fit on all rows before holding out the test set? A: yes; B: no. Answer B. Its fitted state must be learned from training data only.
-
-## Real-world mini-project
-Deliver the complete runner, data recipe, split counts, actual metrics and residual visualization. Extend with train-only tuning and a model card stating that the experiment is synthetic.
-
-## Interview questions
-Why a mean baseline? Answer: it makes the contribution of learned relationships visible. Why a pipeline? Answer: it keeps fitted transformations inside the training boundary.
-
-## Revision summary
-A regression capstone needs a target contract, baseline, leakage-safe pipeline and actual held-out errors. Keep synthetic evidence honestly labeled.
-
-## Further reading
-- [Scikit-learn Ridge](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.Ridge.html).
-- [Scikit-learn model evaluation](https://scikit-learn.org/stable/modules/model_evaluation.html).

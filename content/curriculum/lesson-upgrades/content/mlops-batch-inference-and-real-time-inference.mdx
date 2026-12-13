@@ -1,0 +1,325 @@
+---
+id: mlops-batch-inference-and-real-time-inference
+title: "Batch inference and real-time inference"
+status: published
+---
+
+Required lesson IDs: `mlops-model-serialization`, `software-engineering-apis-and-rest`.
+
+# Batch inference and real-time inference
+
+## Inference is a decision-time contract
+
+Imagine two products. A retail team wants tomorrow's ranked list of customers for a morning campaign. An online checkout needs a risk score while a customer is waiting. Both can use the same fitted predictor, but the delivery requirements differ. The first tolerates scheduled computation; the second needs current information and a bounded response time. Choosing online serving for every problem adds expensive availability and operational work; choosing nightly jobs for interactive decisions can make an otherwise excellent model useless.
+
+Inference applies a fitted model to new inputs. Batch inference processes a defined collection, usually as a job. Real-time inference responds to an individual request or a bounded group. Streaming inference processes continuous events and may keep state or handle late arrivals. Microbatching groups a few nearby requests into one model call. These categories differ by orchestration, freshness, latency, and failure contracts, not necessarily by model architecture.
+
+You will design a prediction function that keeps row identity, compute latency and throughput from distinct units, compare a batch schedule with online waiting, and implement a safe local publication pattern. The prerequisite is a fitted model's input/output schema and basic Python/APIs. All data below are synthetic; there is no deployed endpoint.
+
+## Architecture and choice of mode
+
+| Requirement | Scheduled batch | Request/response | Streaming/microbatch |
+|---|---|---|---|
+| Decision time | Defined reporting time | During a user request | On or shortly after an event |
+| Inputs | Versioned partition | Validated request and features | Event with identity and event time |
+| Latency | Job completion deadline | Per-request deadline and tail | Event delay and processing lag |
+| Failure recovery | Retry partition, publish once | Bound timeout, retries, fallback | Checkpoint, replay, deduplicate |
+| Cost | Can release workers between jobs | Capacity may sit idle | Continuous compute plus state |
+
+Example: run a nightly score on a snapshot of features available at midnight and publish by 06:00. A retry at 04:00 must use the same input/model snapshot, not read a new `latest.csv` mid-run. Consumers must distinguish a complete output from partial temporary output. For a checkout, validate the payload, retrieve compatible fresh features, perform prediction with the currently approved artifact, and return the model version with the score. If features are too old, a fast response alone is insufficient.
+
+```text
+BATCH  partition+version -> validate IDs -> bounded chunks -> predict
+                                                   |           |
+                                                   +---- complete output -> publish
+ONLINE  request ID -> schema/freshness -> bounded queue -> predict -> response
+                            |                    |
+                       invalid: reject       full: reject/fallback
+STREAM  event+event time -> deduplicate/checkpoint -> state -> score -> sink
+```
+
+The shared predictor is a pure mapping from validated features to predictions. The arrows around it are systems work: validation, identity, publication, response and observability. A service can return predictions out of order internally, so output association must use stable identifiers and model version. Never join predictions to inputs by row position after filtering or reordering without an explicit verified alignment contract.
+
+## Work through throughput, latency and freshness
+
+Let $N$ be completed predictions (not submitted requests), $T$ elapsed wall-clock time in seconds, and $Q$ throughput in predictions per second. By definition
+
+$$
+Q=\frac{N}{T}.
+$$
+
+Completing 100 predictions in 2 seconds gives $Q=100/2=50$ predictions/s. If 110 were submitted and 10 failed, throughput of valid predictions is still 50, while failure rate is $10/110\approx9.09\%$. Reporting only throughput hides those failures.
+
+For one request, let $t_q,t_p,t_m,t_o$ be time waiting in queue, preprocessing, executing the model, and serializing/transporting output, in milliseconds. If these stages occur sequentially, end-to-end latency is
+
+$$
+L=t_q+t_p+t_m+t_o.
+$$
+
+For queue 12, preprocessing 3, model 8 and output 2, $L=12+3+8+2=25$ ms. The model call alone is 8 ms, not 25. Parallel or overlapping stages require actual end-to-end measurement rather than adding overlapping timers. Compute a distribution (median, p95, p99) under representative traffic and payloads; an average hides tail failures.
+
+Suppose model work for batch size $B$ is $c(B)=h+vB$ ms: fixed overhead $h=10$ ms and per-row work $v=2$ ms. This is a teaching model, not a measured complexity guarantee. If batches are full, processed sequentially with no other delays, capacity is
+
+$$
+Q(B)=\frac{1000B}{h+vB}.
+$$
+
+The factor 1000 converts milliseconds to seconds. For one row, $Q(1)=1000/12\approx83.33$ rows/s. For eight rows, $Q(8)=8000/26\approx307.69$ rows/s. Capacity improves because overhead is shared. Yet if arrivals occur every 5 ms, the first row of an eight-row batch waits 35 ms before computation. Its completion latency is at least $35+26=61$ ms, even without other overhead. A 50 ms deadline fails. This is why microbatching needs a maximum wait as well as a maximum batch size; serving tests must measure the actual workload.
+
+Freshness is different from latency. If feature value was observed at time $t_f$ and decision time is $t_d$, age is $A=t_d-t_f$ (same time units). A response in 20 ms with a 48-hour-old balance cannot meet a requirement of balance no older than 5 minutes. Use availability-aware features and explicit stale/missing policies. Event time and knowledge time can differ.
+
+## Native Python: preserve identities in a chunked job
+
+Use the deterministic model $y=2x+1$. Inputs are dictionaries with stable ID and finite numeric feature. The batch is small and validates all inputs before computing; for huge data, stream validated partitions and verify uniqueness at the appropriate scope. Define the empty-input case. Reject duplicate IDs rather than overwriting silently.
+
+```python
+from math import isfinite
+
+
+def predict_rows(rows, batch_size=2):
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError('invalid batch size')
+    ids = [row['id'] for row in rows]
+    if len(set(ids)) != len(ids):
+        raise ValueError('duplicate ID')
+    if any(type(row['x']) not in (int, float) or not isfinite(row['x']) for row in rows):
+        raise ValueError('invalid feature')
+    output = []
+    for start in range(0, len(rows), batch_size):
+        for row in rows[start:start + batch_size]:
+            score = 2 * row['x'] + 1
+            if not isfinite(score):
+                raise ValueError('nonfinite score')
+            output.append({'id': row['id'], 'score': score})
+    return output
+
+rows = [{'id': 'b', 'x': 2.}, {'id': 'a', 'x': 1.}, {'id': 'c', 'x': 4.}]
+print(predict_rows(rows, 2))
+print('Chunk invariance:', predict_rows(rows, 1) == predict_rows(rows, 3))
+print('Empty:', predict_rows([]))
+try:
+    predict_rows([rows[0], rows[0]])
+except ValueError as error:
+    print('Rejected:', error)
+```
+
+**Expected output:**
+
+```text
+[{'id': 'b', 'score': 5.0}, {'id': 'a', 'score': 3.0}, {'id': 'c', 'score': 9.0}]
+Chunk invariance: True
+Empty: []
+Rejected: duplicate ID
+```
+
+The initial checks happen before prediction, so invalid inputs do not produce a partial successful output. `range` advances by chunk size and slicing handles the last partial chunk. Each result carries its own ID; the original order b,a,c is preserved. The caught error is deliberate. This teaching function assumes dictionaries with `id` and `x` and hashable identifiers; production request validation should enforce exact types, ranges and payload limits. Use a model-version field and a partition/input ID in each output record. Try chunk sizes 1, 2, 3 and 10: deterministic predictions should agree for all.
+
+## NumPy and scikit-learn: real batched predictions
+
+A scikit-learn estimator accepts a feature matrix, with one row per observation. Fit once, then score each batch; never fit on the inference rows. Pair outputs to IDs from the same slices. The training fixture follows the same noiseless relation and illustrates shape/identity, not predictive quality. Requires NumPy and scikit-learn.
+
+```python
+import numpy as np
+from sklearn.linear_model import LinearRegression
+
+model = LinearRegression().fit([[0.], [1.], [2.]], [1., 3., 5.])
+ids = ['b', 'a', 'c']
+X = np.array([[2.], [1.], [4.]])
+full = model.predict(X)
+outputs = []
+for start in range(0, len(X), 2):
+    pred = model.predict(X[start:start + 2])
+    outputs.extend((key, round(float(score), 3))
+                   for key, score in zip(ids[start:start + 2], pred, strict=True))
+print('Shape:', X.shape)
+print('Batched:', outputs)
+print('Parity:', bool(np.allclose([v for _, v in outputs], full)))
+```
+
+**Expected output:**
+
+```text
+Shape: (3, 1)
+Batched: [('b', 5.0), ('a', 3.0), ('c', 9.0)]
+Parity: True
+```
+
+`fit` uses three training observations; inference has shape three rows by one feature. `zip(..., strict=True)` rejects mismatched numbers of IDs and predictions. Rounding is only for this printed fixture; retain full precision when comparing thresholds or production scores. Real stochastic models require a stated random/decoding policy and a suitable parity criterion. A batch may yield different floating-point rounding than a single-row call; choose justified tolerances and compare decisions too.
+
+## Idempotent local publication
+
+Idempotence means repeating the same operation has no additional externally visible effect. A network timeout does not tell you whether a server performed its side effect. For batch publication, choose a stable key from the job's input partition and model version. If an output already exists with the same bytes, return the existing result; if bytes differ, fail loudly. In a real multi-worker system use a transactional conditional write or equivalent atomic coordination. The following is a single-writer simulation using a native local temporary filesystem; the rename is atomic within the same filesystem under ordinary local filesystem semantics, not an object-store transaction.
+
+```python
+import json
+from pathlib import Path
+import tempfile
+
+
+def publish_once(root, partition, version, records):
+    # Fixed caller-controlled identifiers in this local example only.
+    path = root / f'{partition}-{version}.json'
+    payload = json.dumps(records, sort_keys=True, allow_nan=False)
+    if path.exists():
+        if path.read_text() != payload:
+            raise ValueError('conflicting retry')
+        return 'already published'
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(payload)
+    tmp.replace(path)
+    return 'published'
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    data = [{'id': 'b', 'score': 5.0}]
+    print(publish_once(root, 'day-1', 'v1', data))
+    print(publish_once(root, 'day-1', 'v1', data))
+    try:
+        publish_once(root, 'day-1', 'v1', [{'id': 'b', 'score': 99.0}])
+    except ValueError as error:
+        print('Rejected:', error)
+    print('Final files:', [p.name for p in root.iterdir()])
+```
+
+**Expected output:**
+
+```text
+published
+already published
+Rejected: conflicting retry
+Final files: ['day-1-v1.json']
+```
+
+The final file becomes visible only after writing the complete temporary payload. A retry with identical data observes the same result. A changed result cannot overwrite the original silently. This is not concurrency-safe: two writers can race between the existence check and rename, and `replace` can overwrite. A production object store needs conditional version creation or a database uniqueness constraint; durable filesystem publishing can additionally require file and directory synchronization. Never interpolate untrusted path components without validation. Include the exact input revision in the production identity, not just a day label.
+
+## Visual experiment: capacity versus first-request waiting
+
+Run the calculated microbatch model. It plots full-batch throughput and first-row latency for batches 1 through 16 using a fixed 5 ms interarrival interval. It intentionally excludes queuing backlog, transport and runtime contention. Interpret the two panels together rather than assuming the largest batch is best.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+B = np.arange(1, 17)
+c = 10 + 2 * B
+capacity = 1000 * B / c
+first_latency = (B - 1) * 5 + c
+fig, (left, right) = plt.subplots(1, 2, figsize=(9, 3.5))
+left.plot(B, capacity, 'o-')
+left.set(xlabel='Batch size', ylabel='Capacity (rows/s)', title='Full batches')
+right.plot(B, first_latency, 'o-')
+right.axhline(50, linestyle='--', label='50 ms budget')
+right.set(xlabel='Batch size', ylabel='First-row latency (ms)', title='Fill wait + compute')
+right.legend()
+plt.tight_layout()
+plt.show()
+print('B=8 capacity and latency:', round(float(capacity[7]), 2), int(first_latency[7]))
+```
+
+**Expected output:**
+
+```text
+B=8 capacity and latency: 307.69 61
+```
+
+The left curve rises but with diminishing gains; the right curve increases. For the first row at batch 8 the model-only compute is 26 ms, fill wait is 35 ms, and total lower-bound latency is 61 ms. At batch 6 the corresponding total is 25+22=47 ms, leaving only 3 ms for other work. In a sustained stream the arrival rate and queue behavior also constrain achieved throughput; this graph shows capacity, not observed arrival throughput. Test a maximum wait and a partial batch policy separately.
+
+## Design the real delivery contract
+
+For scheduled jobs specify input partition and exact version, model and feature schema, uniqueness scope, retry key, output count reconciliation, temporary vs final storage, completion deadline and alert owner. Large datasets may exceed memory; stream bounded chunks and preserve stable keys across workers. On failure either publish a complete partition only or explicitly version and mark partial results; don't pass partial outputs as complete.
+
+For an endpoint bound payload size, validation time, queue length and concurrency. Set a request deadline that covers all stages; avoid infinite retries and never repeat a side effect without idempotency. Cache only when allowed: key on model, relevant feature versions and request semantics, enforce TTL, permissions and invalidation. A user who becomes ineligible must not receive a stale cached score just because the previous request had the same ID. Reject, fall back or return a reasoned unavailable result according to the decision's safety requirements. Monitor end-to-end percentiles, admission failures, stale/missing features, and per-version outputs.
+
+## Exercises, hints and complete solutions
+
+**1. Numerical.** A job completes 900 of 1,000 rows in 30 s; the rest fail schema validation. Hint: use completed rows. Solution: throughput 900/30=30 valid rows/s, failure fraction 100/1000=0.10. The job is not complete under an all-rows contract. Record failure reasons and resolve or explicitly approve exclusions before publication.
+
+**2. Derive a batch limit.** Under the illustrative model, first-row latency is $5(B-1)+10+2B=7B+5$ ms. To stay within 50, $7B+5\leq50$, so $7B\leq45$, $B\leq45/7=6.43$. Integer batch sizes up to 6 meet this limited model; 7 yields 54 ms. Reserve additional latency for other stages and verify under load.
+
+**3. Debug misalignment.** IDs a,b,c and scores 1,5,9 are returned, but a downstream sort changes IDs to c,a,b before zipping with scores. Solution: the association becomes wrong (c gets 1). Carry paired records `(id, score)` or join on unique IDs after prediction. Test reorder and filter cases with known labels; count missing and extra IDs.
+
+**4. Coding.** Add a model-version field to every record in `predict_rows`. Solution: add `model_version` as an explicit function argument, require a nonempty approved string, and append `{'id': row['id'], 'score': score, 'model_version': model_version}`. Test identical predictions at different chunk sizes and reject blank version. The new field is not proof that the process actually loaded that version; bind it to the loaded artifact reference in the serving layer.
+
+**5. Applied interview.** Can a high-throughput GPU endpoint have unacceptable latency? Yes. Large batches amortize overhead but impose fill wait, and saturation grows queues. Measure actual tail latency and error/rejection rate under the arrival pattern; cap queue/batch wait, scale or reduce work, and test failure mode. Do not measure only GPU kernel time.
+
+## Mini-project: one predictor, two delivery modes
+
+Create a synthetic CSV with 100 unique IDs and one feature; use the fitted linear predictor and bounded chunks to produce complete versioned JSON or CSV results. Measure wall-clock elapsed time with `time.perf_counter` around read, validate, predict and write, report count and throughput, and compare with a repeat run at a different batch size. Create a separate callable request handler that validates a single row and returns the same versioned score. Test duplicate rows, invalid feature, empty batch, stale metadata and retry conflict. Supply a short decision memo choosing a mode for nightly outreach versus interactive checkout. Treat the local simulation as evidence for correctness, not a deployed performance benchmark.
+
+## Revision and references
+
+Latency measures individual delay, throughput counts completed work per time, freshness measures data age. Batch size trades overhead against wait and memory. Keep IDs and input versions through every transformation; define retry/publication and fallback behavior before load testing.
+
+- [scikit-learn pipelines](https://scikit-learn.org/stable/modules/compose.html#pipeline)
+- [Google Rules of ML](https://developers.google.com/machine-learning/guides/rules-of-ml)
+- [Python time.perf_counter](https://docs.python.org/3/library/time.html#time.perf_counter)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-batch-inference-and-real-time-inference-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Start with decision freshness and latency needs. Define the pure prediction contract and row IDs. For batch mode, partition inputs and publish outputs with source/artifact versions. For online mode, validate requests and bound work. Measure the whole path using representative sizes and concurrency, then evaluate whether the mode meets the decision requirement.
+
+### Guided mathematical steps
+
+**Step 1.** N is completed predictions and Delta t elapsed workload time; these hypothetical numbers do not specify individual latency.
+
+$$\mathrm{throughput}=N/\Delta t=100/2=50\ \mathrm{predictions/second}$$
+
+**Step 2.** For five rows and positive batch size b=3, two chunks cover the rows, with the final chunk shorter.
+
+$$B=\lceil N/b\rceil=\lceil5/3\rceil=2$$
+
+### Solved numerical example
+
+Completing 100 predictions in two seconds is 50 predictions per second for that workload. A two-row batch with IDs b,a must retain those IDs even if internal execution is reordered; positional guessing is unsafe.
+
+### Guided teaching lab
+
+Rows b with x=2 and a with x=1 predict five and three in that input order. Batch sizes one or three must preserve those values and IDs under the deterministic contract. A hypothetical hundred predictions in two seconds means fifty per second for that workload, not a per-request latency guarantee.
+
+### Assumptions
+
+The teaching prediction is deterministic and input rows have stable unique IDs. Actual batch-size choices require memory and latency measurements.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def predict_rows(rows, batch_size=2):
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError('batch size')
+    ids = [r['id'] for r in rows]
+    if len(set(ids)) != len(ids):
+        raise ValueError('duplicate id')
+    out = []
+    for start in range(0, len(rows), batch_size):
+        for row in rows[start:start + batch_size]:
+            out.append({'id': row['id'], 'score': 2 * row['x'] + 1})
+    return out
+assert predict_rows([{'id': 'b', 'x': 2.0}, {'id': 'a', 'x': 1.0}]) == [{'id': 'b', 'score': 5.0}, {'id': 'a', 'score': 3.0}]
+assert predict_rows([]) == [] and 100 / 2 == 50
+```
+
+```python
+import numpy as np
+x = np.array([2.0, 1.0, 4.0])
+scores = 2 * x + 1
+np.testing.assert_array_equal(scores, [5.0, 3.0, 9.0])
+chunks = [scores[i:i + 2] for i in range(0, len(scores), 2)]
+np.testing.assert_array_equal(np.concatenate(chunks), scores)
+```
+
+```python
+from sklearn.linear_model import LinearRegression
+import numpy as np
+m=LinearRegression().fit([[0.],[1.],[2.]],[1.,3.,5.])
+np.testing.assert_allclose(m.predict([[2.],[1.]]),[5.,3.])
+```

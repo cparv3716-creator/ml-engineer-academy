@@ -1,0 +1,274 @@
+---
+id: data-tools-scipy
+title: "SciPy"
+status: published
+---
+
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+
+# SciPy
+
+SciPy builds scientific algorithms on numerical arrays. NumPy supplies arrays and operations; SciPy supplies routines for tasks such as optimization, integration, statistics and sparse linear algebra. The point of this lesson is not to memorize function names. Learn to define a mathematical problem, supply valid inputs, check the returned answer, and interpret numerical error.
+
+## Learning objectives
+
+- Distinguish finding a root, minimizing a function, integrating a function and computing a distribution probability.
+- Implement bisection as a transparent numerical baseline and compare it with SciPy's `brentq`.
+- Validate brackets, residuals and integration results.
+- Recognize when an algorithm's assumptions or numerical tolerance limit its conclusions.
+
+Prerequisites: NumPy arrays, functions and elementary algebra. Native examples require SciPy; a compatible browser runtime may provide it. No network data is used.
+
+## 1. Root finding: solve an equation
+
+Suppose you want a nonnegative value $x$ such that $x^2=2$. Define the residual function $f(x)=x^2-2$. A root $x_*$ satisfies $f(x_*)=0$. A bracket $[a,b]$ is an interval containing a root under appropriate assumptions. Here $f(0)=-2$ and $f(2)=2$. Continuity and the sign change guarantee at least one root between them. The positive root is $\sqrt2\approx1.414214$.
+
+Bisection repeatedly halves the bracket. At midpoint $m=(a+b)/2$, keep the half whose endpoints have opposite signs, or stop if $f(m)=0$. In our example:
+
+| Iteration | Interval before | Midpoint | f(midpoint) | Interval after |
+|---:|---|---:|---:|---|
+| 1 | [0,2] | 1 | -1 | [1,2] |
+| 2 | [1,2] | 1.5 | 0.25 | [1,1.5] |
+| 3 | [1,1.5] | 1.25 | -0.4375 | [1.25,1.5] |
+| 4 | [1.25,1.5] | 1.375 | -0.109375 | [1.375,1.5] |
+
+After $k$ halvings, the interval width is $(b_0-a_0)/2^k$. The distance between its midpoint and any root in the retained interval is no more than half this width. For initial width 2 and 20 halvings, midpoint error is at most $1/2^{20}\approx9.54\times10^{-7}$, assuming exact arithmetic and a continuous function. A small residual is a useful separate check, not a universal guarantee of small x-error (a nearly flat function can have a small residual far from its root).
+
+```python
+import math
+def bisect(f, a, b, steps=30):
+    fa, fb = f(a), f(b)
+    if fa == 0:
+        return a
+    if fb == 0:
+        return b
+    if not (math.isfinite(fa) and math.isfinite(fb)) or fa * fb > 0:
+        raise ValueError('need finite values and a sign change')
+    for _ in range(steps):
+        m = a + (b - a) / 2
+        fm = f(m)
+        if not math.isfinite(fm):
+            raise ValueError('nonfinite function value')
+        if fm == 0:
+            return m
+        if (fa < 0) == (fm < 0):
+            a, fa = m, fm
+        else:
+            b, fb = m, fm
+    return a + (b - a) / 2
+root = bisect(lambda x: x*x-2, 0., 2.)
+print(f'Root: {root:.6f}')
+print('Residual small:', abs(root*root-2) < 1e-8)
+```
+
+Expected output:
+
+```text
+Root: 1.414214
+Residual small: True
+```
+
+Endpoint tests allow an exact endpoint root. The loop updates the endpoint with the same sign as the midpoint. This simple implementation is for ordinary finite teaching values; production solvers use careful termination, scaling and floating-point handling.
+
+## 2. Use a tested root solver
+
+```python
+from scipy.optimize import brentq
+root = brentq(lambda x: x*x-2, 0, 2, xtol=1e-12)
+print(f'Root: {root:.6f}')
+print('Residual small:', abs(root*root-2) < 1e-10)
+try:
+    brentq(lambda x: x*x+1, -1, 1)
+except ValueError:
+    print('Invalid sign bracket rejected')
+```
+
+Expected output:
+
+```text
+Root: 1.414214
+Residual small: True
+Invalid sign bracket rejected
+```
+
+Brent's method combines a bracket with interpolation strategies to achieve reliable convergence on suitable functions. `xtol` concerns the root coordinate's absolute tolerance, not the residual's units. Check both the bracket and result. Same-sign endpoints do not prove there is no root: $x^2$ touches zero inside [-1,1] without a sign change. Opposite signs across a discontinuity do not guarantee a root either (e.g., $1/x$ across zero).
+
+## 3. Minimization is a different problem
+
+For objective $L(w)=(w-3)^2+2$, the minimum is 2 at $w=3$ because squares are nonnegative. Solving $L(w)=0$ has no real solution. Solving $L'(w)=0$ may identify a stationary point, but a stationary point need not be a minimum. Check the objective shape and constraints.
+
+```python
+from scipy.optimize import minimize_scalar
+result = minimize_scalar(lambda w: (w-3)**2+2, bounds=(0, 5), method='bounded')
+print('Converged:', bool(result.success))
+print(f'Parameter: {result.x:.4f}')
+print(f'Objective: {result.fun:.4f}')
+```
+
+Expected output:
+
+```text
+Converged: True
+Parameter: 3.0000
+Objective: 2.0000
+```
+
+Here a bounded scalar optimizer searches the permitted interval. In ML, loss functions can be nonconvex and high-dimensional; this small scalar success does not promise a global minimum for arbitrary models.
+
+## 4. Numerical integration and probabilities
+
+Integration accumulates continuous quantities. For $f(x)=x^2$ on [0,1], the antiderivative $F(x)=x^3/3$ has derivative $x^2$, so
+
+$$\int_0^1 x^2\,dx=F(1)-F(0)=\frac13.$$
+
+A numerical quadrature approximates the area without requiring the antiderivative. `quad` returns an integral estimate and estimated absolute numerical error. These are not confidence intervals for random data. If an integrand has a discontinuity, singularity or narrow spike, investigate whether adaptive sampling resolves it.
+
+For a standard normal variable $Z$, its probability density is $\phi(z)=e^{-z^2/2}/\sqrt{2\pi}$ and $P(Z\le z)=\int_{-\infty}^z\phi(t)dt$. Symmetry gives $P(Z\le0)=0.5$. The density at a point is not the probability of that exact point.
+
+```python
+from scipy.integrate import quad
+from scipy.stats import norm
+area, err = quad(lambda x: x*x, 0, 1)
+print(f'Area: {area:.6f}')
+print('Estimated error small:', err < 1e-10)
+print(f'Normal CDF at zero: {norm.cdf(0):.2f}')
+print(f'Central normal probability [-1,1]: {norm.cdf(1)-norm.cdf(-1):.4f}')
+```
+
+Expected output:
+
+```text
+Area: 0.333333
+Estimated error small: True
+Normal CDF at zero: 0.50
+Central normal probability [-1,1]: 0.6827
+```
+
+The central probability is obtained by subtracting the CDF at the lower bound from the CDF at the upper bound. For a continuous distribution, exact endpoints have zero probability. A normal CDF describes a chosen distribution, not evidence that real observations follow that distribution.
+
+## 5. Visualize the equations and checks
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import matplotlib.pyplot as plt
+x = np.linspace(0, 2, 201)
+fig, ax = plt.subplots()
+ax.plot(x, x*x-2, label='Residual f(x)')
+ax.axhline(0, color='black', linewidth=1)
+ax.scatter([np.sqrt(2)], [0], label='Positive root', marker='o')
+ax.set(xlabel='x', ylabel='Residual', title='Root is a zero crossing')
+ax.legend()
+print('Grid points:', len(x))
+plt.show()
+```
+
+Expected output:
+
+```text
+Grid points: 201
+```
+
+The crossing is between 1 and 2. A visualization can reveal multiple roots and suggest brackets but sampling a curve on a finite grid can miss narrow crossings. Numerical residual checks and mathematical assumptions still matter.
+
+## 6. Practice with solutions
+
+**Hints before checking the worked solutions:** Rewrite the root problem as a residual equal to zero and inspect both endpoint signs; also verify continuity between them. For the integration question, ask whether the reported uncertainty comes from numerical approximation or repeated random samples.
+
+**Numerical.** Solve $x^3=8$ on [0,3]. At 0 the residual is -8, at 3 it is 19; continuity and monotonicity ensure a unique crossing on this interval. The answer is 2, since $2^3=8$.
+
+```python
+from scipy.optimize import brentq
+x = brentq(lambda x: x**3-8, 0, 3)
+print(f'{x:.6f}', abs(x**3-8)<1e-9)
+```
+
+Expected output:
+
+```text
+2.000000 True
+```
+
+**Conceptual.** Does the integral estimate's error mean the probability of the true area lying within that interval is 95%? No. It is a numerical error estimate based on the integrator's algorithm, not a statistical coverage claim.
+
+**Debugging.** `brentq(lambda x: 1/x, -1, 1)` has opposite signs but the function is discontinuous and undefined at zero. Split the domain into continuous intervals; there is no root of $1/x=0$ for finite nonzero x.
+
+**Applied.** A threshold is selected to reach a desired false-positive rate. A validation-set empirical rate as a function of threshold is a step function, not necessarily continuous; a root solver for continuous equations may fail to find an exact target. Sort candidate thresholds and choose the one meeting the specified inequality and policy, with ties handled explicitly. Do not select thresholds using the final test set.
+
+**Interview.** Why prefer a tested numerical library to a hand-coded method? Numerical libraries handle many edge cases, tolerances and efficient computations. Still keep a transparent baseline on small data and check the result and assumptions. No algorithm eliminates the need to define the correct objective.
+
+## References
+
+[SciPy brentq](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.brentq.html), [quad](https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.quad.html), [minimize_scalar](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize_scalar.html), [normal distribution](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.norm.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-scipy-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+For f(x)=x*x-2, f(0)=-2 and f(2)=2 bracket the positive root. The antiderivative x cubed divided by 3 gives area 1/3 between 0 and 1. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Guided mathematical steps
+
+**Step 1.** Define the continuous function and evaluate the bracket endpoints with opposite signs.
+
+$$f(x)=x^2-2,\quad f(0)=-2,\quad f(2)=2$$
+
+**Step 2.** A root r must satisfy the original equation, not merely the solver stopping rule.
+
+$$f(r)=0\Longrightarrow r^2=2$$
+
+**Step 3.** The bracket contains the positive root; the negative root lies outside it.
+
+$$r=\sqrt2\approx1.41421356$$
+
+**Step 4.** For the independent quadrature example, use the power-rule antiderivative and subtract endpoint values. The numerical method approximates this known area.
+
+$$\int_0^1x^2\,dx=[x^3/3]_0^1=1/3$$
+
+### Solved numerical example
+
+For f(x)=x*x-2, f(0)=-2 and f(2)=2 bracket the positive root. The antiderivative x cubed divided by 3 gives area 1/3 between 0 and 1.
+
+### Guided teaching lab
+
+For f(x)=x squared minus two, f(0)=-2 and f(2)=2, enclosing a positive root near 1.41421356. For x squared plus one, both endpoint values at -1 and one are two, and no real zero exists. The exact area under x squared from zero to one is one-third; the standard-normal CDF at zero is one-half by symmetry.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+from scipy.optimize import brentq
+import math
+root = brentq(lambda x: x*x-2, 0, 2)
+assert math.isclose(root, math.sqrt(2), rel_tol=1e-10)
+assert abs(root*root-2) < 1e-10
+try: brentq(lambda x: x*x+1, -1, 1)
+except ValueError: pass
+else: raise AssertionError("invalid real root bracket accepted")
+```
+
+```python
+from scipy.integrate import quad
+from scipy.stats import norm
+area, numerical_error = quad(lambda x: x*x, 0, 1)
+assert abs(area-1/3) < 1e-10 and numerical_error >= 0
+assert abs(norm.cdf(0)-0.5) < 1e-12
+```
+
+```python
+from scipy.optimize import brentq
+value = brentq(lambda x: x**3-8, 0, 3)
+assert abs(value-2) < 1e-10 and abs(value**3-8) < 1e-9
+```

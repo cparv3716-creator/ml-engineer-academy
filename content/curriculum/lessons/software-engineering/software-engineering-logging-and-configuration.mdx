@@ -1,66 +1,304 @@
 ---
 id: software-engineering-logging-and-configuration
-title: "Logging and configuration: observable runs without hidden state"
+title: "Logging and configuration"
 status: published
 ---
 
-# Logging and configuration: observable runs without hidden state
-
-## Introduction
-Configuration selects a program's behavior, while logs record meaningful events from its execution. Both should be structured, bounded and tied to a run or request. They help reproduce ML work without exposing raw sensitive data.
-
-## Learning objectives
-- `software-engineering-logging-and-configuration-apply`: validate explicit configuration, emit inspectable contextual logs and separate operational events from model-quality measurements.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `python-logging`, `python-file-handling-and-context-managers`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Logging and configuration
 
-## Why the concept exists
-Hardcoded values and scattered print statements make it difficult to explain which model ran, which settings were used and where a failure occurred. Structured state and event records provide an inspectable trail.
+## A model decision is more than model weights
 
-## Real-world motivation
-A training run may differ because of a threshold, dataset revision or seed. An inference failure may depend on model version and schema, not the raw user payload. Recording the right context narrows debugging while minimizing unnecessary data exposure.
+Two engineers load the same model and get different labels. One uses a threshold of 0.5; the other uses 0.8. Without a record of the resolved configuration, this can look like a mysterious model regression. Configuration chooses behavior; logging describes what occurred. Together they help reproduce and investigate an ML run without exposing private inputs.
 
-## Intuitive explanation
-Configuration is the approved recipe; logs are the kitchen's event notebook. The recipe should be validated before cooking, and the notebook should record useful events without copying every private ingredient.
+This lesson builds on Python logging and type validation. You will choose a deterministic configuration precedence, parse external settings once, represent validated state, record only safe metadata, capture structured events, and preserve real failures. Do not treat logs as a substitute for explicit software tests or model evaluation.
 
-## Detailed theory
-Define configuration precedence explicitly, such as defaults then file then environment then command line, and record resolved nonsecret settings. Parse environment strings into validated types once. Libraries should use named loggers without repeatedly reconfiguring global handlers. Log levels separate diagnostics, normal milestones and failures; logging an error does not itself handle it. Structured events should include stable IDs and artifact revision. Avoid secrets, raw personal records and unbounded stack or payload dumps. Metrics aggregate numeric behavior; logs describe events; traces connect operations. These are complementary and have different retention and sampling needs.
+## Configuration source and precedence
 
-## Mathematical formulation
-For a threshold decision $\hat y=I(p\geq\tau)$, tau is configuration and the resulting decision is output. Record tau and model version for reproducibility. No numeric formula is required for logger hierarchy or handler ownership.
+```text
+safe defaults -> project config -> environment overrides -> CLI overrides
+                                        |
+                                        v
+                              parse and validate once
+                                        |
+                                        v
+                            immutable resolved configuration
+                                        |
+                        feature/model calls + safe run metadata
+```
 
-## Explanation of every symbol
-p is a predicted score interpreted under a model contract, tau the configured threshold in [0,1] for a probability decision and I an indicator. A run ID identifies an execution; it is not a model-quality metric.
+The precedence in this lesson is an explicit choice: defaults, then file settings, then selected environment variables, then explicitly supplied command-line options. Later layers override earlier ones. Other systems use different policies; document yours, including how missing and null values behave. A CLI default should not accidentally override a value from another source when the user did not supply that option. Avoid reading scattered environment variables inside prediction logic. Parse strings at startup and validate the final configuration, then pass it explicitly to functions.
 
-## Step-by-step derivation
-List settings that change behavior and their valid ranges. Resolve precedence, validate and freeze a run-level configuration. Initialize logging once at the application boundary. Emit concise start, completion and failure events with identifiers. Check a captured log fixture to verify fields and redaction rather than relying on console appearance.
+Environment variables are strings, not automatically ints, floats or booleans. `bool("false")` is True because it is a nonempty string. Parse allowed boolean spellings explicitly. Reject unknown keys and invalid domains rather than silently falling back. Never dump the whole environment: it may contain credentials. Use approved secret management and separately select non-secret configuration metadata.
 
-## Solved numerical example
-With p=0.7, threshold 0.5 returns positive and threshold 0.8 negative. If the threshold is not recorded, identical model weights can appear to produce inconsistent decisions.
+### Worked decision example
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+Suppose p is a model's score in [0,1] and t is a threshold in [0,1]. The rule is positive if p is at least t, otherwise negative. With p=0.7 and t=0.5, 0.7 is above the threshold, so the label is positive. With t=0.8, it is below the threshold, so the label is negative. At equality this example chooses positive. A threshold is a configuration choice with statistical and operational consequences; choose it on suitable training/validation data, never by repeatedly tuning on the final test set.
+
+### Resolve and validate a typed configuration
+
+**Requires:** Python 3.12+; no third-party Python packages.
 
 ```python
 from dataclasses import dataclass
+import math
+
 @dataclass(frozen=True)
 class Config:
-    threshold:float=.5
+    threshold: float
+    batch_size: int
     def __post_init__(self):
-        if not 0<=self.threshold<=1: raise ValueError('threshold range')
-a=Config(.5); b=Config(.8)
-assert (.7>=a.threshold) and not (.7>=b.threshold)
-try: Config(2.)
-except ValueError: pass
-else: raise AssertionError('invalid configuration')
+        if type(self.threshold) not in (int, float) or not math.isfinite(self.threshold) or not 0 <= self.threshold <= 1:
+            raise ValueError("threshold range")
+        if type(self.batch_size) is not int or self.batch_size <= 0:
+            raise ValueError("positive integer batch size")
+
+def resolve(file_settings, env_settings, cli_settings):
+    values = {"threshold": 0.5, "batch_size": 16}
+    sources = {key: "default" for key in values}
+    for source, layer in [("file", file_settings), ("environment", env_settings), ("cli", cli_settings)]:
+        for key, value in layer.items():
+            if key not in values:
+                raise ValueError("unknown configuration key")
+            if type(value) is str:
+                value = float(value) if key == "threshold" else int(value)
+            values[key], sources[key] = value, source
+    return Config(**values), sources
+
+config, sources = resolve({"threshold": 0.6}, {"threshold": "0.8", "batch_size": "32"}, {})
+print(config.threshold, config.batch_size, sources["threshold"])
+other, _ = resolve({"threshold": 0.6}, {"threshold": "0.8"}, {"threshold": 0.5})
+print(other.threshold, 0.7 >= other.threshold, 0.7 >= config.threshold)
+try:
+    resolve({}, {"batch_size": "0"}, {})
+except ValueError:
+    print("invalid batch size rejected")
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected stdout:**
+
+```text
+0.8 32 environment
+0.5 True False
+invalid batch size rejected
+```
+
+The dataclass validates final types and ranges and prevents ordinary field reassignment. resolve applies layers in the declared order, converting selected string values and recording which source won. The synthetic environment layer overrides the file; an explicit CLI value can override it again. The code does not read or log actual OS environment secrets.
+
+## Observability: logs, metrics and traces
+
+Logs describe discrete events, such as start, completion or a validation failure. Metrics aggregate numeric behavior, such as request count, error rate or latency distribution. Traces connect operations across components and help localize waiting or failures. These are complementary; they may have different retention, sampling, access and cost policies. A log level is not an error rate. Logging an exception does not recover from it.
+
+Libraries use named loggers without repeatedly configuring the global root handler. The application sets formatting and destinations once. Include stable non-secret run/request identifiers, stage, model/schema revision and approved counts. Prefer an allowlist over trying to remove every possible sensitive field from an arbitrary payload. Do not log raw personal records, access tokens, entire configuration dumps, private features, or unbounded payloads/tracebacks. If a traceback might contain sensitive data, follow the application's redaction policy and access controls.
+
+A structured event is an explicit schema, not just a dictionary rendered as arbitrary text. The following example creates an allowlisted JSON event and captures it in an isolated logger. It restores logging settings in finally to keep tests independent.
+
+### Capture a safe structured prediction event
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import io
+import json
+import logging
+
+stream = io.StringIO()
+logger = logging.getLogger("academy.prediction.config")
+old_level, old_propagate = logger.level, logger.propagate
+handler = logging.StreamHandler(stream)
+handler.setFormatter(logging.Formatter("%(message)s"))
+logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+try:
+    source = {"run_id": "r1", "model_version": "v1", "threshold": 0.5,
+              "batch_size": 32, "token": "synthetic-placeholder", "raw_row": [99]}
+    allowed = ("run_id", "model_version", "threshold", "batch_size")
+    safe = {key: source[key] for key in allowed}
+    safe["event"] = "prediction_complete"
+    logger.info("%s", json.dumps(safe, sort_keys=True, allow_nan=False))
+    decoded = json.loads(stream.getvalue())
+    print(decoded["event"], decoded["run_id"], decoded["threshold"])
+    print("private fields absent:", "token" not in decoded and "raw_row" not in decoded)
+finally:
+    logger.removeHandler(handler)
+    handler.close()
+    logger.setLevel(old_level)
+    logger.propagate = old_propagate
+```
+
+**Expected stdout:**
+
+```text
+prediction_complete r1 0.5
+private fields absent: True
+```
+
+The source contains only synthetic placeholders. The allowlist prevents unrelated fields from being copied into the event. A JSON encoder ensures a chosen wire format; the logging handler captures it for a local test. The cleanup restores prior logger behavior. In a real application, an allowed field can still contain sensitive content, so validate field meaning and value policy, not just key names.
+
+## Handle failures honestly
+
+An operation can fail after a start event. Emit an approved diagnostic, preserve the exception or return a documented error at the application boundary, and do not emit a successful-completion event for a failed operation. Never replace every error with a fake score. When configuring retries, distinguish recoverable transient failures from invalid input and respect idempotency. A safe error event may record a run ID and error type without recording the private input that caused it.
+
+### Record failure without swallowing it
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import io
+import logging
+
+stream = io.StringIO()
+log = logging.getLogger("academy.config.failure")
+log.setLevel(logging.ERROR)
+log.propagate = False
+handler = logging.StreamHandler(stream)
+log.addHandler(handler)
+def require_positive(count):
+    if count <= 0:
+        raise ValueError("invalid count")
+    return count
+
+def run(count):
+    try:
+        return require_positive(count)
+    except ValueError:
+        log.error("validation_failed run=r1 error=ValueError")
+        raise
+try:
+    try:
+        run(0)
+    except ValueError:
+        print("caller received failure")
+    print(stream.getvalue().strip())
+finally:
+    log.removeHandler(handler)
+    handler.close()
+```
+
+**Expected stdout:**
+
+```text
+caller received failure
+validation_failed run=r1 error=ValueError
+```
+
+The log is a safe selected diagnostic; the caller still receives the exception. No raw inputs are included and no completion event is emitted. The handler is removed after the test. This is a small in-process demonstration, not an external collector.
+
+## Practice with full solutions
+
+### 1. Precedence and decision boundary
+
+Default threshold 0.5, file threshold 0.6, environment threshold 0.8, no explicitly supplied CLI threshold. For score 0.7, which threshold wins and what is the label?
+
+**Solution.** Under the declared policy the environment wins with 0.8. Since 0.7 is below 0.8, label is negative. If the CLI explicitly supplies 0.5, it wins and the label is positive. At p=t the chosen greater-than-or-equal rule returns positive. Record the resolved value and source.
+
+### 2. Parse a Boolean intentionally
+
+Implement a strict parser that accepts the strings `true` and `false` regardless of case and rejects unsupported values. Why not use bool(text)?
+
+### Worked configuration Boolean parser
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def parse_bool(text):
+    if type(text) is not str:
+        raise ValueError("expected text")
+    value = text.strip().lower()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    raise ValueError("expected true or false")
+
+print(parse_bool(" TRUE "), parse_bool("false"))
+print("bool of false text:", bool("false"))
+try:
+    parse_bool("maybe")
+except ValueError:
+    print("invalid rejected")
+```
+
+**Expected stdout:**
+
+```text
+True False
+bool of false text: True
+invalid rejected
+```
+
+The explicit parser converts only the documented spellings. Python truthiness tests nonempty text rather than interpreting a Boolean setting. Unsupported inputs fail at the configuration boundary.
+
+### 3. Diagnose a misleading success log
+
+A function catches every exception, logs ERROR, then returns zero. The caller logs `prediction_complete`. Why is this dangerous?
+
+**Solution.** A genuine failure is represented as a valid-looking numeric result and completion event. Catch only errors you can handle. Propagate or translate fatal errors into a documented failure, and emit completion only after successful output validation. Use separate tests for valid zero versus failure.
+
+### 4. ML mini-project: a reproducible local run wrapper
+
+**Worked plan.** Define defaults and documented file/environment/CLI precedence for threshold and batch size. Parse selected inputs, reject invalid values and return immutable configuration with source metadata. Use the example decision rule on synthetic score 0.7 and verify both threshold outcomes. Emit a structured start/completion or failure event with run/model IDs and allowlisted non-secret settings. Test an unknown key, nonpositive batch, malformed threshold and absence of synthetic private fields. Verify failure reaches the caller. Store actual test outputs and keep statistical threshold selection separate from final held-out evaluation.
+
+## Interview and revision
+
+- Configuration precedence is an explicit policy, not an accidental global state.
+- Parse and validate external strings once; pass typed resolved settings into the model.
+- Log events, collect metrics and connect traces; each answers a different operational question.
+- Record safe run/model IDs and configuration provenance. Do not dump secrets or raw rows.
+- Logging an error does not handle it; propagate failures and avoid false success events.
+
+References: [logging cookbook](https://docs.python.org/3/howto/logging-cookbook.html), [dataclasses](https://docs.python.org/3/library/dataclasses.html), [argparse](https://docs.python.org/3/library/argparse.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-logging-and-configuration-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+List settings that change behavior and their valid ranges. Resolve precedence, validate and freeze a run-level configuration. Initialize logging once at the application boundary. Emit concise start, completion and failure events with identifiers. Check a captured log fixture to verify fields and redaction rather than relying on console appearance.
+
+### Solved numerical example
+
+With p=0.7, threshold 0.5 returns positive and threshold 0.8 negative. If the threshold is not recorded, identical model weights can appear to produce inconsistent decisions.
+
+### Guided teaching lab
+
+Probability 0.7 passes threshold 0.5 but not threshold 0.8. Both use the same probability; a changed decision policy explains the difference. The local logging sink records INFO prediction_complete run=r1 model=v1 followed by newline, then restores prior logger state.
+
+### Assumptions
+
+Threshold scores have the stated probability semantics. The logger fixture uses a dedicated name and restores shared state after testing.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Config:
+    threshold: float = 0.5
+
+    def __post_init__(self):
+        if not 0 <= self.threshold <= 1:
+            raise ValueError('threshold range')
+a = Config(0.5)
+b = Config(0.8)
+assert 0.7 >= a.threshold and (not 0.7 >= b.threshold)
+try:
+    Config(2.0)
+except ValueError:
+    pass
+else:
+    raise AssertionError('invalid configuration')
+```
 
 ```python
 import numpy as np
@@ -69,69 +307,23 @@ assert (p>=.5).tolist()==[False,True,True]
 assert (p>=.8).tolist()==[False,False,True]
 ```
 
-## Professional library implementation
-The standard logging library can be tested without printing or writing files. Remove the temporary handler afterward so repeated tests do not duplicate output.
-
 ```python
-import io,logging
-stream=io.StringIO(); logger=logging.getLogger("academy.teaching.config")
-handler=logging.StreamHandler(stream); handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
-logger.addHandler(handler); old_level=logger.level; old_propagate=logger.propagate
-logger.setLevel(logging.INFO); logger.propagate=False
+import io, logging
+stream = io.StringIO()
+logger = logging.getLogger('academy.teaching.config')
+handler = logging.StreamHandler(stream)
+handler.setFormatter(logging.Formatter('%(levelname)s %(message)s'))
+logger.addHandler(handler)
+old_level = logger.level
+old_propagate = logger.propagate
+logger.setLevel(logging.INFO)
+logger.propagate = False
 try:
-    logger.info("prediction_complete run=%s model=%s","r1","v1")
-    assert stream.getvalue()=="INFO prediction_complete run=r1 model=v1\n"
+    logger.info('prediction_complete run=%s model=%s', 'r1', 'v1')
+    assert stream.getvalue() == 'INFO prediction_complete run=r1 model=v1\n'
 finally:
-    logger.removeHandler(handler); handler.close(); logger.setLevel(old_level); logger.propagate=old_propagate
+    logger.removeHandler(handler)
+    handler.close()
+    logger.setLevel(old_level)
+    logger.propagate = old_propagate
 ```
-
-## Output interpretation
-The captured event contains identifiers and no raw features. Threshold checks demonstrate behavior controlled by configuration, while logger cleanup prevents shared-process test contamination.
-
-## Visualization
-```text
-defaults / file / environment / CLI -> validated resolved config -> run
-run events -> named logger -> configured handler -> protected log destination
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Store resolved safe configuration with artifacts, use secret references instead of values and test redaction. Bound log volume and retention; include request IDs for diagnosis without treating logs as an unrestricted data lake.
-
-## Assumptions
-Threshold scores have the stated probability semantics. The logger fixture uses a dedicated name and restores shared state after testing.
-
-## Advantages
-Validated settings and contextual events improve reproducibility and diagnosis. Standard logging integrates libraries through a shared hierarchy.
-
-## Limitations
-Logs can be incomplete, sampled or sensitive. Recording a configuration does not guarantee environment/data reproducibility.
-
-## Common mistakes
-Logging credentials, repeatedly adding handlers, swallowing exceptions after an error log and leaving environment strings unparsed create security and debugging problems.
-
-## Comparison with alternatives
-Print is useful during exploration but lacks standard levels and routing. Experiment tracking stores parameters and metrics over runs; operational logging records execution events.
-
-## Coding exercises
-Add a positive batch-size configuration. Answer: parse to an integer, reject booleans or nonpositive values under a strict contract and include the resolved value in safe run metadata.
-
-## Mathematical exercises
-Can a model-version ID alone reproduce a thresholded decision? Answer: not if preprocessing, threshold or feature schema changed; record those contracts too.
-
-## Quiz with answer explanations
-Does logging an exception automatically recover from it? A: yes; B: no. Answer B. Recovery or propagation is separate control flow.
-
-## Real-world mini-project
-Build a local prediction-run wrapper with validated config and captured structured events. Deliver precedence documentation, redaction tests, error propagation and a safe run record. Do not log full raw examples by default.
-
-## Interview questions
-Why restore log handlers in tests? Answer: shared logger state can duplicate or leak output across tests. Why record resolved settings? Answer: defaults and overrides can differ from the original config file.
-
-## Revision summary
-Configuration defines behavior; logs record events. Validate settings, own logger setup at boundaries and protect sensitive data.
-
-## Further reading
-- [Python logging](https://docs.python.org/3/library/logging.html).
-- [Python dataclasses](https://docs.python.org/3/library/dataclasses.html).

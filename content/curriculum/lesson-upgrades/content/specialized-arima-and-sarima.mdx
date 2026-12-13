@@ -1,0 +1,217 @@
+---
+id: specialized-arima-and-sarima
+title: "ARIMA and SARIMA"
+status: published
+---
+
+Required lesson IDs: `specialized-autocorrelation-and-differencing`.
+
+# ARIMA and SARIMA
+
+## 1. Predict a stable transformed signal from its past and past surprises
+
+A demand series can exhibit persistent changes and weekly recurrence. ARIMA is a family of linear stochastic models that combines differences with autoregressive and moving-average **innovation** terms. SARIMA adds seasonal lag operators. They are transparent forecasting baselines when sampling and assumptions fit the task, not universal solutions. You will interpret orders, derive AR and MA forecasts, explain ordinary and seasonal operators, fit actual models on chronological training data, and inspect residuals and intervals. Recall autocorrelation, differencing and forecast reconstruction. The data below are synthetic.
+
+## 2. Autoregressive and moving-average components
+
+An autoregression of order p relates a stationary transformed signal $z_t$ to its previous p values. AR(1) with intercept c and coefficient a:
+
+$$z_t=c+az_{t-1}+\epsilon_t,$$
+
+where innovations $\epsilon_t$ have conditional mean zero given past information and finite variance $\sigma^2$. For observed last level $z_t$, one-step conditional mean is $c+az_t$. At fixed origin, the next expected level substitutes this prediction because the future innovation has mean zero. In the stationary case $|a|<1$, expected level $\mu$ satisfies $\mu=c+a\mu$, hence $\mu=c/(1-a)$. Subtract the mean: $z_t-\mu=a(z_{t-1}-\mu)+\epsilon_t$. Repeated conditioning yields
+
+$$\hat z_{t+h|t}=\mu+a^h(z_t-\mu).$$
+
+Original c=2,a=.5,last=10: mean 4, forecasts h=1 -> 4+.5·6=7, h=2 ->4+.25·6=5.5, tending to 4. If a=1, the stationary mean formula divides by zero; interpret as a unit-root process with drift c, not stationary AR. Under known coefficients and independent innovations, forecast error equals future innovation sum $\sum_{j=0}^{h-1}a^j\epsilon_{t+h-j}$, variance
+
+$$v_h=\sigma^2\sum_{j=0}^{h-1}a^{2j}=\sigma^2\frac{1-a^{2h}}{1-a^2}.$$
+
+For sigma²=1,a=.5,h=2, variance=1+.25=1.25. A Gaussian-model 95% approximate interval uses mean ±1.96√v_h, ignoring coefficient uncertainty. Fitted-model intervals require actual assumptions and coverage evaluation.
+
+A moving-average innovation model MA(1), in the plus-sign convention, is $z_t=\mu+\epsilon_t+\theta\epsilon_{t-1}$. Its one-step forecast is $\mu+\theta\hat\epsilon_t$ with estimated latest innovation, and later forecasts revert to mu when unknown future innovation expectations vanish. Example mu=4,theta=.6,last estimated innovation -2: next mean 2.8, h≥2 mean 4. MA(q) is not a rolling arithmetic mean of observations; it uses lagged forecast innovations, which are not generally observed directly. ARMA combines AR and MA structure. Stationarity of AR and invertibility of MA (unique stable innovation representation) require appropriate polynomial roots outside the unit circle under the standard backshift convention. For AR(1) this corresponds to $|a|<1$; for MA(1) invertibility $|\theta|<1$. Avoid fitting unnecessary high orders to short histories.
+
+## 3. Derive ordinary and seasonal ARIMA operators
+
+Define backshift $B y_t=y_{t-1}$ and $B^s y_t=y_{t-s}$. Applying $1-B$ gives first differences: $(1-B)y_t=y_t-y_{t-1}$. Applying it d times gives ordinary integration order d. For example [10,12,15] -> [2,3] with d=1; differencing alone is not a fitted model. Define $\phi(B)=1-\phi_1B-\cdots-\phi_p B^p$ and $\theta(B)=1+\theta_1B+\cdots+\theta_q B^q$. Ignoring deterministic terms,
+
+$$\phi(B)(1-B)^d y_t=\theta(B)\epsilon_t.$$
+
+The order `(p,d,q)` counts AR lags, differences, MA lags. Intercept/drift treatment differs across APIs: an intercept in the differenced series implies drift in original levels; do not confuse a library's trend parameter with the AR recurrence intercept. Check its documentation. With season length s, seasonal polynomial $\Phi(B^s)$ has AR terms at s,2s,...,Ps; seasonal $\Theta(B^s)$ has innovation terms at s,...,Qs. Seasonal differencing $(1-B^s)^D$ subtracts corresponding seasonal anchors. Multiplicative SARIMA `(p,d,q)(P,D,Q,s)` is
+
+$$\Phi(B^s)\phi(B)(1-B)^d(1-B^s)^D y_t=\Theta(B^s)\theta(B)\epsilon_t.$$
+
+For d=D=1, expand $(1-B)(1-B^s)=1-B-B^s+B^{s+1}$, so transformed value is $y_t-y_{t-1}-y_{t-s}+y_{t-s-1}$. The multiplicative polynomial may create cross-lag terms (e.g., lag s+1); seasonal order is not just adding independent coefficients. s=12 for monthly annual pattern means $y_t-y_{t-12}$, not a twelve-month mean. For alternating [10,20,11,21,12,22], s=2 difference [1,1,1,1]. Forecasts on transformed values must be inverted with appropriate observed or predicted anchors; statsmodels integrated model handles level forecasts when fitted on original levels. Do not difference externally and also set d/D unless deliberately modeling another difference.
+
+## 4. Implement and fit
+
+### Pure Python: exact AR and MA forecasts, uncertainty and seasonal difference
+
+No dependencies. Compare recursive and closed-form AR(1) forecasts, show variance accumulation, MA innovation example and original seasonal fixture.
+
+```python
+import math
+c,a,last=2.,.5,10.;mu=c/(1-a);x=last;forecasts=[]
+for h in range(1,11):
+    x=c+a*x;forecasts.append(x);assert abs(x-(mu+a**h*(last-mu)))<1e-12
+print('stationary mean',mu,'first two',forecasts[:2],'h10',round(forecasts[-1],6))
+v=sum(a**(2*j) for j in range(2));print('h2 variance',v,'Gaussian half-width',round(1.96*math.sqrt(v),6))
+print('MA next then later',4+.6*(-2),4.)
+y=[10,20,11,21,12,22];print('seasonal differences',[y[t]-y[t-2] for t in range(2,len(y))])
+assert forecasts[:2]==[7.,5.5]
+```
+
+**Expected output (verified locally):**
+
+    stationary mean 4.0 first two [7.0, 5.5] h10 4.005859
+    h2 variance 1.25 Gaussian half-width 2.191347
+    MA next then later 2.8 4.0
+    seasonal differences [1, 1, 1, 1]
+
+The AR forecast approaches its stationary mean because powers of .5 shrink. The MA example assumes the last innovation estimate is known; fitting estimates innovations and parameters jointly. The interval calculation is illustrative known-parameter Gaussian math, not empirical coverage.
+
+### Statsmodels: actual ordinary AR fit and fixed-origin forecast
+
+Requires NumPy, statsmodels and Matplotlib (native CPU). Preserve original generated AR(1) with coefficient .5 and innovation scale .2. Fit first 80 of 100, forecast remaining 20 at one origin and compare last-level naive. No external data or order search on test. Print fitted coefficient, convergence status and actual holdout MAE, nominal 95% interval empirical coverage and residual Ljung-Box diagnostic (lag 8, model_df=1 for fitted AR term). The p-value is conditional diagnostic, not proof of a correct model.
+
+```python
+import numpy as np
+from statsmodels.tsa.arima.model import ARIMA
+from statsmodels.stats.diagnostic import acorr_ljungbox
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(5);y=np.zeros(100)
+for t in range(1,len(y)):y[t]=.5*y[t-1]+rng.normal(scale=.2)
+train=y[:80];test=y[80:];fit=ARIMA(train,order=(1,0,0),trend='n').fit()
+f=fit.get_forecast(steps=len(test));pred=np.asarray(f.predicted_mean);ci=np.asarray(f.conf_int(alpha=.05));naive=np.full(len(test),train[-1])
+print('AR estimate',round(float(fit.arparams[0]),4),'converged',fit.mle_retvals.get('converged'))
+print('AR MAE',round(float(np.abs(test-pred).mean()),4),'naive MAE',round(float(np.abs(test-naive).mean()),4))
+print('95% interval coverage',round(float(((test>=ci[:,0])&(test<=ci[:,1])).mean()),4),'mean width',round(float((ci[:,1]-ci[:,0]).mean()),4))
+print('Ljung-Box lag8 p',round(float(acorr_ljungbox(fit.resid,lags=[8],model_df=1,return_df=True).lb_pvalue.iloc[0]),4))
+assert pred.shape==(20,) and ci.shape==(20,2) and np.isfinite(pred).all()
+fig,ax=plt.subplots(figsize=(8,3.5));ax.plot(np.arange(100),y,label='observed');ax.axvline(79,ls='--',color='gray');t=np.arange(80,100);ax.plot(t,pred,label='AR fixed origin');ax.fill_between(t,ci[:,0],ci[:,1],alpha=.2,label='95% model interval');ax.legend(fontsize=8);fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    AR estimate 0.5649 converged True
+    AR MAE 0.1938 naive MAE 0.1783
+    95% interval coverage 0.95 mean width 0.8607
+    Ljung-Box lag8 p 0.8431
+
+The coefficient is estimated, not guaranteed exactly .5 in a finite sample. Forecasts and intervals are generated from history only; coverage on twenty dependent horizon errors is illustrative and not a reliable calibration study. Inspect convergence warnings in actual fitting, residual ACF and forecast failures. Don't choose the model by test MAE.
+
+### Statsmodels: compare seasonal candidate orders on validation, then evaluate test
+
+Requires NumPy, statsmodels and Matplotlib. Generate a seven-period seasonal integrated process: start with distinct weekday levels, then $y_t=y_{t-7}+u_t$, with stationary-ish increments $u_t=.5u_{t-1}+\epsilon_t$. Thus seasonal differencing exposes AR structure; ordinary differencing is not required by construction. Fit candidates `(0,0,0)(0,1,0,7)` and `(1,0,0)(0,1,0,7)` to first 112 points, select by next 14-point validation MAE, refit selected order on first 126, forecast final 14 once. Compare seasonal naive at same final origin; check convergence and finite forecasts. For actual applications use more rolling origins and broader appropriate baseline comparisons. No claimed general optimality.
+
+```python
+import numpy as np
+from statsmodels.tsa.arima.model import ARIMA
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(44);n=140;s=7;y=np.empty(n);y[:s]=[20,22,25,21,19,17,18];u=0.
+for t in range(s,n):
+    u=.5*u+rng.normal(0,.45);y[t]=y[t-s]+u
+orders=[(0,0,0),(1,0,0)];seasonal=(0,1,0,s);scores=[]
+for order in orders:
+    fit=ARIMA(y[:112],order=order,seasonal_order=seasonal,trend='n').fit();p=np.asarray(fit.forecast(14));mae=float(np.abs(y[112:126]-p).mean());scores.append(mae)
+    print('validation',order,'seasonal',seasonal,'MAE',round(mae,4),'converged',fit.mle_retvals.get('converged'))
+chosen=orders[int(np.argmin(scores))];fit=ARIMA(y[:126],order=chosen,seasonal_order=seasonal,trend='n').fit();f=fit.get_forecast(14);pred=np.asarray(f.predicted_mean);ci=np.asarray(f.conf_int());test=y[126:];naive=np.resize(y[119:126],14)
+print('chosen',chosen,'refit converged',fit.mle_retvals.get('converged'),'test MAE',round(float(np.abs(test-pred).mean()),4),'seasonal naive MAE',round(float(np.abs(test-naive).mean()),4))
+print('test coverage',round(float(((test>=ci[:,0])&(test<=ci[:,1])).mean()),4));assert np.isfinite(pred).all() and pred.shape==(14,)
+fig,ax=plt.subplots(figsize=(9,3.6));ax.plot(np.arange(100,140),y[100:],label='observed');ax.axvline(111,ls=':',color='gray',label='validation start boundary');ax.axvline(125,ls='--',color='gray',label='test origin');t=np.arange(126,140);ax.plot(t,pred,'o-',label='selected SARIMA');ax.plot(t,naive,label='seasonal naive');ax.fill_between(t,ci[:,0],ci[:,1],alpha=.15);ax.legend(fontsize=7);fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    validation (0, 0, 0) seasonal (0, 1, 0, 7) MAE 0.828 converged True
+    validation (1, 0, 0) seasonal (0, 1, 0, 7) MAE 0.8027 converged True
+    chosen (1, 0, 0) refit converged True test MAE 0.5349 seasonal naive MAE 0.5379
+    test coverage 0.8571
+
+Order selection occurs only on validation; the final 14 values do not select the model. The seasonal naive forecast repeats the last observed week. The generating model suggests one order, but finite validation may choose another; report measured result, not an assumption of superiority. Inspect fitting warnings, residual autocorrelation and interval coverage across independent or block-aware evaluation origins. AIC/BIC can aid candidate screening on training but do not replace held-out forecast evaluation. Forecast exogenous regressors only if their future values are genuinely available (known calendar or issued forecasts), or model them separately; realized future covariates leak. Alternatives include exponential smoothing, dynamic regression, lag-feature nonlinear models and intermittent-demand methods. Structural breaks, short history, irregular intervals and poor innovation assumptions can undermine SARIMA.
+
+## 5. Practice with solutions
+
+**1. AR recurrence.** c=3,a=.75,last=20. Mean $3/(1-.75)=12$. h1=18, h2=16.5, h3=15.375; closed form 12+.75³·8. At a=1 no finite stationary mean from this recurrence.
+
+**2. MA distinction.** mu=5,theta=-.4,last estimated innovation 3. h1=3.8; h2=5 under MA(1) zero-mean future innovations. This is not average of last observation values.
+
+**3. Operators.** For s=12,D=1, subtract corresponding prior-year month. With d=1 additionally, $y_t-y_{t-1}-y_{t-12}+y_{t-13}$. This needs anchors at those lags. Hint: expand the two binomials.
+
+**4. Uncertainty.** AR a=.5, sigma²=4, h3 variance $4(1+.25+.0625)=5.25$; standard deviation sqrt(5.25)≈2.291. Known-coefficient Gaussian interval half-width ≈4.491; actual calibration must be measured.
+
+**5. Debug.** A model externally differences once, then fits ARIMA(d=1), and compares forecasts directly to levels. This applies two differences and mixes units. Fit on original levels with intended d, or explicitly transform and fit d=0 and reconstruct using available anchors. Check forecasts against known synthetic levels and API trend/seasonal settings.
+
+**6. Mini-project.** The seasonal lab already executes train/validation/test fitting and baseline comparison. Extend to expanding origins, record convergence/errors, compare naive/seasonal naive and a simple lag model, report per-horizon MAE/interval coverage and inspect residual ACF on training only. Freeze candidate search before final evaluation. No test-driven order changes.
+
+**Interview:** Why MA is not rolling average? It models innovations. Why stationarity/invertibility constraints? Stable dependence and innovation recovery. Why check residual ACF? Remaining dependence may indicate misspecification. **Revision:** identify operators and assumptions, choose orders on history/validation, forecast levels correctly, compare baselines and measure intervals.
+
+## References
+
+- [Statsmodels ARIMA](https://www.statsmodels.org/stable/generated/statsmodels.tsa.arima.model.ARIMA.html)
+- [Forecasting: Principles and Practice, ARIMA](https://otexts.com/fpp3/arima.html)
+- [Statsmodels Ljung-Box](https://www.statsmodels.org/stable/generated/statsmodels.stats.diagnostic.acorr_ljungbox.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-arima-and-sarima-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+For AR(1), write $y_t=c+ay_{t-1}+\epsilon_t$. Taking the conditional expectation with zero-mean future innovation gives one-step forecast $c+ay_t$. Substitute that forecast recursively for later horizons. When stationary with |a| below one, solve $\mu=c+a\mu$ to obtain long-run mean $c/(1-a)$.
+
+### Guided mathematical steps
+
+**Step 1.** c is AR recurrence intercept, a lag coefficient and y_t latest observation.
+
+$$\widehat y_{t+1}=c+ay_t=2+0.5(10)=7$$
+
+**Step 2.** At the next horizon use the forecast, not the unavailable future observation.
+
+$$\widehat y_{t+2}=c+a\widehat y_{t+1}=2+0.5(7)=5.5$$
+
+**Step 3.** For the stable mean under absolute coefficient less than one, take expectations and rearrange; a=1 invalidates this division.
+
+$$\mu=c+a\mu\Longrightarrow\mu=c/(1-a)=4$$
+
+### Solved numerical example
+
+For AR(1) with c=2, a=0.5 and last observation ten, one-step forecast is seven and two-step forecast 5.5. The stationary mean is four. An ordinary difference of [10,12,15] is [2,3], not a fitted ARIMA model by itself.
+
+### Guided teaching lab
+
+For the illustrative AR(1), intercept two plus half of last ten predicts seven. Repeating the recurrence without future observations gives 5.5. Its stable mean solves mu=2+0.5*mu, giving four. The optional independent synthetic fit uses no intercept and is not expected to reproduce those specific numbers.
+
+### Assumptions
+
+The transformed process satisfies an adequate linear dependence and innovation model. Seasonal period and sampling frequency are known. Future innovations have conditional mean zero.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+c = 2.0
+a = 0.5
+last = 10.0
+one = c + a * last
+two = c + a * one
+assert one == 7.0 and two == 5.5
+assert c / (1 - a) == 4.0
+assert [12 - 10, 15 - 12] == [2, 3]
+```
+
+```python
+import numpy as np
+level = 10.0
+forecasts = []
+for _ in range(10):
+    level = 2 + 0.5 * level
+    forecasts.append(level)
+assert abs(forecasts[-1] - 4) < 0.01
+seasonal = np.array([10.0, 20.0, 11.0, 21.0, 12.0, 22.0])
+np.testing.assert_allclose(seasonal[2:] - seasonal[:-2], [1.0, 1.0, 1.0, 1.0])
+```

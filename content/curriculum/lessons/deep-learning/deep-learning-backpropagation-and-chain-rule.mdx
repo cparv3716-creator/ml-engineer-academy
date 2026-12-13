@@ -1,142 +1,1038 @@
 ---
 id: deep-learning-backpropagation-and-chain-rule
-title: "Backpropagation: the chain rule on a computation graph"
+title: "Backpropagation and chain rule"
 status: published
 ---
 
-# Backpropagation: the chain rule on a computation graph
-
-## Introduction
-Backpropagation computes derivatives by moving backward through operations already used in a forward computation. It is an efficient application of the chain rule, not an optimizer. We study one sigmoid neuron with binary cross entropy, then connect it to automatic differentiation.
-
-## Learning objectives
-- `backprop-apply`: derive the gradient of binary cross entropy with respect to a sigmoid neuron's weight and bias.
-- Check a backward pass with finite differences and distinguish loss gradients from parameter updates.
-
-## Prerequisites
 Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`, `mathematics-partial-derivatives-and-chain-rule`, `mathematics-exponents-and-logarithms`.
 
-Python functions, NumPy, derivatives and logarithms. Labels are binary 0/1. A neuron forms a weighted input plus bias, then applies an activation. No PyTorch installation is required for the core checks.
+# Backpropagation and chain rule
 
-## Why the concept exists
-Large networks have many shared intermediate computations. Calculating each parameter derivative independently would repeat work. Reverse-mode differentiation accumulates local derivative products while reusing the forward values.
+## 1. Why a neural network needs backpropagation
 
-## Real-world motivation
-A binary classifier might predict whether a support ticket needs escalation. A raw linear score is unconstrained; sigmoid maps it to (0,1). Log loss rewards assigning high probability to the observed label and strongly penalizes confident mistakes. Good loss optimization still does not guarantee calibrated or fair predictions.
+Imagine a support-ticket classifier that predicts the probability that a ticket needs escalation. A particular ticket should be escalated, but our model assigns it a probability of only 0.5. We need to improve the prediction. Should we increase a particular weight, decrease it, or leave it unchanged? By how much? A network may have millions of parameters, so trying every possible adjustment is impractical.
 
-## Intuitive explanation
-Write each operation as a node. Starting from how much the loss changes with its final input, pass that sensitivity backward through every local operation. When several paths use the same node, add their contributions. This is bookkeeping for the multivariable chain rule.
+Backpropagation is a method for calculating how sensitive a scalar loss is to each parameter. It works backward through the operations that produced that loss, applying the chain rule and reusing intermediate results. It does not itself decide the size of a weight update. That is the optimizer's responsibility.
 
-## Detailed theory
-The forward pass computes a logit, probability and scalar loss. The backward pass computes derivatives of that loss. The optimizer uses those derivatives to change weights. Mini-batch losses usually average examples; consequently their gradient averages example gradients. Forgetting the averaging convention changes the effective learning rate.
+We will use a deliberately tiny binary classifier. The same example appears in the derivation, the code, the experiment and the numerical exercises. Once we understand the scalar case, we will extend it to batches and a two-layer network. The tiny model is a teaching demonstration, not a deployed support-ticket classifier.
 
-Automatic differentiation differentiates the implemented graph, including mistakes. It cannot tell whether the label alignment or intended objective is correct. Shape assertions and independent numerical checks remain useful. Non-differentiable operations need documented conventions; a framework's chosen derivative at a kink is not proof of ordinary differentiability there.
+### Learning objectives
 
-## Mathematical formulation
-For one scalar feature:
+By the end, you should be able to:
 
-$$z=wx+b,\quad p=\sigma(z)=\frac1{1+e^{-z}},$$
-$$L=-y\log p-(1-y)\log(1-p).$$
+- Trace a forward pass from inputs to a logit, probability and loss.
+- Explain a derivative as a local sensitivity and use the chain rule on a computation graph.
+- Derive the binary cross-entropy gradient for a sigmoid neuron, including its weight and bias gradients.
+- Calculate a simultaneous gradient-descent step and independently verify it with finite differences.
+- Extend scalar gradients to batched matrix calculations, recognizing shape and broadcasting errors.
+- Trace gradients through a hidden layer and understand why gradient contributions add when a value is reused.
+- Compare hand-written gradients with PyTorch automatic differentiation and diagnose practical training problems.
 
-The resulting gradients are $\partial L/\partial z=p-y$, $\partial L/\partial w=(p-y)x$ and $\partial L/\partial b=p-y$. A stable equivalent loss is $\log(1+e^z)-yz$, evaluated with a stable log-sum-exp routine.
+### What you need first
 
-## Explanation of every symbol
-$x$ is the scalar input, $w$ its weight, $b$ the bias, $z$ the unbounded logit, $p$ the predicted positive-class probability and $y\in\{0,1\}$ the observed label. $L$ is one example's negative log likelihood, using natural logarithms. $e$ is the exponential base. The derivatives describe local sensitivity, not the probability of an error.
+Review neural networks and forward propagation, partial derivatives and the chain rule, and exponents and logarithms. Python functions and basic NumPy arrays are helpful. If derivatives are unfamiliar, start with the local-sensitivity example in the next section. No GPU, dataset download, paid service or trained large model is needed.
 
-## Step-by-step derivation
-Differentiating sigmoid gives $dp/dz=e^{-z}/(1+e^{-z})^2=p(1-p)$. Differentiating log loss with respect to probability gives $dL/dp=-y/p+(1-y)/(1-p)$. Multiply using the chain rule:
+A suggested study route is 30 minutes on the scalar calculation, 30 on the code and numerical checks, 35 on batch and hidden-layer gradients, and 55 on exercises and the mini-project.
 
-$$\frac{dL}{dz}=\left(-\frac{y}{p}+\frac{1-y}{1-p}\right)p(1-p)=-y(1-p)+(1-y)p=p-y.$$
+## 2. Intuition: from prediction to responsibility
 
-Because $dz/dw=x$ and $dz/db=1$, another application gives the weight and bias gradients. For several inputs, $z=\sum_jw_jx_j+b$ and each weight gradient is $(p-y)x_j$. No assumption of independent features is needed for this algebra.
+Think of a recipe with several steps. Changing the amount of an ingredient changes an intermediate mixture, which changes the final taste. To work out how the ingredient affects the result, we need both how it affects the mixture and how the mixture affects the result. That is the chain rule.
 
-## Solved numerical example
-Let $x=2,w=0,b=0,y=1$. Then $z=0,p=0.5,L=\log2\approx0.6931$. The logit gradient is -0.5, weight gradient -1 and bias gradient -0.5. With learning rate 0.1, a simultaneous gradient step yields $w=0.1,b=0.05$, new logit 0.25 and probability about 0.5622. The loss falls to about 0.5759 for this one example.
+For a network, the recipe is a **computation graph**: a collection of operations connected by the values they consume and produce. The forward pass computes the values. The backward pass propagates sensitivities in the reverse direction.
 
-## Python implementation from scratch
+There are three distinct operations in training:
+
+| Operation | Question it answers | Result |
+|---|---|---|
+| Forward pass | What does the current model predict? | Activations, logits, probabilities, loss |
+| Backward pass | How would the loss change if parameters changed a little? | Gradients |
+| Optimizer step | How should parameters be adjusted now? | Updated parameters |
+
+A derivative is not a probability or a guarantee of improvement. For a differentiable function $f$ of a scalar $u$, its derivative at $u$ is the limit
+
+$$
+f'(u)=\lim_{h\to 0}\frac{f(u+h)-f(u)}{h}.
+$$
+
+Here $h$ is a small change and $f'(u)$ describes the rate of change at the current input. For example, let $f(u)=u^2$. At $u=3$, the derivative is 6. Increasing $u$ by 0.01 changes the output from 9 to 9.0601, close to the linear prediction $9+6(0.01)=9.06$. For large changes, that approximation need not be accurate.
+
+If $r=2u$ and $f=r^2$, then $df/dr=2r$ and $dr/du=2$. At $u=3$, $r=6$. The chain rule gives
+
+$$
+\frac{df}{du}=\frac{df}{dr}\frac{dr}{du}=12\cdot 2=24.
+$$
+
+The result agrees with differentiating $f(u)=4u^2$ directly. Notice how local derivatives multiply along a path. When a value feeds several paths, the contributions add; we will see that explicitly later.
+
+## 3. Forward pass: one sigmoid neuron
+
+We represent a ticket by one numerical feature $x$, such as a standardized urgency score. A weight $w$ controls its influence, and a bias $b$ moves the decision threshold. The first operation computes a real-valued score called a logit:
+
+$$
+z=wx+b.
+$$
+
+A logit can be any real number. To model a binary outcome, we map it into a probability using the sigmoid function:
+
+$$
+p=\sigma(z)=\frac{1}{1+e^{-z}}.
+$$
+
+For finite real $z$, the mathematical probability satisfies $0<p<1$. Floating-point calculations may round it to exactly zero or one for extreme scores. The model predicts label 1 at a threshold of 0.5 when $z\geq 0$. A real application would choose a threshold based on validation evidence, costs and requirements, rather than assume 0.5 is always appropriate.
+
+We compare the probability with the observed binary label using binary cross-entropy (BCE), also called binary log loss:
+
+$$
+L=-y\log p-(1-y)\log(1-p).
+$$
+
+| Symbol | Meaning | Shape in this example |
+|---|---|---|
+| $x$ | Observed numerical input | Scalar |
+| $w$ | Trainable weight | Scalar |
+| $b$ | Trainable bias | Scalar |
+| $z$ | Logit, the score before sigmoid | Scalar |
+| $\sigma$ | Sigmoid function | Scalar to scalar |
+| $p$ | Predicted probability of label 1 | Scalar |
+| $y$ | Observed label, either 0 or 1 | Scalar |
+| $L$ | Negative log likelihood of the observed label | Scalar |
+| $e$ | Base of the natural exponential | Constant |
+
+All logarithms here are natural logarithms. When $y=1$, the loss becomes $-\log p$. When $y=0$, it becomes $-\log(1-p)$. Predicting the true class confidently makes the loss small. Predicting the wrong class confidently makes it large. This is why BCE is a useful training objective for binary classification. It does not by itself guarantee good calibration, fairness, or performance on future data.
+
+## 4. Derive the gradients one operation at a time
+
+We want the partial derivatives $\partial L/\partial w$ and $\partial L/\partial b$. The input and label are held fixed. The partial derivative notation means that other independent inputs to a function are held constant while we vary one of them.
+
+### Step 1 — Differentiate the sigmoid
+
+Start with the original equation and rewrite it as a power:
+
+$$
+p=(1+e^{-z})^{-1}.
+$$
+
+The outer derivative is the derivative of a reciprocal; the inner derivative of $1+e^{-z}$ is $-e^{-z}$.
+
+$$
+\frac{dp}{dz}=-(1+e^{-z})^{-2}(-e^{-z}).
+$$
+
+The two negative signs cancel:
+
+$$
+\frac{dp}{dz}=\frac{e^{-z}}{(1+e^{-z})^2}.
+$$
+
+To express this result using the probability we already computed, notice that
+
+$$
+1-p=1-\frac{1}{1+e^{-z}}=\frac{e^{-z}}{1+e^{-z}}.
+$$
+
+Multiplying $p$ by $1-p$ reproduces the derivative above:
+
+$$
+\boxed{\frac{dp}{dz}=p(1-p)}.
+$$
+
+The sigmoid derivative is positive and reaches 0.25 at $p=0.5$. It becomes small near either probability extreme. This matters when sigmoid is used repeatedly in hidden layers.
+
+### Step 2 — Differentiate the loss with respect to probability
+
+Recall the original loss:
+
+$$
+L=-y\log p-(1-y)\log(1-p).
+$$
+
+The label $y$ is a fixed constant. The derivative of $\log p$ is $1/p$. The derivative of $\log(1-p)$ is $-1/(1-p)$ by the chain rule. Therefore,
+
+$$
+\frac{dL}{dp}=-y\frac{1}{p}-(1-y)\frac{-1}{1-p}.
+$$
+
+Collect the signs:
+
+$$
+\boxed{\frac{dL}{dp}=-\frac{y}{p}+\frac{1-y}{1-p}}.
+$$
+
+This is well defined in exact arithmetic for finite logits. Directly evaluating this expression at a rounded probability of 0 or 1 can fail numerically.
+
+### Step 3 — Pass the loss derivative through sigmoid
+
+The loss depends on $z$ through $p$. Multiply the two local derivatives:
+
+$$
+\frac{dL}{dz}=\frac{dL}{dp}\frac{dp}{dz}.
+$$
+
+Substitute the expressions from Steps 1 and 2:
+
+$$
+\frac{dL}{dz}=\left(-\frac{y}{p}+\frac{1-y}{1-p}\right)p(1-p).
+$$
+
+Distribute the product and cancel nonzero denominators:
+
+$$
+\frac{dL}{dz}=-y(1-p)+(1-y)p.
+$$
+
+Expand both terms:
+
+$$
+\frac{dL}{dz}=-y+yp+p-yp.
+$$
+
+The two $yp$ terms cancel:
+
+$$
+\boxed{\frac{dL}{dz}=p-y}.
+$$
+
+This is the prediction residual in probability space, not the derivative with respect to probability itself. If the target is 1 and $p=0.2$, the logit gradient is negative: increasing the logit locally reduces the loss. If the target is 0 and $p=0.8$, the gradient is positive: decreasing the logit locally reduces the loss.
+
+### Step 4 — Pass the gradient through the affine score
+
+For $z=wx+b$, hold $x$ fixed:
+
+$$
+\frac{\partial z}{\partial w}=x,
+\qquad
+\frac{\partial z}{\partial b}=1.
+$$
+
+The weight and bias gradients follow from two applications of the chain rule:
+
+$$
+\frac{\partial L}{\partial w}=\frac{dL}{dz}\frac{\partial z}{\partial w}=(p-y)x,
+$$
+
+$$
+\frac{\partial L}{\partial b}=\frac{dL}{dz}\frac{\partial z}{\partial b}=p-y.
+$$
+
+These are our central results. The input affects the magnitude and sign of the weight gradient. If $x=0$, this example cannot change the weight through its direct gradient, although it may still change the bias. If $x$ is negative, the sign of the weight gradient is reversed relative to the logit gradient.
+
+When there are multiple features, the score is $z=\sum_{j=1}^{d}w_jx_j+b$, where $d$ is the feature count and $j$ indexes a feature. Each weight receives $(p-y)x_j$. No assumption of independent features is required for this derivative.
+
+## 5. Worked example: forward, backward, then update
+
+Use the same example throughout the lesson: $x=2$, $w=0$, $b=0$, $y=1$. A learning rate $\eta=0.1$ will be used only in the optimizer step.
+
+### Forward pass
+
+$$
+z=0\cdot 2+0=0.
+$$
+
+$$
+p=\frac{1}{1+e^0}=\frac12=0.5.
+$$
+
+$$
+L=-1\log(0.5)-0\log(0.5)=\log 2\approx 0.693147.
+$$
+
+### Backward pass
+
+Start with sensitivity $dL/dL=1$. Then
+
+$$
+\frac{dL}{dp}=-\frac1{0.5}=-2,
+\qquad \frac{dp}{dz}=0.5(1-0.5)=0.25.
+$$
+
+$$
+\frac{dL}{dz}=(-2)(0.25)=-0.5.
+$$
+
+$$
+\frac{\partial L}{\partial w}=(-0.5)(2)=-1,
+\qquad \frac{\partial L}{\partial b}=(-0.5)(1)=-0.5.
+$$
+
+| Node | Forward value | Backward sensitivity of the loss |
+|---|---:|---:|
+| Loss $L$ | 0.693147 | 1 |
+| Probability $p$ | 0.5 | -2 |
+| Logit $z$ | 0 | -0.5 |
+| Weight $w$ | 0 | -1 |
+| Bias $b$ | 0 | -0.5 |
+
+### Optimizer step — separate from backpropagation
+
+Gradient descent subtracts the derivative times a positive learning rate. Compute both gradients using the old parameter values, then update the two parameters together:
+
+$$
+w_{\mathrm{new}}=w-\eta\frac{\partial L}{\partial w}=0-0.1(-1)=0.1.
+$$
+
+$$
+b_{\mathrm{new}}=b-\eta\frac{\partial L}{\partial b}=0-0.1(-0.5)=0.05.
+$$
+
+Recompute the forward values with the new parameters:
+
+$$
+z_{\mathrm{new}}=0.1(2)+0.05=0.25,
+$$
+
+$$
+p_{\mathrm{new}}=\frac1{1+e^{-0.25}}\approx 0.562177,
+$$
+
+$$
+L_{\mathrm{new}}=-\log(0.5621765\ldots)\approx 0.575939.
+$$
+
+**Result:** the loss decreases from approximately 0.693147 to 0.575939 for this particular example and step. The true label is 1, so increasing its assigned probability is the expected direction. A reduction on a single example does not establish generalization, and not every arbitrarily large gradient step decreases loss.
+
+## 6. Implementation A — pure Python from scratch
+
+This cell needs only Python's standard library. It computes the forward pass, the analytical gradient and one simultaneous update. It also evaluates the loss in logit space, which avoids taking the logarithm of a probability rounded to zero.
+
+For stability, evaluate the identity
+
+$$
+L=\log(1+e^z)-yz=\max(0,z)-yz+\log(1+e^{-|z|}).
+$$
+
+Why is this the same BCE? Since $\log p=-\log(1+e^{-z})$ and $\log(1-p)=-\log(1+e^z)$, substitution gives
+
+$$
+L=y\log(1+e^{-z})+(1-y)\log(1+e^z).
+$$
+
+Use $\log(1+e^{-z})=\log(1+e^z)-z$ to obtain $\log(1+e^z)-yz$. For $z\geq 0$, factor $e^z$ out of $1+e^z$; for $z<0$, leave it unchanged. Both branches yield the stable expression above. Its exponential argument is never positive. The equality is mathematical; the stable implementation avoids overflow and many cancellation problems for finite inputs.
+
 ```python
 import math
-x, w, b, y = 2., 0., 0., 1.
-p = 1 / (1+math.exp(-(w*x+b)))
-dw, db = (p-y)*x, p-y
-assert (p,dw,db) == (0.5,-1.,-0.5)
-w, b = w-0.1*dw, b-0.1*db
-assert abs((w*x+b)-0.25) < 1e-12
+
+def sigmoid(z):
+    if z >= 0:
+        return 1 / (1 + math.exp(-z))
+    ez = math.exp(z)
+    return ez / (1 + ez)
+
+def bce_from_logit(z, y):
+    return max(0.0, z) - y * z + math.log1p(math.exp(-abs(z)))
+
+x, w, b, y = 2.0, 0.0, 0.0, 1.0
+rate = 0.1
+z = w * x + b
+p = sigmoid(z)
+loss = bce_from_logit(z, y)
+dz = p - y
+dw, db = dz * x, dz
+print(f"z={z:.2f}, p={p:.6f}, loss={loss:.6f}")
+print(f"dz={dz:.2f}, dw={dw:.2f}, db={db:.2f}")
+w, b = w - rate * dw, b - rate * db
+new_z = w * x + b
+print(f"w={w:.2f}, b={b:.2f}, z_new={new_z:.2f}")
+print(f"p_new={sigmoid(new_z):.6f}, loss_new={bce_from_logit(new_z, y):.6f}")
+print(f"extreme wrong logit loss={bce_from_logit(1000.0, 0.0):.1f}")
 ```
 
-## NumPy implementation
+Expected output:
+
+- `z=0.00, p=0.500000, loss=0.693147`
+- `dz=-0.50, dw=-1.00, db=-0.50`
+- `w=0.10, b=0.05, z_new=0.25`
+- `p_new=0.562177, loss_new=0.575939`
+- `extreme wrong logit loss=1000.0`
+
+The two branches in `sigmoid` prevent a large positive exponential. `log1p` accurately computes the logarithm of one plus a small number. `dz` is the derivative we derived, not the new logit. The tuple assignment uses both old parameter values and old gradients before changing them. The last line shows that a badly wrong confident prediction can still have a finite loss.
+
+Try changing `y` to 0, then change `x` to 0. The former reverses the gradient signs at zero logit; the latter makes the weight gradient zero. A naive formula using `math.log(1 - sigmoid(1000))` can fail because the sigmoid rounds to 1. Do not fix that by silently ignoring such examples.
+
+## 7. Implementation B — NumPy and an independent numerical check
+
+How can we know that our derivative is correct if the loss function is complicated? Approximate each partial derivative using two nearby forward evaluations. For a scalar parameter $\theta$, the central difference is
+
+$$
+g_{\mathrm{num}}(\theta)=\frac{L(\theta+h)-L(\theta-h)}{2h}.
+$$
+
+Here $h$ is a small positive perturbation, not the learning rate. All other parameters stay fixed. For a smooth loss this approximates the derivative; an excessively small $h$ can cause floating-point cancellation, while a large $h$ introduces approximation error. Try several reasonable values before diagnosing a failed check.
+
+This standalone CPU cell uses NumPy and checks both weights and bias. `np.logaddexp(0, z)` computes the softplus term stably. The analytical result is computed separately rather than inferred from the finite difference.
+
 ```python
 import numpy as np
-x, y = 2., 1.
+
+x, y = 2.0, 1.0
+params = np.array([0.0, 0.0], dtype=np.float64)
+
 def loss(v):
-    z = v[0]*x+v[1]
-    return np.logaddexp(0,z)-y*z
-v = np.array([0.,0.]); h = 1e-5
-numeric = np.array([(loss(v+h*np.eye(2)[j])-loss(v-h*np.eye(2)[j]))/(2*h) for j in range(2)])
-np.testing.assert_allclose(numeric,[-1.,-0.5],rtol=1e-8)
-assert loss(np.array([0.1,0.05])) < loss(v)
-assert np.isfinite(np.logaddexp(0,1000.))
+    w, b = v
+    z = w * x + b
+    return np.logaddexp(0.0, z) - y * z
+
+z = params[0] * x + params[1]
+p = np.exp(-np.logaddexp(0.0, -z))
+analytical = np.array([(p - y) * x, p - y])
+h = 1e-5
+numeric = np.empty_like(params)
+for j in range(params.size):
+    offset = np.zeros_like(params)
+    offset[j] = h
+    numeric[j] = (loss(params + offset) - loss(params - offset)) / (2 * h)
+
+print("analytical:", analytical)
+print("numerical:", numeric.round(8))
+print("match:", np.allclose(analytical, numeric, atol=1e-8, rtol=1e-8))
+print("finite extreme softplus:", np.isfinite(np.logaddexp(0.0, 1000.0)))
 ```
 
-## Professional library implementation
-This runnable SciPy example uses a stable sigmoid implementation. In PyTorch, the corresponding production training primitive is `torch.nn.BCEWithLogitsLoss`: supply logits directly, not a precomputed sigmoid. PyTorch's `backward()` accumulates gradients; reset them intentionally before a new optimization step. The framework-specific lab remains planned.
+Expected output: analytical and numerical gradients are both `[-1.  -0.5]` (spacing may differ); `match: True`; `finite extreme softplus: True`.
+
+The parameter vector is ordered as weight, bias. `offset` changes only the current coordinate, so the two loss calls estimate one partial derivative. The central-difference estimate is independent of the formula $p-y$. Use `float64` for such checks when possible. In real networks it is expensive to check every parameter this way; choose small fixtures or a sample of coordinates. Finite differences are not normally used as the training algorithm.
+
+Practical modifications: set `y = 0.0` or set `params = np.array([0.3, -0.1])`. Both analytical and numerical gradients should still agree within the stated tolerance for this small smooth example. At a ReLU kink, ordinary differentiability fails, so a finite difference and a framework-selected derivative can legitimately disagree.
+
+## 8. Implementation C — professional automatic differentiation with PyTorch
+
+The framework builds a graph of operations performed on tensors. Calling `backward()` on a scalar loss accumulates its gradients in leaf tensors that require gradients. The optimizer can then use those gradients. This is the same chain rule, applied automatically.
+
+**Optional dependency:** native Python with a compatible CPU installation of PyTorch. No GPU or external model is required. The current browser Python playground does not provide native PyTorch; run this example in a local environment that has it installed. The following cell uses one parameterized neuron, not a large-model training job.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+
+x = torch.tensor(2.0, dtype=torch.float64)
+y = torch.tensor(1.0, dtype=torch.float64)
+w = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
+b = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
+optimizer = torch.optim.SGD([w, b], lr=0.1)
+criterion = torch.nn.BCEWithLogitsLoss()
+
+optimizer.zero_grad()
+z = w * x + b
+loss = criterion(z, y)
+loss.backward()
+print(f"loss={loss.item():.6f}, dw={w.grad.item():.2f}, db={b.grad.item():.2f}")
+optimizer.step()
+with torch.no_grad():
+    new_z = w * x + b
+    print(f"w={w.item():.2f}, b={b.item():.2f}")
+    print(f"p_new={torch.sigmoid(new_z).item():.6f}, loss_new={criterion(new_z, y).item():.6f}")
+```
+
+Expected output:
+
+- `loss=0.693147, dw=-1.00, db=-0.50`
+- `w=0.10, b=0.05`
+- `p_new=0.562177, loss_new=0.575939`
+
+`requires_grad=True` asks PyTorch to track operations needed to differentiate the trainable tensors. `BCEWithLogitsLoss` expects raw logits and floating-point targets of matching shape; it incorporates the stable sigmoid/log-loss calculation. Applying sigmoid before this loss changes the objective incorrectly. `backward()` populates `.grad`; `optimizer.step()` applies the update. `zero_grad()` is necessary before a new independent step because gradients accumulate by default. The `no_grad` block evaluates new values without building a gradient graph.
+
+For a second numerical reference, SciPy also provides `scipy.special.expit`, a stable sigmoid primitive. Its values at logits -1000, 0 and 1000 round to 0, 0.5 and 1 in double precision. SciPy is optional; it is not required by any cell in this lesson.
+
+For a practical modification, use the other binary label and verify the signs. Try calculating the same loss on a batch after the next section. If a tensor has no recorded gradient, check whether it is a trainable leaf, whether the path was detached or converted to a Python number prematurely, and whether gradient recording was disabled.
+
+## 9. Visualize the computation and the loss
+
+A computation graph makes direction and sensitivity visible. In the forward direction the graph consumes input, weight and bias; the reverse pass uses the local derivatives. The following diagram labels the worked example's actual values. It is a static diagram; the interactive experiment below allows parameters to change.
+
+```text
+Forward: values
+x=2, w=0 --> [multiply] --> wx=0 --> [add b=0] --> z=0
+                                                     |
+                                                  sigmoid
+                                                     |
+                                                   p=0.5
+                                                     |
+                                                  BCE(y=1)
+                                                     |
+                                                  L=0.693147
+
+Backward: sensitivities
+L (1) --> p (-2) --> z (-0.5) --> wx (-0.5) --> w (-1)
+                           |
+                           +--> b (-0.5)
+```
+
+The reverse arrows in the second half show the order of gradient propagation, not another forward computation. Multiplication also has a derivative with respect to input $x$ (here it is $w=0$); the feature is held fixed in this training step.
+
+### Plot a local descent direction
+
+We now fix $x=2$, $b=0$, $y=1$ and vary only $w$. This is a **one-dimensional slice** of the loss surface, not the two-parameter update in Section 5. The curve is the stable BCE, and its tangent at zero has slope -1. The weight-only step from zero to 0.1 moves to a lower point on the curve.
+
+This example requires NumPy and Matplotlib; in the supported browser runtime the figure is rendered from the actual cell output. On a local machine use an interactive Matplotlib backend or a notebook.
 
 ```python
-from scipy.special import expit
 import numpy as np
-z = np.array([-1000.,0.,1000.])
-p = expit(z)
-np.testing.assert_allclose(p,[0.,0.5,1.])
-assert abs(expit(0.25)-0.5621765008857981) < 1e-12
+import matplotlib.pyplot as plt
+
+weights = np.linspace(-1.5, 1.5, 301)
+losses = np.logaddexp(0.0, -2 * weights)
+old_w, new_w = 0.0, 0.1
+old_loss = np.logaddexp(0.0, -2 * old_w)
+new_loss = np.logaddexp(0.0, -2 * new_w)
+local_w = np.linspace(-0.35, 0.35, 50)
+plt.figure(figsize=(7, 4))
+plt.plot(weights, losses, label="BCE with bias fixed")
+plt.plot(local_w, old_loss - local_w, "--", label="Tangent at w=0")
+plt.scatter([old_w, new_w], [old_loss, new_loss], zorder=3)
+plt.annotate("Before", (old_w, old_loss), xytext=(-0.65, 0.9), arrowprops=dict(arrowstyle="->"))
+plt.annotate("Weight-only step", (new_w, new_loss), xytext=(0.35, 0.95), arrowprops=dict(arrowstyle="->"))
+plt.xlabel("Weight w (bias fixed at 0)")
+plt.ylabel("Binary cross-entropy")
+plt.title("A local gradient predicts the descent direction")
+plt.grid(alpha=0.25)
+plt.legend()
+plt.tight_layout()
+print(f"weight-only loss: {old_loss:.6f} -> {new_loss:.6f}")
+plt.show()
 ```
 
-## Output interpretation
-Assertions verify the manually derived gradients, the reduction in one-example loss and finite stable computation. They do not train a useful classifier. A single neuron yields a linear decision boundary in its input representation; adding nonlinear hidden layers increases expressiveness.
+Expected output: `weight-only loss: 0.693147 -> 0.598139`, plus a decreasing loss curve, a tangent of slope -1 at zero, and the two marked points. The weight-only loss differs from 0.575939 because the bias was held at zero. Near zero, the tangent approximates the curve; farther away the curve bends. This is why a gradient describes local change rather than an exact prediction of an arbitrary update.
 
-## Visualization
-```text
-x,w ─→ multiply ─→ +b ─→ z ─→ sigmoid ─→ p ─→ log loss ─→ L
-       ← gradient ←       ← p-y ← chain rule ←         ← 1
+### Interactive single-neuron experiment
+
+In the registered single-neuron lab, start with feature 2, weight 0, bias 0 and label 1. Predict the probability and gradients before checking the displayed result. Train one step at learning rate 0.1 and compare to Section 5. Change the label to 0 and reason about the sign of each gradient. Set the input to 0 and observe why only the bias can change directly. Use larger positive and negative logits to investigate the behavior of the probability and loss. This is a calculated teaching model, not a full neural-network trainer.
+
+## 10. Extend to many features and batches
+
+A production model usually processes many examples in a batch. Let $B$ denote a positive batch size, $d$ the positive number of features, $X$ the feature matrix, $w$ the vector of weights, and $b$ a scalar bias. Row $i$ contains the features of example $i$. Use a one-dimensional target vector $y$ and one-dimensional logits $z$.
+
+| Tensor | Shape | Meaning |
+|---|---|---|
+| $X$ | $(B,d)$ | Feature rows |
+| $w$ | $(d,)$ | One weight per feature |
+| $b$ | Scalar | Bias shared by every row |
+| $z,p,y$ | $(B,)$ | Logits, probabilities and binary labels |
+| $r$ | $(B,)$ | Probability residuals $p-y$ |
+| $\nabla_w J$ | $(d,)$ | Gradient for the weights |
+| $\partial J/\partial b$ | Scalar | Gradient for shared bias |
+
+The forward equations are $z=Xw+b$ and $p=\sigma(z)$ elementwise. For example $i$, $z_i=\sum_{j=1}^d X_{ij}w_j+b$. Use the mean loss $J$, with $L_i$ denoting BCE for row $i$:
+
+$$
+J=\frac1B\sum_{i=1}^B L_i.
+$$
+
+The derivative of a finite sum is the sum of derivatives. Since each row uses the same parameter $w_j$,
+
+$$
+\frac{\partial J}{\partial w_j}=\frac1B\sum_{i=1}^B\frac{\partial L_i}{\partial w_j}.
+$$
+
+Substitute the scalar result into each term:
+
+$$
+\frac{\partial J}{\partial w_j}=\frac1B\sum_{i=1}^B(p_i-y_i)X_{ij}.
+$$
+
+Stacking all feature-coordinate derivatives gives the vector form. For the bias, each example contributes its own logit gradient because $\partial z_i/\partial b=1$:
+
+$$
+\boxed{\nabla_w J=\frac{X^T(p-y)}{B},\qquad \frac{\partial J}{\partial b}=\frac1B\sum_{i=1}^B(p_i-y_i)}.
+$$
+
+The matrix product has shape $(d,B)$ times $(B,)$, yielding $(d,)$. This matches the weight shape. With a summed loss instead, the factor $1/B$ would disappear; that changes the effective update size unless the optimizer compensates. A batch of size zero has no mean and must be rejected or handled outside this equation.
+
+### Work a two-row, two-feature example
+
+Let
+
+$$
+X=\begin{bmatrix}2&1\\-1&3\end{bmatrix},\qquad w=\begin{bmatrix}0\\0\end{bmatrix},\qquad b=0,\qquad y=\begin{bmatrix}1\\0\end{bmatrix}.
+$$
+
+Both logits are zero; both probabilities are 0.5. The residual vector is $r=(-0.5,0.5)^T$. Multiply and divide by the batch size:
+
+$$
+X^Tr=\begin{bmatrix}2&-1\\1&3\end{bmatrix}\begin{bmatrix}-0.5\\0.5\end{bmatrix}=\begin{bmatrix}-1.5\\1.0\end{bmatrix}.
+$$
+
+$$
+\nabla_w J=\begin{bmatrix}-0.75\\0.5\end{bmatrix},\qquad \frac{\partial J}{\partial b}=\frac{-0.5+0.5}{2}=0.
+$$
+
+At learning rate 0.1 the new weights are $(0.075,-0.05)^T$ and the bias stays zero. Notice how individual contributions can cancel even while other gradients remain nonzero. Zero bias gradient does not mean the entire model has learned.
+
+### Batched NumPy implementation
+
+This example computes the same batch from scratch using NumPy vector operations, prints shapes, and compares the mean loss before and after the update. The shape guard prevents a common broadcasting bug: a target of shape $(B,1)$ subtracted from a prediction of shape $(B,)$ would create a $(B,B)$ array rather than pair corresponding examples.
+
+```python
+import numpy as np
+
+X = np.array([[2.0, 1.0], [-1.0, 3.0]])
+y = np.array([1.0, 0.0])
+w = np.zeros(2)
+b = 0.0
+B = X.shape[0]
+z = X @ w + b
+p = np.exp(-np.logaddexp(0.0, -z))
+if y.shape != z.shape:
+    raise ValueError("Targets and logits must have the same shape")
+r = p - y
+dw = X.T @ r / B
+db = r.mean()
+old_loss = np.mean(np.logaddexp(0.0, z) - y * z)
+w, b = w - 0.1 * dw, b - 0.1 * db
+new_z = X @ w + b
+new_loss = np.mean(np.logaddexp(0.0, new_z) - y * new_z)
+print("shapes:", X.shape, z.shape, dw.shape)
+print("dw:", dw, "db:", db)
+print("updated weights:", w, "bias:", b)
+print(f"mean loss: {old_loss:.6f} -> {new_loss:.6f}")
 ```
-Write local derivatives above each arrow, multiply along a path, and add at shared nodes. An optimizer update is a separate operation after this backward pass.
 
-## Practical implications
-Use stable loss primitives, check dimensions and dtype, and debug by deliberately overfitting a tiny batch. Track training and validation losses separately. Large gradients can require investigation of scaling or clipping; tiny gradients may arise from saturation or architecture choices.
+Expected output: shapes `(2, 2) (2,) (2,)`; weight gradient `[-0.75  0.5 ]`; bias gradient `0.0`; updated weights `[ 0.075 -0.05 ]`; updated bias `0.0`. The mean loss changes from 0.693147 to 0.615679. `X.T @ r` adds the contribution from all rows for each feature; `r.mean()` averages contributions for the shared bias. Try reshaping `y` to `(2, 1)` before the forward pass. The explicit guard should reject it rather than silently optimize the wrong objective.
 
-## Assumptions
-The binary labels and sigmoid likelihood match the task. Ordinary derivative calculations assume finite logits; exact probabilities 0/1 can make a naive logarithmic implementation fail. The stable logit form avoids explicit log(0) for finite inputs.
+## 11. Backpropagation through a hidden layer
 
-## Advantages
-Reusing intermediate values makes reverse-mode differentiation efficient for a scalar loss with many parameters. The derived $p-y$ residual is compact and easy to check.
+The single-neuron calculation has only one trainable transformation. A deeper network must also determine how an early weight affects later activations. Consider a tiny network with a scalar input, one sigmoid hidden unit and one sigmoid output. It is intentionally small so that every derivative can be checked by hand.
 
-## Limitations
-Backpropagation stores or recomputes forward activations, uses memory, and provides local gradients rather than global optimization guarantees. Saturation, nonconvexity and poor data can still impede learning.
+Define hidden parameters $u,a$, output parameters $v,c$, hidden logit $s$, hidden activation $h$, output logit $z$, probability $p$ and BCE loss $L$:
 
-## Common mistakes
-Applying sigmoid twice before a logits-based loss, failing to reset accumulated gradients, mixing label shapes and forgetting batch averaging all alter the implemented objective or update. Derivative checks should avoid non-smooth points unless testing a stated convention.
+$$
+s=ux+a,\qquad h=\sigma(s),\qquad z=vh+c,\qquad p=\sigma(z).
+$$
 
-## Comparison with alternatives
-Finite differences independently approximate gradients but require many loss evaluations. Forward-mode differentiation is useful for few inputs and many outputs; reverse mode suits many parameters and a scalar loss. Neither is the same as symbolic differentiation.
+The output residual is $\delta_z=dL/dz=p-y$. The chain rule for the output parameters gives
 
-## Coding exercises
-`backprop-coding` (intermediate): repeat the hand and numerical gradient check for y=0. Answer: at zero logits the logit gradient becomes 0.5, weight gradient 1 and bias gradient 0.5. A descent step decreases the logit.
+$$
+\frac{\partial L}{\partial v}=\delta_z h,\qquad \frac{\partial L}{\partial c}=\delta_z.
+$$
 
-## Mathematical exercises
-`backprop-math` (advanced): derive the average weight gradient for n examples. Answer: linearity of differentiation gives $(1/n)\sum_i(p_i-y_i)x_i$. The bias gradient is the same sum without $x_i$.
+To get the loss sensitivity of the hidden activation, use $\partial z/\partial h=v$:
 
-## Quiz with answer explanations
-`backprop-quiz`: is backpropagation an optimizer? A: yes; B: no. Answer B. It computes derivatives; SGD or Adam uses them to update parameters according to a separate rule.
+$$
+\frac{\partial L}{\partial h}=\delta_z v.
+$$
 
-## Real-world mini-project
-Implement a NumPy binary classifier with mini-batch logit loss and finite-difference checks on a tiny clearly labeled synthetic problem. Deliver gradient tests, loss curves, held-out evaluation and a description of where a linear boundary fails. Do not present synthetic scores as real-world performance.
+Now pass this through the hidden sigmoid. Its derivative is $h(1-h)$, so the hidden logit sensitivity is
 
-## Interview questions
-Why do gradient contributions add at a reused node? Answer: the total derivative sums sensitivity along every path by the multivariable chain rule; dropping one path gives an incomplete derivative.
+$$
+\delta_s=\frac{\partial L}{\partial s}=\delta_z v h(1-h).
+$$
 
-## Revision summary
-Forward values define a graph. The backward pass applies local chain rules and accumulates contributions. Stable logits-based loss and independent checks make the computation more reliable.
+Finally, since $s=ux+a$,
+
+$$
+\frac{\partial L}{\partial u}=\delta_s x,\qquad \frac{\partial L}{\partial a}=\delta_s.
+$$
+
+### Numerical hidden-layer calculation
+
+Set $x=2$, $u=0$, $a=0$, $v=2$, $c=-1$, $y=1$. The forward computation is
+
+$$
+s=0,\quad h=0.5,\quad z=2(0.5)-1=0,\quad p=0.5.
+$$
+
+Thus $\delta_z=-0.5$. The output weight and bias gradients are
+
+$$
+\frac{\partial L}{\partial v}=(-0.5)(0.5)=-0.25,\qquad \frac{\partial L}{\partial c}=-0.5.
+$$
+
+The hidden activation receives $(-0.5)(2)=-1$, and the hidden logit receives
+
+$$
+\delta_s=(-1)(0.5)(0.5)=-0.25.
+$$
+
+Therefore
+
+$$
+\boxed{\frac{\partial L}{\partial u}=-0.5,\qquad \frac{\partial L}{\partial a}=-0.25}.
+$$
+
+This is the crucial mechanism in a deep network: the early weight receives a gradient even though it does not connect directly to the loss. Calculate all four derivatives from the same forward graph before any parameter update. Updating $v$ before computing the hidden gradient would mix two different model states.
+
+For a single example with row-vector convention, generalize to a hidden width $H$, input width $d$, and output width $C$ (one logit for binary BCE). The weights $W_1$ and $W_2$ have shapes $(d,H)$ and $(H,C)$; row vectors $s,h$ have width $H$ and output logits $z$ have width $C$. If $\delta_z$ is a row of derivatives with respect to logits, then $\delta_s=(\delta_z W_2^T)\odot\sigma'(s)$, where $\odot$ means elementwise multiplication. The product has width $H$, exactly the shape needed by the hidden layer. The choice of output loss determines $\delta_z$; do not blindly use the sigmoid-BCE residual for every task.
+
+### Why gradients add at shared nodes
+
+Suppose a scalar $q$ is reused in two branches, $f(q)=q^2+3q$. At $q=2$, the derivative through the square is $2q=4$, and through the linear term it is 3. The total is 7. Omitting either path gives the wrong result. In a batched model, a shared bias similarly receives contributions from all examples. In an architecture with residual connections or reused parameters, reverse-mode differentiation must accumulate every path that contributes to the loss.
+
+## 12. Engineering implications and common failure modes
+
+A modern autodiff system records the operations of the forward computation and executes vector-Jacobian products in reverse order. A Jacobian is the matrix of partial derivatives of an operation's outputs with respect to its inputs. Multiplying a vector of incoming sensitivities by the relevant Jacobian sends sensitivities to the operation's inputs. Reverse mode is especially effective for a scalar loss and many parameters. Forward-mode differentiation is often useful for few input directions and many outputs. Symbolic differentiation produces an expression; numerical differences approximate derivatives; autodiff evaluates derivatives of the implemented graph. These are different tools.
+
+The backward pass needs intermediate values, such as the sigmoid activation. Storing them consumes memory; gradient checkpointing can trade extra recomputation for memory savings. The algorithm yields local gradients, not a global optimum. Repeated multiplication by small derivatives can cause vanishing gradients; repeated products with large operator norms can cause exploding gradients. In the hidden sigmoid example, each derivative is at most 0.25. Under bounded downstream weights, repeated small factors can make earlier learning signals very weak. Weight scaling, suitable activations, normalization, residual connections and sometimes gradient clipping help, depending on the diagnosis. They are not universal guarantees.
+
+| Symptom | Possible cause | Diagnostic action |
+|---|---|---|
+| Loss becomes `inf` or `nan` | Unstable exponent or logarithm; invalid values | Inspect logits, labels and finite values; use a fused logits loss |
+| Weights never change | Detached graph, zero gradient, frozen parameters | Inspect trainable parameters and gradients; test a tiny known example |
+| Update magnitude grows with batch size | Sum/mean reduction mismatch | Compare batch-size-one and repeated-example gradients |
+| Gradients appear too large | Accumulation without resetting, scaling or exploding gradients | Reset before independent steps; log norms and inspect input scales |
+| Unexpected gradient shape | Accidental broadcasting or transposition | Print shapes and match parameter gradient shapes exactly |
+| Autograd check fails at a kink | Non-differentiability or numerical step size | Check a smooth point, or test the documented derivative convention |
+| Training loss falls but validation worsens | Overfitting, data leakage, distribution shift | Verify splits, validation protocol and metrics; do not assume a derivative bug |
+
+Prefer stable loss primitives, consistent target encoding, floating-point dtypes and a small reproducible fixture. Backpropagation differentiates the graph that was implemented, even if the graph contains a wrong loss or a mislabeled target. A mathematically correct gradient is necessary for gradient-based optimization, not sufficient for a good model.
+
+## 13. Practice: attempt first, then read the solutions
+
+### Exercise 1 — Conceptual distinction
+
+A learner calls `loss.backward()` and expects the model's predictions to change immediately. Is that correct? Explain the role of the optimizer.
+
+**Hint:** distinguish a derivative from a new parameter value.
+
+**Solution:** backward computes and accumulates gradients for the current graph. It normally leaves the parameter values unchanged. The optimizer reads the gradients and updates the parameters using its own rule. Predictions change only after changing inputs, parameters, model state or computation. Reset gradients before an independent new step unless intentional accumulation is part of the design.
+
+### Exercise 2 — The opposite label
+
+Use $x=2$, $w=b=0$, $y=0$, $\eta=0.1$. Calculate $p$, $dL/dz$, both parameter gradients, the new logit and the new loss.
+
+**Hint:** when $y=0$, the residual is $p$ rather than $p-1$.
+
+**Solution:** $z=0$ and $p=0.5$. The logit gradient is $0.5-0=0.5$. The weight gradient is $0.5(2)=1$ and the bias gradient is $0.5$. The updates are $w_{\mathrm{new}}=0-0.1(1)=-0.1$ and $b_{\mathrm{new}}=0-0.1(0.5)=-0.05$. Thus $z_{\mathrm{new}}=-0.25$, $p_{\mathrm{new}}\approx0.437823$ and $L_{\mathrm{new}}=-\log(1-0.4378235\ldots)\approx0.575939$. The model moves toward the true label zero.
+
+### Exercise 3 — Gradient check away from zero
+
+Modify the finite-difference implementation to use $x=2$, $w=0.3$, $b=-0.1$, $y=1$. Compute the gradient by hand and compare it with the numerical estimate.
+
+**Hint:** first calculate $z=0.5$. Substitute $p=\sigma(0.5)$ into the residual.
+
+**Solution:** $p\approx0.622459$, so $p-y\approx-0.377541$. The weight gradient is approximately $-0.755081$ and the bias gradient is approximately $-0.377541$. Use the same finite-difference cell, replacing its parameter vector with `[0.3, -0.1]`. Both estimates should agree to the specified tolerance; rounded output is `[-0.75508134 -0.37754067]`. Do not compare the gradients with the zero-parameter answers.
+
+### Exercise 4 — Derive mean-batch gradients
+
+For $n$ examples, prove that the average weight gradient of a scalar-input neuron is $(1/n)\sum_i(p_i-y_i)x_i$. Calculate it for $x_1=2$, $x_2=-1$, labels 1 and 0 and zero initial weight and bias.
+
+**Hint:** differentiate the finite sum defining mean loss and use the single-example derivative.
+
+**Solution:** write $J=n^{-1}\sum_i L_i$. Differentiation is linear, so
+
+$$
+\frac{\partial J}{\partial w}=\frac1n\sum_i\frac{\partial L_i}{\partial w}=\frac1n\sum_i(p_i-y_i)x_i.
+$$
+
+Both probabilities equal 0.5. The two contributions are $(-0.5)(2)=-1$ and $(0.5)(-1)=-0.5$. Their mean is $-0.75$. The mean bias gradient is $(-0.5+0.5)/2=0$. Thus a step of size 0.1 gives weight 0.075 and bias 0. The input shape here is $(2,1)$; the weight gradient has one element, and the bias is scalar.
+
+### Exercise 5 — Debug a shape error
+
+Your logits have shape `(32,)`, while your target has shape `(32, 1)`. You subtract target from probability using NumPy and get shape `(32, 32)`. What went wrong, and how should it be repaired?
+
+**Hint:** NumPy aligns dimensions from the right; a singleton dimension may expand.
+
+**Solution:** the probability behaves like shape `(1, 32)` when paired with `(32, 1)`. Both dimensions expand to 32, creating all pairwise differences. Choose one representation consistently. For example, when the targets are known to contain one label per row, use `y = y.reshape(32)` and verify `p.shape == y.shape` before the subtraction. Alternatively keep both as `(32, 1)` and use a compatible matrix formulation. A reshape is not a remedy for incorrectly ordered labels; verify row alignment separately.
+
+### Exercise 6 — Hidden-layer chain rule and shared paths
+
+In Section 11, change only $v$ from 2 to 0 and $c$ from -1 to 0. The output logit is still zero. What happens to the hidden gradients? Separately, differentiate $f(q)=q^2+3q$ at $q=2$ by summing path contributions.
+
+**Hint:** look for the factor $v$ in the hidden sensitivity.
+
+**Solution:** $p=0.5$, $\delta_z=-0.5$, but $\delta_s=(-0.5)(0)(0.25)=0$. Both hidden parameter gradients are zero at this point. The output weight gradient remains $(-0.5)(0.5)=-0.25$, so a subsequent step can open a learning path into the hidden layer. For the shared-node example, the two derivatives are 4 and 3, and their sum is 7. Neither result implies that all zero initializations are safe for multi-unit networks.
+
+### Exercise 7 — Interview reasoning
+
+Why is reverse-mode differentiation efficient for a large model with one scalar loss? When might numerical gradients still be useful?
+
+**Hint:** compare the number of forward evaluations needed for $P$ parameters with reusing intermediate operations.
+
+**Solution:** coordinate-wise central differences need approximately $2P$ forward evaluations to estimate all $P$ derivatives. Reverse mode computes the scalar loss and traverses its graph once in reverse, reusing intermediate values and applying local vector-Jacobian products. Actual runtime and storage depend on the operations, graph and implementation, but the method avoids a separate full forward pass per parameter. Numerical differences remain valuable for small independent gradient checks of custom differentiable operations.
+
+## 14. Applied mini-project: train and inspect a tiny binary classifier
+
+**Task:** train a batch logistic neuron on a deterministic, synthetic, linearly separable two-feature dataset. Use a separate held-out set that is never used to update the weights. Track the mean training BCE, held-out BCE and held-out classification accuracy. Plotting the loss trajectory is an optional extension. This demonstrates the mechanics of backpropagation and gradient descent; it is not a realistic benchmark.
+
+**Hint:** use the batch equations, compute the gradient on the training set only, and report metrics on both sets at fixed checkpoints. Use the numerically stable logit loss and check the initial analytical gradient against finite differences.
+
+### Complete reference solution (NumPy, CPU)
+
+```python
+import numpy as np
+
+X_train = np.array([[-2., -1.], [-1., -2.], [1., 2.], [2., 1.]])
+y_train = np.array([0., 0., 1., 1.])
+X_test = np.array([[-1., -1.], [1., 1.], [-2., 0.], [0., 2.]])
+y_test = np.array([0., 1., 0., 1.])
+w = np.zeros(2)
+b = 0.0
+rate = 0.2
+
+def predict_prob(z):
+    return np.exp(-np.logaddexp(0.0, -z))
+
+def mean_loss(X, y, w, b):
+    z = X @ w + b
+    return np.mean(np.logaddexp(0.0, z) - y * z)
+
+def gradients(X, y, w, b):
+    r = predict_prob(X @ w + b) - y
+    return X.T @ r / len(y), r.mean()
+
+dw, db = gradients(X_train, y_train, w, b)
+h = 1e-5
+numeric = []
+for j in range(w.size):
+    offset = np.zeros_like(w)
+    offset[j] = h
+    numeric.append((mean_loss(X_train, y_train, w + offset, b) - mean_loss(X_train, y_train, w - offset, b)) / (2 * h))
+numeric.append((mean_loss(X_train, y_train, w, b + h) - mean_loss(X_train, y_train, w, b - h)) / (2 * h))
+print("initial gradient check:", np.allclose(np.append(dw, db), numeric, atol=1e-8))
+for step in range(51):
+    if step in (0, 1, 10, 50):
+        train_loss = mean_loss(X_train, y_train, w, b)
+        test_loss = mean_loss(X_test, y_test, w, b)
+        accuracy = np.mean((X_test @ w + b >= 0) == y_test)
+        print(f"step {step:2d}: train={train_loss:.6f}, test={test_loss:.6f}, accuracy={accuracy:.2f}")
+    if step < 50:
+        dw, db = gradients(X_train, y_train, w, b)
+        w, b = w - rate * dw, b - rate * db
+rounded_bias = round(float(b), 6)
+display_bias = 0.0 if rounded_bias == 0.0 else rounded_bias
+print("weights:", w.round(6), "bias:", display_bias)
+```
+
+Expected behavior: the initial gradient check prints `True`; the first training and held-out losses both equal approximately 0.693147, with accuracy 0.50 under the stated threshold. By the first update, held-out accuracy is 1.00 for this deliberately easy fixture. Both losses then decrease at the displayed checkpoints.
+
+| Step | Training BCE | Held-out BCE | Held-out accuracy |
+|---:|---:|---:|---:|
+| 0 | 0.693147 | 0.693147 | 0.50 |
+| 1 | 0.493249 | 0.554355 | 1.00 |
+| 10 | 0.110147 | 0.213864 | 1.00 |
+| 50 | 0.022644 | 0.077559 | 1.00 |
+
+Final printed weights are approximately `[1.258846 1.258846]`, with bias 0.0. The weights are equal because the training features and labels are symmetric under exchanging the two feature columns, and the bias remains approximately zero due to sign symmetry.
+
+The loop runs exactly 50 parameter updates: metrics at step zero precede any update, and metrics at step 50 follow the final update. The held-out data appear only in metric computations. To plot the trajectory, store the training and test losses at each step, then plot them against the step number with Matplotlib. On this separable fixture, the unregularized loss can keep approaching zero as the weights grow; this is not evidence of a finite optimal weight vector or strong real-world performance.
+
+**Extension with solution:** use the four Boolean XOR inputs, with positive labels at `(0, 1)` and `(1, 0)`. A single linear decision boundary cannot separate those labels: the two positive inputs would require $w_1+b>0$ and $w_2+b>0$ for strict separation, while `(0, 0)` requires $b<0$ and `(1, 1)` requires $w_1+w_2+b<0$. Adding the two positive inequalities gives $w_1+w_2+2b>0$; subtracting the negative bias implies $w_1+w_2+b>0$, a contradiction. A network with nonlinear hidden activations can represent the XOR pattern. Do not infer success from the gradient check alone.
+
+## 15. Knowledge check and revision
+
+Try the interactive knowledge checks accompanying the lesson, and use the worked solutions above to self-review mathematical or coding tasks. Open-ended explanations are for self-assessment rather than automatic grading.
+
+- What is backpropagation? Reverse traversal of a differentiable computation graph to accumulate loss sensitivities.
+- What is the sigmoid derivative? $p(1-p)$, where $p=\sigma(z)$.
+- What is the logit gradient for sigmoid with binary cross-entropy? $p-y$ for one example.
+- What is the scalar weight gradient? $(p-y)x$.
+- What changes a parameter? An optimizer applies an update; gradient calculation alone is not that update.
+- How do batch gradients combine? Differentiate the chosen reduction; for the mean, average the per-example contributions.
+- Why do we prefer fused logits-based losses? They are mathematically equivalent to the intended log loss while avoiding problematic explicit probability logarithms.
+- How can we verify a custom backward computation? Compare with a hand-worked case, central differences at smooth points, and a trusted automatic-differentiation implementation.
+
+**Readiness check:** without looking at the solution, reproduce the complete scalar example, explain the hidden-layer gradient in your own words, and make the NumPy batch code work for three input features. If you can do these and diagnose the broadcasting example, move on to gradient-based optimizers, activation functions and deeper architectures in the existing curriculum.
 
 ## Further reading
-- [PyTorch autograd mechanics](https://docs.pytorch.org/docs/stable/notes/autograd.html).
-- [PyTorch BCEWithLogitsLoss](https://docs.pytorch.org/docs/stable/generated/torch.nn.BCEWithLogitsLoss.html).
-- [Deep Learning textbook](https://www.deeplearningbook.org/), numerical computation and feedforward networks chapters.
+
+- [Deep Learning textbook](https://www.deeplearningbook.org/), numerical computation and deep feedforward networks.
+- [PyTorch autograd mechanics](https://docs.pytorch.org/docs/stable/notes/autograd.html), for graph recording and gradient behavior.
+- [PyTorch BCEWithLogitsLoss documentation](https://docs.pytorch.org/docs/stable/generated/torch.nn.BCEWithLogitsLoss.html), for target shapes, stable binary cross-entropy and reduction options.
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `backprop-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+**Step 1.** Combine the fixed input with trainable weight and bias.
+
+$$z=wx+b$$
+
+**Step 2.** For this first regression neuron, choose identity activation.
+
+$$p=a(z)=z$$
+
+**Step 3.** Define signed residual consistently as prediction minus target.
+
+$$e=p-y$$
+
+**Step 4.** Square the residual to penalize either sign; the half simplifies differentiation.
+
+$$L=\frac12 e^2$$
+
+**Step 5.** Differentiate the square, then the inner residual. The target is fixed.
+
+$$\frac{\partial L}{\partial p}=\frac12\cdot2(p-y)\cdot1=p-y=e$$
+
+**Step 6.** The identity activation passes sensitivity unchanged.
+
+$$\frac{\partial p}{\partial z}=1$$
+
+**Step 7.** Hold input and bias fixed while varying weight.
+
+$$\frac{\partial z}{\partial w}=x$$
+
+**Step 8.** Multiply local sensitivities along the weight-to-loss path.
+
+$$\frac{\partial L}{\partial w}=\frac{\partial L}{\partial p}\frac{\partial p}{\partial z}\frac{\partial z}{\partial w}=ex$$
+
+**Step 9.** Bias adds directly to the preactivation.
+
+$$\frac{\partial z}{\partial b}=1$$
+
+**Step 10.** The bias path has no input multiplier.
+
+$$\frac{\partial L}{\partial b}=e\cdot1\cdot1=e$$
+
+**Step 11.** Apply simultaneous descent updates only after the backward calculation.
+
+$$w_{new}=w-\eta ex,\qquad b_{new}=b-\eta e$$
+
+### Carry the same reasoning through two layers
+Now define $z_1=w_1x+b_1$, $h=\operatorname{ReLU}(z_1)$ and $p=w_2h+b_2$. Keep $L=(p-y)^2/2$.
+
+$$\delta_2=\frac{\partial L}{\partial p}=p-y.$$
+This is the output sensitivity, before any parameter update.
+
+$$\frac{\partial L}{\partial w_2}=\delta_2h.$$
+The output weight multiplies the hidden activation, so its local derivative is h.
+
+$$\frac{\partial L}{\partial b_2}=\delta_2.$$
+The output bias enters additively.
+
+$$\frac{\partial L}{\partial h}=\delta_2w_2.$$
+Send sensitivity backward through the OLD output weight.
+
+$$\delta_1=\frac{\partial L}{\partial z_1}=\delta_2w_2\operatorname{ReLU}'(z_1).$$
+Apply the hidden activation derivative. It is one for positive z1 and zero for negative z1; the ordinary derivative does not exist at zero.
+
+$$\frac{\partial L}{\partial w_1}=\delta_1x.$$
+Continue through the hidden input multiplication.
+
+$$\frac{\partial L}{\partial b_1}=\delta_1.$$
+The hidden bias again contributes a local factor one. Multiple downstream paths require adding their contributions; dropping one path loses part of the total derivative.
+
+### Solved numerical example
+
+### One neuron: forward, backward, update
+$$z=1\cdot2+0=2.$$
+$$p=2,\qquad e=2-4=-2.$$
+$$L=\frac12(-2)^2=2.$$
+$$\frac{\partial L}{\partial w}=(-2)\cdot1\cdot2=-4.$$
+$$\frac{\partial L}{\partial b}=(-2)\cdot1\cdot1=-2.$$
+$$w_{new}=1-0.1(-4)=1.4.$$
+$$b_{new}=0-0.1(-2)=0.2.$$
+$$p_{new}=1.4\cdot2+0.2=3.$$
+$$L_{new}=\frac12(3-4)^2=0.5.$$
+
+| Completed updates | Prediction | Loss |
+|---:|---:|---:|
+| 0 | 2 | 2 |
+| 1 | 3 | 0.5 |
+| 2 | 3.5 | 0.125 |
+| 3 | 3.75 | 0.03125 |
+| 8 | 3.9921875 | 0.000030517578125 |
+
+### Change one thing before rerunning
+If x becomes zero, the weight gradient e*x is zero but the bias gradient can remain nonzero. If prediction equals target, both gradients vanish in this smooth loss. With the original values but eta=0.5, the updated prediction becomes seven and loss becomes 4.5: an overly large step increases loss.
+
+### Two layers: hand calculation
+For x=2,y=4,w1=0.5,b1=0.5,w2=2,b2=0, z1=1.5,h=1.5,p=3,L=0.5. Output sensitivity is -1. Output gradients are -1.5 and -1. Hidden sensitivity is -1*2*1=-2, producing hidden gradients -4 and -2. A simultaneous step with eta=0.01 gives w1=0.54,b1=0.52,w2=2.015,b2=0.01; h becomes 1.6, prediction 3.234 and loss 0.293378. These numbers use old-layer weights for the backward pass.
+
+### Assumptions
+
+The first model uses one fixed example, identity activation and half-squared loss. The multilayer example uses a positive hidden preactivation, avoiding the ReLU kink. Numerical checks use float64-scale inputs and finite epsilon. Core checks require only Python, NumPy and SciPy; PyTorch remains an optional separately labeled dependency.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+input_value = 2.0
+target_value = 4.0
+weight = 1.0
+bias = 0.0
+learning_rate = 0.1
+preactivation = weight * input_value + bias
+prediction = preactivation
+residual = prediction - target_value
+loss = 0.5 * residual ** 2
+loss_wrt_prediction = residual
+prediction_wrt_preactivation = 1.0
+preactivation_wrt_weight = input_value
+preactivation_wrt_bias = 1.0
+weight_gradient = loss_wrt_prediction * prediction_wrt_preactivation * preactivation_wrt_weight
+bias_gradient = loss_wrt_prediction * prediction_wrt_preactivation * preactivation_wrt_bias
+updated_weight = weight - learning_rate * weight_gradient
+updated_bias = bias - learning_rate * bias_gradient
+updated_prediction = updated_weight * input_value + updated_bias
+updated_loss = 0.5 * (updated_prediction - target_value) ** 2
+assert (preactivation, prediction, residual, loss) == (2.0, 2.0, -2.0, 2.0)
+assert (weight_gradient, bias_gradient) == (-4.0, -2.0)
+assert abs(updated_prediction - 3.0) < 1e-12 and abs(updated_loss - 0.5) < 1e-12
+```
+
+```python
+input_value, target_value = 2.0, 4.0
+weight, bias = 1.0, 0.0
+learning_rate = 0.1
+loss_history = []
+for training_step in range(8):
+    prediction = weight * input_value + bias
+    residual = prediction - target_value
+    loss_history.append(0.5 * residual ** 2)
+    weight_gradient = residual * input_value
+    bias_gradient = residual
+    weight = weight - learning_rate * weight_gradient
+    bias = bias - learning_rate * bias_gradient
+final_prediction = weight * input_value + bias
+assert loss_history[:3] == [2.0, 0.5, 0.125]
+assert abs(final_prediction - 3.9921875) < 1e-12
+```
+
+```python
+import numpy as np
+parameters = np.array([1.0, 0.0], dtype=float)
+def loss_at(candidate_parameters):
+    weight, bias = candidate_parameters
+    prediction = weight * 2.0 + bias
+    return 0.5 * (prediction - 4.0) ** 2
+epsilon = 1e-5
+numerical_gradient = np.zeros(2)
+for parameter_index in range(2):
+    perturbation = np.zeros(2)
+    perturbation[parameter_index] = epsilon
+    upper_loss = loss_at(parameters + perturbation)
+    lower_loss = loss_at(parameters - perturbation)
+    numerical_gradient[parameter_index] = (upper_loss - lower_loss) / (2.0 * epsilon)
+analytical_gradient = np.array([-4.0, -2.0])
+np.testing.assert_allclose(numerical_gradient, analytical_gradient, rtol=1e-8, atol=1e-8)
+```
+
+```python
+import numpy as np
+input_value, target_value = 2.0, 4.0
+hidden_weight, hidden_bias = 0.5, 0.5
+output_weight, output_bias = 2.0, 0.0
+hidden_preactivation = hidden_weight * input_value + hidden_bias
+hidden_activation = max(0.0, hidden_preactivation)
+prediction = output_weight * hidden_activation + output_bias
+prediction_gradient = prediction - target_value
+output_weight_gradient = prediction_gradient * hidden_activation
+output_bias_gradient = prediction_gradient
+hidden_activation_gradient = prediction_gradient * output_weight
+relu_gradient = 1.0 if hidden_preactivation > 0.0 else 0.0
+hidden_preactivation_gradient = hidden_activation_gradient * relu_gradient
+hidden_weight_gradient = hidden_preactivation_gradient * input_value
+hidden_bias_gradient = hidden_preactivation_gradient
+np.testing.assert_allclose([output_weight_gradient, output_bias_gradient, hidden_weight_gradient, hidden_bias_gradient], [-1.5, -1.0, -4.0, -2.0])
+```
+
+```python
+import numpy as np
+from scipy.optimize import check_grad
+def loss(parameters):
+    weight, bias = parameters
+    return 0.5 * (2.0 * weight + bias - 4.0) ** 2
+def analytical_gradient(parameters):
+    weight, bias = parameters
+    residual = 2.0 * weight + bias - 4.0
+    return np.array([residual * 2.0, residual])
+gradient_error = check_grad(loss, analytical_gradient, np.array([1.0, 0.0]))
+assert gradient_error < 1e-5
+```
+
+Display reproducibility: the mini-project prints a rounded bias. IEEE floating-point can retain a negative sign on a value rounded to zero. `rounded_bias` preserves six-decimal rounding; `display_bias` prints zero without that sign. Neither assignment changes the trained parameter `b` or its gradients.

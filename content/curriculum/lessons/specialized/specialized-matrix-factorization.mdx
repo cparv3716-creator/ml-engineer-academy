@@ -1,131 +1,324 @@
 ---
 id: specialized-matrix-factorization
-title: "Matrix factorization: latent user-item interactions"
+title: "Matrix factorization"
 status: published
 ---
 
-# Matrix factorization: latent user-item interactions
-
-## Introduction
-Matrix factorization predicts a user-item value through the dot product of compact latent vectors. It learns shared interaction structure from observed entries rather than treating a mostly missing rating table as a complete dense matrix.
-
-## Learning objectives
-- `specialized-matrix-factorization-apply`: derive observed-rating factor gradients, calculate a simultaneous update and distinguish SVD from sparse supervised factorization.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `specialized-collaborative-filtering-and-user-item-matrices`, `mathematics-svd`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Matrix factorization
 
-## Why the concept exists
-A full preference table has too many unknowns to estimate every entry independently. Low-dimensional user and item vectors share evidence and impose a structured approximation.
+## 1. Learn compact user and item representations
 
-## Real-world motivation
-A recommendation service can score known users against known items using latent vectors, then apply availability and consumed-item filters. New users and items still require fallbacks or additional content features.
+Imagine a rating table with one million users and ten thousand items. Most entries are unknown, not zeros. We cannot reliably estimate a separate parameter for every possible pair. Yet preferences often share structure: two users who enjoy similar courses might react similarly to some new course. **Matrix factorization** models each known user and item using a short learned vector; their interaction predicts a score. These coordinates are latent: the optimization learns them, and we should not assign them semantic labels without evidence.
 
-## Intuitive explanation
-Describe each user and item using a few learned coordinates. Their alignment predicts preference, but coordinates are learned for prediction and do not automatically correspond to named human concepts.
+You will derive the gradients for observed ratings, verify a simultaneous update with finite differences, train a small factor model with PyTorch, and evaluate on later observed pairs and cold-start cases. Review SVD, dot products, gradient descent, and the observed-mask lesson. No real user data or pretrained embeddings are used.
 
-## Detailed theory
-A common explicit-rating model includes a global mean, user bias, item bias and latent dot product. Fit only observed entries with regularization. Dense SVD of a zero-filled table solves a different problem because missing values become numeric observations. Latent factors are not uniquely interpretable: rotations can preserve dot products. Compute gradients from the old user and item vectors before updating either, unless implementing an intentionally sequential convention. Implicit-feedback factorization uses different confidence or ranking objectives and negative-sampling assumptions. Temporal validation and cold-start evaluation remain necessary.
+## 2. From a matrix to low-rank prediction
 
-## Mathematical formulation
-$\hat r_{ui}=\mu+b_u+b_i+p_u^Tq_i$. For one observed residual $e=\hat r-r$, use $L=e^2/2+\lambda(\|p\|^2+\|q\|^2)/2$. Then $\nabla_pL=eq+\lambda p$ and $\nabla_qL=ep+\lambda q$.
+Let $m$ users, $n$ items and latent dimension $k$ be given. Store vectors $p_u\in\mathbb R^k$ and $q_i\in\mathbb R^k$ as rows of $P\in\mathbb R^{m\times k}$ and $Q\in\mathbb R^{n\times k}$. User $u$ and item $i$ have prediction
 
-## Explanation of every symbol
-r is the observed rating, r-hat predicted rating, mu global mean, b user/item biases, p user vector and q item vector. Lambda is nonnegative regularization strength. e is prediction minus target, so gradient signs follow that convention.
+$$\hat r_{ui}=\mu+b_u+c_i+p_u^Tq_i.$$
 
-## Step-by-step derivation
-Differentiate the half-squared residual: the outer derivative is e and the derivative of the dot product with respect to p is q. The penalty contributes lambda times p. Repeat for q. Store both gradients before subtracting learning-rate multiples, preserving the intended simultaneous step.
+Here $\mu$ is the training global mean, $b_u,c_i$ are learned offsets, and $p_u^Tq_i=\sum_{j=1}^k p_{uj}q_{ij}$ is the interaction. All predictions at once form
 
-## Solved numerical example
-Ignoring biases, let p=[1,0], q=[0,1], r=1 and lambda=0. Prediction is zero and e=-1. Gradients are [0,-1] and [-1,0]. At learning rate 0.1, new vectors are [1,0.1] and [0.1,1], giving prediction 0.2.
+$$\hat R=\mu\mathbf 1_m\mathbf 1_n^T+b\mathbf 1_n^T+\mathbf 1_m c^T+PQ^T,$$
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+where $b,c$ are column vectors of user/item offsets and $\mathbf 1_m,\mathbf 1_n$ are vectors of ones. The interaction part has rank at most $k$. The full prediction need not have rank exactly $k$ because of biases. The factors store $(m+n)k$ numbers rather than $mn$ scores. With 100 users, 200 items, $k=8$, that is 2400 factor entries, plus 300 bias entries and a global mean. The factor count omits gradient buffers and optimizer state. Computing every user-item score at once would still cost memory proportional to $mn$; use per-user or batched eligible candidate scoring.
 
-```python
-p=[1.,0.]; q=[0.,1.]; target=1.; eta=.1
-e=sum(a*b for a,b in zip(p,q))-target
-gp=[e*b for b in q]; gq=[e*a for a in p]
-pn=[a-eta*g for a,g in zip(p,gp)]; qn=[a-eta*g for a,g in zip(q,gq)]
-assert pn==[1.,.1] and qn==[.1,1.]
-assert abs(sum(a*b for a,b in zip(pn,qn))-.2)<1e-12
+```text
+observed triple (user ID, item ID, rating)
+     |             |
+lookup p_u       lookup q_i     -> dot product + offsets + mean
+                                       |
+                                 predicted rating
+                                       |
+                          observed residual and regularization
+                                       |
+                              gradients on selected rows
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+SVD gives the best rank-k approximation of a fully known dense matrix under Frobenius squared loss when using the leading singular values. In the missing-data case, applying SVD to a zero-filled table solves a different problem: it includes missing cells as observed zeros. Here optimize only actual labels $\Omega$. For example, with one user and two item scores [5, unknown], a candidate prediction [5,4] has zero observed error but dense zero-filled squared error 16. A rank-one fit may also score the unobserved item; those predictions should be validated on later observations rather than trusted as facts. Factorization is not necessarily identifiable. For an orthogonal $k\times k$ matrix $O$ with $OO^T=I$, $(PO)(QO)^T=P OO^T Q^T=PQ^T$. Norm penalties remain unchanged too. Many coordinate systems express identical predictions.
+
+## 3. Observed-only objective and gradient
+
+For an observed triple let $r$ be its rating, $e=\hat r-r$ the prediction-minus-target residual, and $\lambda\geq0$ the factor penalty. For this single observation use
+
+$$L_{ui}=\frac12e^2+\frac\lambda2(\|p_u\|^2+\|q_i\|^2).$$
+
+The factor penalty here is per observed example. Summing such terms repeats a row's penalty as often as that row appears. A global objective with a penalty on each entire factor table once is a different convention. Specify which convention you implement. Biases can also be regularized, with their own coefficient $\lambda_b$; for simplicity the gradient derivation first omits bias penalties.
+
+Since $e=\mu+b_u+c_i+\sum_j p_{uj}q_{ij}-r$,
+
+$$\frac{\partial e}{\partial p_{uj}}=q_{ij},\qquad \frac{\partial e}{\partial q_{ij}}=p_{uj}.$$
+
+Chain rule for the half squared term gives $\partial(e^2/2)/\partial p_{uj}=eq_{ij}$. The derivative of the regularizer in this coordinate is $\lambda p_{uj}$. Therefore
+
+$$\boxed{\nabla_{p_u}L_{ui}=e q_i+\lambda p_u,\qquad \nabla_{q_i}L_{ui}=e p_u+\lambda q_i.}$$
+
+If biases are trainable, $\partial L/\partial b_u=e$ and $\partial L/\partial c_i=e$ without their penalties; with penalties $\lambda_b b_u^2/2,\lambda_b c_i^2/2$, add $\lambda_b b_u,\lambda_b c_i$. For a batch of size $B$, gather both row tables to shape $(B,k)$, multiply elementwise, sum over last dimension and get predictions shape $(B,)$. Gradients of repeated rows accumulate. Averaging the loss divides the summed gradients by $B$. An optimizer subtracts a positive learning rate $\eta$ times gradients computed from the same old parameters. Regularization discourages large factors; it does not guarantee a global optimum because the dot product is bilinear in the two tables.
+
+### Original worked example: one update
+
+Ignore biases and let $p=(1,0)^T$, $q=(0,1)^T$, target $r=1$, $\lambda=0$, learning rate $\eta=.1$. The initial dot product is 0, residual -1, loss .5. The gradients are
+
+$$g_p=(-1)(0,1)^T=(0,-1)^T,\quad g_q=(-1)(1,0)^T=(-1,0)^T.$$
+
+$$p^+=(1,0)-.1(0,-1)=(1,.1),\quad q^+=(0,1)-.1(-1,0)=(.1,1).$$
+
+New dot product $.1+.1=.2$. Loss is $.5(.2-1)^2=.32$, a decrease. If we update $q$ using already-updated $p$ while holding old residual, we are no longer implementing the simultaneous gradient step. Cache gradients first or use an automatic optimizer. With $\lambda=.1$ at the original point, $g_p=(.1,-1)$ and $g_q=(-1,.1)$. The new factors become $(.99,.1)$ and $(.1,.99)$, dot product .198. The tradeoff is shrinkage as well as fitting the observed target.
+
+## 4. Implement, verify, train
+
+### A. Pure Python simultaneous update
+
+```python
+import math
+
+def loss(p,q,r,lam):
+    e=sum(a*b for a,b in zip(p,q))-r
+    return .5*e**2+.5*lam*(sum(a*a for a in p)+sum(b*b for b in q))
+
+def step(p,q,r,eta,lam):
+    if not p or len(p)!=len(q): raise ValueError('incompatible factors')
+    e=sum(a*b for a,b in zip(p,q))-r
+    gp=[e*b+lam*a for a,b in zip(p,q)]
+    gq=[e*a+lam*b for a,b in zip(p,q)]
+    pn=[a-eta*g for a,g in zip(p,gp)]
+    qn=[b-eta*g for b,g in zip(q,gq)]
+    return pn,qn,gp,gq
+
+p=[1.,0.];q=[0.,1.]
+for lam in [0.,.1]:
+    pn,qn,gp,gq=step(p,q,1.,.1,lam)
+    print('lambda',lam,'gradients',gp,gq,'new',pn,qn)
+    print('score',round(sum(a*b for a,b in zip(pn,qn)),4),'loss',round(loss(p,q,1.,lam),6),'->',round(loss(pn,qn,1.,lam),6))
+pn,qn,_,_=step(p,q,1.,.1,0.)
+assert pn==[1.,.1] and qn==[.1,1.] and math.isclose(loss(pn,qn,1.,0.),.32)
+assert step(p,q,1.,.1,.1)[2:]==([.1,-1.],[-1.,.1])
+```
+
+**Expected output (verified locally):**
+
+    lambda 0.0 gradients [0.0, -1.0] [-1.0, 0.0] new [1.0, 0.1] [0.1, 1.0]
+    score 0.2 loss 0.5 -> 0.32
+    lambda 0.1 gradients [0.1, -1.0] [-1.0, 0.1] new [0.99, 0.1] [0.1, 0.99]
+    score 0.198 loss 0.6 -> 0.420612
+
+Both gradients reference the original lists. No mutation takes place until the new lists are returned. This preserves the exact derivative convention; compare both new vectors to the hand calculation. A single improvement is not evidence of recommendation quality. Large learning rates can increase the loss, and only the selected pair contributes a target.
+
+### B. NumPy: independently verify both factor gradients
+
+Finite differences compare the analytic derivative against perturbations in the original scalar loss. Use central difference $[L(x+h)-L(x-h)]/(2h)$ with positive small step $h$. Perturb one coordinate at a time while freezing every other coordinate. Here $h=10^{-6}$ in float64, small enough for a smooth polynomial but not zero. Numerical cancellation limits arbitrarily tiny steps.
 
 ```python
 import numpy as np
-p=np.array([1.,.2]); q=np.array([.3,1.]); target=.8; lam=.1
-def loss(p): return .5*(p@q-target)**2+.5*lam*(p@p+q@q)
-gradient=(p@q-target)*q+lam*p; h=1e-6
-numeric=np.array([(loss(p+h*np.eye(2)[j])-loss(p-h*np.eye(2)[j]))/(2*h) for j in range(2)])
-np.testing.assert_allclose(gradient,numeric,atol=1e-9)
+p=np.array([1.,.2]);q=np.array([.3,1.]);r=.8;lam=.1
+x=np.r_[p,q]
+def L(x):
+    a,b=x[:2],x[2:];e=a@b-r
+    return .5*e**2+.5*lam*(a@a+b@b)
+e=p@q-r;analytical=np.r_[e*q+lam*p,e*p+lam*q]
+h=1e-6;numeric=np.array([(L(x+h*d)-L(x-h*d))/(2*h) for d in np.eye(4)])
+print('analytic',np.round(analytical,6).tolist())
+print('finite differences',np.round(numeric,6).tolist(),'max error',float(np.max(np.abs(analytical-numeric))))
+np.testing.assert_allclose(analytical,numeric,atol=1e-9,rtol=0.)
+P=np.array([[1.,0.],[0.,1.]]);Q=np.array([[1.,2.],[3.,4.],[5.,6.]])
+R=P@Q.T;O=np.array([[0.,-1.],[1.,0.]])
+np.testing.assert_allclose((P@O)@(Q@O).T,R)
+print('all-pair shape',R.shape,'rotation preserved',True)
 ```
 
-## Professional library implementation
-PyTorch embedding tables provide trainable user/item rows. This is a shape and parameter-selection lab, not a trained recommender.
+**Expected output (verified locally):**
 
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+    analytic [0.01, -0.28, -0.27, 0.04]
+    finite differences [0.01, -0.28, -0.27, 0.04] max error 2.2492022133668854e-11
+    all-pair shape (2, 3) rotation preserved True
+
+The chosen residual is $.3+.2-.8=-.3$, so $g_p=(-.09+.1,-.3+.02)=(.01,-.28)$ and $g_q=(-.3+.03,-.06+.1)=(-.27,.04)$. These values must agree with the perturbed loss. The second check demonstrates nonuniqueness: latent axes rotate without changing any interaction. Do not interpret latent coordinates as guaranteed course topics.
+
+### C. Native PyTorch: train a sparse observed-pair model
+
+This is a genuinely executed CPU experiment on synthetic ratings, not a production recommender. Construct a known hidden rank-two preference signal and a random arrival order per user. The first 9 of 12 distinct item observations per user are training (t=0..8), next is validation, last two held out as test. All items already exist in the synthetic catalog. Use rank 2 and fixed regularization (no test selection). Compare to a global mean and to a learned **bias-only model** using the same training data; the validation criterion selects checkpoints separately. Unknown user/item fallback uses known biases or the global mean and omits unlearned interactions. Requires `torch`, NumPy and matplotlib locally. Randomly initialized factors are trained only on observed triples; target arrays never fill a missing rating matrix.
 
 ```python optional
+import numpy as np
 import torch
-users=torch.nn.Embedding(3,2); items=torch.nn.Embedding(4,2)
-u=torch.tensor([0,1]); i=torch.tensor([2,3])
-prediction=(users(u)*items(i)).sum(dim=-1)
-assert prediction.shape==(2,)
-assert users.weight.numel()+items.weight.numel()==14
+from torch import nn
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(17);torch.manual_seed(17);torch.set_num_threads(1)
+m,n,k=36,12,2
+Ptrue=rng.normal(0,.8,(m,k));Qtrue=rng.normal(0,.8,(n,k))
+truth=3.+rng.normal(0,.25,(m,1))+rng.normal(0,.25,(1,n))+Ptrue@Qtrue.T
+rows=[]
+for u in range(m):
+    for t,i in enumerate(rng.permutation(n)):
+        rows.append((u,int(i),t,float(np.clip(truth[u,i]+rng.normal(0,.04),1,5))))
+train=[x for x in rows if x[2]<9];val=[x for x in rows if x[2]==9];test=[x for x in rows if x[2]>9]
+def tensors(rows):
+    return (torch.tensor([r[0] for r in rows]),torch.tensor([r[1] for r in rows]),torch.tensor([r[3] for r in rows],dtype=torch.float32))
+u,i,y=tensors(train);uv,iv,yv=tensors(val);ut,it,yt=tensors(test)
+assert max(r[2] for r in train)<min(r[2] for r in val)<min(r[2] for r in test)
+assert len({(r[0],r[1]) for r in train+val+test})==len(rows)
+mu=float(y.mean())
+class Model(nn.Module):
+    def __init__(self,rank):
+        super().__init__();self.rank=rank;self.b=nn.Embedding(m,1);self.c=nn.Embedding(n,1)
+        nn.init.zeros_(self.b.weight);nn.init.zeros_(self.c.weight)
+        if rank:
+            self.p=nn.Embedding(m,rank);self.q=nn.Embedding(n,rank)
+            nn.init.normal_(self.p.weight,std=.1);nn.init.normal_(self.q.weight,std=.1)
+    def forward(self,u,i):
+        pred=mu+self.b(u).squeeze(-1)+self.c(i).squeeze(-1)
+        if self.rank:pred=pred+(self.p(u)*self.q(i)).sum(dim=-1)
+        return pred
+    def penalty(self,u,i):
+        value=(self.b(u).square()+self.c(i).square()).mean()*.005
+        if self.rank:value=value+.01*(self.p(u).square().sum(1)+self.q(i).square().sum(1)).mean()
+        return value
+
+def rmse(a,b):return float((a-b).square().mean().sqrt())
+def train_model(rank):
+    model=Model(rank);opt=torch.optim.Adam(model.parameters(),lr=.035)
+    best=float('inf');state=None;curves=[];best_epoch=0
+    for epoch in range(1,301):
+        opt.zero_grad();loss=.5*(model(u,i)-y).square().mean()+model.penalty(u,i)
+        loss.backward();opt.step()
+        with torch.no_grad():
+            a=rmse(model(u,i).clamp(1,5),y);b=rmse(model(uv,iv).clamp(1,5),yv)
+        curves.append((a,b))
+        if b<best:
+            best=b;best_epoch=epoch;state={key:v.detach().clone() for key,v in model.state_dict().items()}
+    model.load_state_dict(state);return model,np.array(curves),best_epoch
+models={};fig,ax=plt.subplots(figsize=(7,3.8))
+print('rows train/val/test',len(train),len(val),len(test),'global-mean test RMSE',round(rmse(torch.full_like(yt,mu),yt),4))
+for rank in (0,k):
+    model,curve,ep=train_model(rank);models[rank]=model
+    with torch.no_grad():pred=model(ut,it).clamp(1,5)
+    print('rank',rank,'best epoch',ep,'val RMSE',round(curve[ep-1,1],4),'test RMSE',round(rmse(pred,yt),4),'prediction shape',tuple(pred.shape))
+    ax.plot(curve[:,1],label=f'rank {rank} validation');ax.plot(curve[:,0],ls='--',alpha=.6,label=f'rank {rank} train')
+model=models[k]
+known_users=set(u.tolist());known_items=set(i.tolist())
+def score(user,item):
+    with torch.no_grad():
+        if user in known_users and item in known_items:return float(model(torch.tensor([user]),torch.tensor([item])).clamp(1,5)[0])
+        b=float(model.b.weight[user,0]) if user in known_users else 0.
+        c=float(model.c.weight[item,0]) if item in known_items else 0.
+        return float(np.clip(mu+b+c,1,5))
+print('cold both',round(score(m,n),4),'known user new item',round(score(0,n),4))
+assert np.isclose(score(m,n),mu) and score(0,0)>=1.
+assert model.p.weight.shape==(m,k) and model.q.weight.shape==(n,k)
+ax.set(xlabel='epoch',ylabel='RMSE',title='Synthetic observed ratings: checkpoint chosen on validation');ax.legend(fontsize=8);fig.tight_layout();plt.show()
 ```
 
-## Output interpretation
-The simultaneous update increases the chosen pair's prediction toward its target. Finite differences verify the penalized user-vector gradient independently. No recommendation-quality result is inferred from one pair.
+**Expected output (verified locally):**
 
-## Visualization
-```text
-observed user/item IDs -> latent lookup + biases -> predicted rating -> masked loss -> factor updates
-```
+    rows train/val/test 324 36 72 global-mean test RMSE 1.0185
+    rank 0 best epoch 4 val RMSE 0.9491 test RMSE 1.0254 prediction shape (72,)
+    rank 2 best epoch 72 val RMSE 0.1885 test RMSE 0.1664 prediction shape (72,)
+    cold both 3.0812 known user new item 3.1262
 
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+`nn.Embedding` looks up trainable rows, not text semantics. Each observed rating contributes one term; the batch loss and row penalty are means over observed examples, consistent with the per-pair convention (here .01 coefficient corresponds to $\lambda=.02$ for factors). The validation curves are actual local outputs. A bias-only comparison isolates the contribution of interaction factors under the synthetic signal. In the final test the model is frozen; do not choose rank or learning rate using test RMSE. The known latent generating process favors a factor model; conclusions are limited to this fixture. No ranking feedback is generated from unobserved entries. The fallback handles unknown IDs without indexing out of bounds; in a real catalog exclude unavailable/unauthorized candidates independently. Persist ID maps, rating scale, weights and feature versions. Use true chronological releases and separate evaluation for cold users/items, rather than assuming all future items are already present.
 
-## Practical implications
-Persist ID maps with factors, exclude ineligible items and record feedback semantics. Tune rank and regularization on temporal validation, then evaluate ranking as well as rating error.
+## 5. Extensions and practical limits
 
-## Assumptions
+Alternating least squares (ALS) holds one factor table fixed, solves regularized least squares for the other, then alternates. For one user with observed item matrix $Q_u$ whose rows are $q_i^T$, target residual vector $y_u$ after subtracting biases, solve $\min_p\|Q_up-y_u\|^2+\lambda\|p\|^2$. The normal equation is $(Q_u^TQ_u+\lambda I)p=Q_u^Ty_u$. For $\lambda>0$ the coefficient is positive definite. Use a linear solver, not explicit inversion. This objective differs in regularization scaling from per-observation SGD; keep conventions explicit.
+
+Implicit-feedback factorization may minimize confidence-weighted squared proxy targets or Bayesian personalized ranking loss $-\log\sigma(s_{ui}-s_{uj})$, where $i$ is a recorded positive, $j$ a sampled comparison candidate, $s$ predicted score and $\sigma(x)=1/(1+e^{-x})$. The pairwise loss rewards ordering a positive above a sampled comparison. It is not explicit-rating regression; negative sampling, exposure, and availability define meaning. SVD, neighborhoods, metadata and neural recommenders have different costs and inductive biases. Factorization is compact and flexible, but struggles with new IDs and context-dependent behavior, may learn popularity feedback and cannot explain latent dimensions automatically. Good RMSE does not guarantee top-k success. Validate rank, regularization, temporal leakage, coverage and relevant ranking metrics; do not infer online utility from a synthetic rating benchmark.
+
+## 6. Practice and worked solutions
+
+**1. Regularized update.** Original p=(1,0), q=(0,1), rating1, lambda .1. Residual -1; gradients (.1,-1) and (-1,.1). Step .1 -> (.99,.1), (.1,.99). Prediction .198. This differs from unregularized .2 due to shrinkage.
+
+**2. Shapes and storage.** 100 users, 200 items, rank8, P shape `(100,8)`, Q `(200,8)`, scores shape `(100,200)`. Factors 2400 numbers; bias terms 300; optionally one global mean. At float32 factors alone take 9600 bytes. The full score matrix takes 80000 bytes if materialized; neither count includes optimizer state.
+
+**3. Gradient sign.** p=(1,2), q=(.5,-1), target=0, no biases/penalty. Compute $.5-2=-1.5$, residual -1.5, $g_p=(-.75,1.5)$, $g_q=(-1.5,-3)$. At eta .1, new p=(1.075,1.85), q=(.65,-.7), prediction $1.075\cdot.65-1.85\cdot.7=-.59625$. Loss decreases from 1.125 to about .17776. The sign follows prediction minus target, not target minus prediction.
+
+**4. ALS scalar.** Rank1, q values [1,2], centered targets [2,3], lambda1. Normal equation coefficient $1^2+2^2+1=6$, right side $1\cdot2+2\cdot3=8$, solution p=4/3. This is a one-user ridge solution with item factors fixed.
+
+**5. Debug.** A developer fills all missing ratings with zero, computes full dense MSE and trains embeddings. This asserts unknown labels are 0 and can overwhelm the positive signal. Build observed triples and select loss on these only. For implicit feedback use a separately specified confidence or pairwise objective. Another bug updates q using mutated p; compute both gradients before update, or use autograd and one optimizer step.
+
+**6. Mini-project.** Use the executed native lab as the baseline implementation. Extend rank/penalty search to multiple validation origins and compare selected models on a final untouched origin. Compute ranking metrics on eligible unseen items using genuinely later relevant labels. Keep unknown candidates unknown rather than fabricating negatives; report users/items without train evidence. Verify factor gradients via the numerical lab, serialize exact ID maps, and test cold-start fallbacks. The synthetic fixture is for mechanics; a real product study needs consented data, exposure policy and a defensible evaluation.
+
+**Interview:** Why regularize factors? Sparse feedback can permit unstable magnitudes; penalties constrain fit. Why not apply SVD to a zero-filled table? That minimizes a different loss. Why are axes not unique? Joint orthogonal rotations preserve predictions. **Revision:** latent interaction, observed objective, simultaneous gradients, compact IDs, honest evaluation.
+
+## References
+
+- [Matrix factorization techniques for recommender systems](https://doi.org/10.1109/MC.2009.263)
+- [Collaborative filtering for implicit feedback](https://ieeexplore.ieee.org/document/4781121)
+- [PyTorch Embedding](https://docs.pytorch.org/docs/stable/generated/torch.nn.Embedding.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-matrix-factorization-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Differentiate the half-squared residual: the outer derivative is e and the derivative of the dot product with respect to p is q. The penalty contributes lambda times p. Repeat for q. Store both gradients before subtracting learning-rate multiples, preserving the intended simultaneous step.
+
+### Guided mathematical steps
+
+**Step 1.** p and q are user/item vectors, r observed rating and lambda nonnegative regularization strength.
+
+$$L(p,q)=\tfrac12(p^Tq-r)^2+\tfrac\lambda2(\lVert p\rVert^2+\lVert q\rVert^2)$$
+
+**Step 2.** Differentiate the dot product with respect to each old vector and add norm-penalty derivatives.
+
+$$e=p^Tq-r,\quad\nabla_pL=eq+\lambda p,\quad\nabla_qL=ep+\lambda q$$
+
+**Step 3.** Insert the orthogonal initial vectors and target one.
+
+$$\lambda=0,\quad e=-1\Longrightarrow\nabla_p=(0,-1),\quad\nabla_q=(-1,0)$$
+
+**Step 4.** Apply both step-size-0.1 updates from the same old state.
+
+$$p_{\mathrm{new}}=(1,0.1),\quad q_{\mathrm{new}}=(0.1,1),\quad p_{\mathrm{new}}^Tq_{\mathrm{new}}=0.2$$
+
+### Solved numerical example
+
+Ignoring biases, let p=[1,0], q=[0,1], r=1 and lambda=0. Prediction is zero and e=-1. Gradients are [0,-1] and [-1,0]. At learning rate 0.1, new vectors are [1,0.1] and [0.1,1], giving prediction 0.2.
+
+### Guided teaching lab
+
+User [1,0], item [0,1], target one give prediction zero and error minus one. Gradients [0,-1] and [-1,0] update at step 0.1 to [1,0.1] and [0.1,1]. Their new dot product is 0.2. With lambda 0.1, add [0.1,0] and [0,0.1] to the respective gradients.
+
+### Assumptions
+
 Observed explicit ratings match the squared-error objective. Latent rank is adequate and IDs are known at inference or have a fallback.
 
-## Advantages
-Compact factors share information across many pairs and permit efficient vectorized scoring of candidate items.
+## Retained executable regression lab
 
-## Limitations
-Cold start, exposure bias and weak interpretability remain. A low rating error does not guarantee useful top-k recommendations.
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
-## Common mistakes
-Zero-filling missing ratings as targets, updating q using an already-updated p unintentionally, losing ID maps and naming latent dimensions without evidence misrepresent the model.
+```python
+p = [1.0, 0.0]
+q = [0.0, 1.0]
+target = 1.0
+eta = 0.1
+e = sum((a * b for a, b in zip(p, q))) - target
+gp = [e * b for b in q]
+gq = [e * a for a in p]
+pn = [a - eta * g for a, g in zip(p, gp)]
+qn = [a - eta * g for a, g in zip(q, gq)]
+assert pn == [1.0, 0.1] and qn == [0.1, 1.0]
+assert abs(sum((a * b for a, b in zip(pn, qn))) - 0.2) < 1e-12
+```
 
-## Comparison with alternatives
-Neighborhood methods use direct observed similarities. Dense SVD factorizes a fully specified matrix; observed-entry factorization optimizes a different missing-data objective.
+```python
+import numpy as np
+p = np.array([1.0, 0.2])
+q = np.array([0.3, 1.0])
+target = 0.8
+lam = 0.1
 
-## Coding exercises
-Add lambda=0.1 to the numerical example. Answer: gradients become [0.1,-1] and [-1,0.1], adding shrinkage toward zero while retaining the residual-driven terms.
-
-## Mathematical exercises
-For 100 users, 200 items and rank eight, how many factor entries? Answer: (100+200)*8=2400, excluding global/user/item biases and optimizer state.
-
-## Quiz with answer explanations
-Is SVD of a zero-filled missing-rating table identical to observed-entry squared-loss factorization? A: yes; B: no. Answer B. The zero-filled objective treats missing entries as actual zeros.
-
-## Real-world mini-project
-Implement masked explicit-rating factorization on a documented synthetic interaction fixture. Deliver finite-difference gradients, old-value simultaneous updates, temporal holdout, cold-start fallback and measured rating/ranking results from an actual run.
-
-## Interview questions
-Why regularize factors? Answer: sparse observations can support large unstable vectors. Why are latent axes not unique? Answer: suitable joint transformations preserve the predictive dot products.
-
-## Revision summary
-Factorization learns compact interactions under a stated observed-data objective. Preserve masks, ID mappings, gradient conventions and ranking evaluation.
-
-## Further reading
-- [Matrix factorization techniques](https://datajobs.com/data-science-repo/Recommender-Systems-%5BNetflix%5D.pdf).
-- [PyTorch Embedding](https://docs.pytorch.org/docs/stable/generated/torch.nn.Embedding.html).
+def loss(p):
+    return 0.5 * (p @ q - target) ** 2 + 0.5 * lam * (p @ p + q @ q)
+gradient = (p @ q - target) * q + lam * p
+h = 1e-06
+numeric = np.array([(loss(p + h * np.eye(2)[j]) - loss(p - h * np.eye(2)[j])) / (2 * h) for j in range(2)])
+np.testing.assert_allclose(gradient, numeric, atol=1e-09)
+```

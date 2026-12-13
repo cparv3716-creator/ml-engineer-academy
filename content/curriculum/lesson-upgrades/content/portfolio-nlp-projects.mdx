@@ -1,0 +1,267 @@
+---
+id: portfolio-nlp-projects
+title: "NLP projects"
+status: published
+---
+
+Required lesson IDs: `nlp-generative-text-classification-and-sentiment-analysis`.
+
+# NLP projects
+
+## Project brief: an honest text classifier, including its failures
+A natural language processing (NLP) portfolio project should not show only examples the model gets right. Build a cheap, understandable baseline, record how text becomes a numerical vector, train on allowed data, and inspect mistakes. This project uses eight original synthetic English feedback strings and four fixed challenge strings. The task is binary sentiment for these deliberately simple examples (positive=1, negative=0); it is not a dataset of product reviews, and real feedback may be ambiguous or need different labels.
+
+The reference `content/curriculum/projects/code/portfolio_lab.py` defines `nlp_project`; run `python projects/code/portfolio_lab.py nlp` from the curriculum directory. It fits TF-IDF (unigrams and bigrams) plus logistic regression and retains the negation failures. The standalone labs preserve the exact authored corpus and recipe and explain the failure through fitted vocabulary. No pretrained checkpoint, GPU, download or API is needed. Review text classification and sentiment analysis concepts first.
+
+## Establish a label and information contract
+The training strings include `good helpful service` and `bad broken service`; their labels are explicit, not inferred by a separate model. Test cases contain common associations and negation: `not good service` has authored negative target and `not bad service` authored positive target. In real feedback, “not bad” could be mildly positive or neutral depending on annotation policy. Here the labels are a teaching rubric, not universal sentiment judgments. Preserve targets when results disappoint; do not rewrite them after prediction to improve accuracy.
+
+A text pipeline consists of a tokenizer, fitted vocabulary, term weighting and a classifier. Tokenization determines the units; unigrams are individual tokens and bigrams consecutive token pairs. A vocabulary maps recognized terms/phrases to columns. Fit vocabulary and IDF only on training text; fitting them on test documents leaks information about evaluation data, even without test labels. A test token absent from the vocabulary does not get a new learned column at prediction time. Tokenization and feature engineering are model state, not a harmless preprocessing detail.
+
+```text
+TRAIN text + labels -> tokenization -> fit vocabulary / IDF
+                                 -> sparse vectors -> fit logistic model
+                                       |                   |
+TEST text -> SAME fitted tokenizer/vocabulary/IDF -> predict with frozen weights
+                                                             |
+                   authored target + predicted label + score + failure explanation
+```
+
+## TF-IDF from first principles
+Let $N$ be number of training documents, $df_j$ number of those documents containing term $j$ at least once, and $tf_{ij}$ number of occurrences of term $j$ in document $i$. A common smoothed inverse document frequency (the convention used by the default scikit-learn TF-IDF settings here) is
+
+$$
+idf_j=\log\left(\frac{1+N}{1+df_j}\right)+1.
+$$
+
+The logarithm is natural. Frequent terms have smaller weights; a term in every training document has IDF 1, not zero under this convention. The unnormalized coordinate is $u_{ij}=tf_{ij}idf_j$. L2 normalization sets $x_i=u_i/\|u_i\|_2$ for nonzero vectors; an empty recognized vocabulary vector remains zero. Sparse storage avoids materializing every zero feature.
+
+Worked example: two training documents `good service` and `bad service`. Choose vocabulary `[bad,good,service]`. For both distinctive terms $df=1$ and $N=2$, so IDF $\log(3/2)+1\approx1.4055$. For `service`, $df=2$ gives $\log(3/3)+1=1$. First document has raw TF-IDF vector $(0,1.4055,1)$. Its norm is $\sqrt{1.4055^2+1^2}\approx1.7249$; normalized vector approximately $(0,0.8148,0.5797)$. This illustrates relative weights; it is not a probability vector. A future `not good service` under this tiny unigram vocabulary has the same recognized coordinates as `good service` because `not` was never observed.
+
+A binary logistic classifier combines the sparse row $x_i$ with weights $w$ and intercept $b$:
+
+$$
+z_i=w^Tx_i+b,\qquad p_i=\frac1{1+e^{-z_i}}.
+$$
+
+Under the usual threshold 0.5 (ties require a documented convention), a positive score leads to class 1. The model minimizes regularized log loss on training labels; associations are learned from those examples, not from a dictionary of sentiment. If the negative modifier and relevant phrases are out of vocabulary, the model cannot directly represent their effect. Predicted probabilities are not automatically calibrated, especially on a corpus of eight strings.
+
+## Lab 1 — pure Python TF-IDF demonstration
+Implement simplified whitespace/lowercase unigram tokenization for the two-document fixture. It is intentionally narrower than scikit-learn's default word tokenizer. The chosen fixture has only matching tokens, so results agree. Use vocabulary fitted to train and keep unseen test terms out. Normalize the weighted counts; avoid division by zero for completely unseen text.
+
+```python
+import math
+from collections import Counter
+train=['good service','bad service']
+words=[s.lower().split() for s in train]
+vocab=sorted({w for doc in words for w in doc})
+idf={w:math.log((1+len(words))/(1+sum(w in doc for doc in words)))+1 for w in vocab}
+def transform(text):
+    counts=Counter(text.lower().split())
+    raw=[counts[w]*idf[w] for w in vocab]
+    norm=math.sqrt(sum(v*v for v in raw))
+    return [v/norm for v in raw] if norm else raw
+print('Vocabulary:',vocab)
+print('IDF:',[round(idf[w],4) for w in vocab])
+print('Good:',[round(v,4) for v in transform('good service')])
+print('Same representation:',transform('not good service')==transform('good service'))
+print('Unknown only:',transform('unseen'))
+```
+
+**Expected output:**
+
+```text
+Vocabulary: ['bad', 'good', 'service']
+IDF: [1.4055, 1.4055, 1.0]
+Good: [0.0, 0.8148, 0.5797]
+Same representation: True
+Unknown only: [0.0, 0.0, 0.0]
+```
+
+The vocabulary is created only from the two training documents. `sum(w in doc ...)` counts documents containing the term, not occurrences. The transformation counts occurrences in the current document, multiplies by fixed IDF, and normalizes if the norm is nonzero. `not` and `unseen` have no learned columns. The test demonstrates an important representation failure, not a universal limit of all NLP. For real text handle tokenization, language, Unicode, punctuation and vocabulary size explicitly.
+
+```python
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+v=TfidfVectorizer().fit(['good service','bad service'])
+X=v.transform(['good service','not good service'])
+print('Terms:',v.get_feature_names_out().tolist())
+print('Sparse shape:',X.shape)
+print('Rows:',np.round(X.toarray(),4).tolist())
+print('Norms:',np.round(np.linalg.norm(X.toarray(),axis=1),4).tolist())
+```
+
+**Expected output:**
+
+```text
+Terms: ['bad', 'good', 'service']
+Sparse shape: (2, 3)
+Rows: [[0.0, 0.8148, 0.5797], [0.0, 0.8148, 0.5797]]
+Norms: [1.0, 1.0]
+```
+
+The professional vectorizer learns the vocabulary and IDF once, then transforms both strings. `toarray()` is safe only for this tiny fixture; sparse text matrices can be enormous if made dense. The output verifies the hand and pure-Python representation for these simple words. The L2 norm is one for both nonzero rows. Default tokenizer settings differ from whitespace splitting on punctuation and one-character tokens, so do not claim universal implementation equivalence.
+
+## Lab 2 — complete lexical sentiment experiment
+Use the eight exact authored training examples and four challenge examples. The pipeline fits both vectorizer and logistic estimator on training data. It uses word unigrams and bigrams; including bigrams cannot learn the unseen phrase `not good` without suitable examples. Print every case, target, predicted class and positive score. Keep the actual weak score. Rounded scores below were observed locally and can vary slightly by numerical/library version.
+
+```python
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import confusion_matrix,f1_score,accuracy_score
+from sklearn.pipeline import make_pipeline
+train=['good helpful service','great useful reply','excellent helpful answer',
+       'good quick support','bad broken service','awful slow reply',
+       'terrible broken answer','bad useless support']
+y=[1,1,1,1,0,0,0,0]
+test=['good helpful reply','bad broken support','not good service','not bad service']
+target=[1,0,0,1]
+model=make_pipeline(TfidfVectorizer(ngram_range=(1,2)),LogisticRegression(random_state=31)).fit(train,y)
+pred=model.predict(test);probs=model.predict_proba(test)
+v=model.named_steps['tfidfvectorizer'];C=confusion_matrix(target,pred,labels=[0,1])
+print('Train/test:',len(train),len(test),'Features:',len(v.vocabulary_))
+for text,t,p,score in zip(test,target,pred,probs[:,1]):
+    print(f'{text} | target={t} predicted={p} p1={score:.3f}')
+print('Matrix:',C.tolist())
+print(f'Accuracy={accuracy_score(target,pred):.2f}; macro F1={f1_score(target,pred,labels=[0,1],average="macro",zero_division=0):.2f}')
+print('Has learned not:', 'not' in v.vocabulary_)
+for text in test[2:]:
+    row=v.transform([text]); print('Recognized:',text,'->',sorted(v.get_feature_names_out()[row.indices].tolist()))
+```
+
+**Expected output:**
+
+```text
+Train/test: 8 4 Features: 32
+good helpful reply | target=1 predicted=1 p1=0.602
+bad broken support | target=0 predicted=0 p1=0.398
+not good service | target=0 predicted=1 p1=0.556
+not bad service | target=1 predicted=0 p1=0.444
+Matrix: [[1, 1], [1, 1]]
+Accuracy=0.50; macro F1=0.50
+Has learned not: False
+Recognized: not good service -> ['good', 'service']
+Recognized: not bad service -> ['bad', 'service']
+```
+
+The pipeline learns 32 unigram/bigram features from train and applies them unchanged to test. The first two predictions match their labels; both negation challenges fail. The vocabulary has no `not`; the printed recognized terms show why these inputs resemble positive and negative word associations from training. That is concrete evidence of a representational limitation, not proof that every lexical model fails on negation. The matrix has one TP and one FN for each class and one FP, so each F1 is $2/(2+1+1)=0.5$. Macro F1 and accuracy happen to coincide here. Four synthetic tests do not support a population or randomness claim. Save all case outputs, including mistakes.
+
+```python
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import confusion_matrix,f1_score,accuracy_score
+from sklearn.pipeline import make_pipeline
+train=['good helpful service','great useful reply','excellent helpful answer',
+       'good quick support','bad broken service','awful slow reply',
+       'terrible broken answer','bad useless support']
+y=[1,1,1,1,0,0,0,0]
+test=['good helpful reply','bad broken support','not good service','not bad service']
+target=[1,0,0,1]
+model=make_pipeline(TfidfVectorizer(ngram_range=(1,2)),LogisticRegression(random_state=31)).fit(train,y)
+pred=model.predict(test);probs=model.predict_proba(test)
+v=model.named_steps['tfidfvectorizer'];C=confusion_matrix(target,pred,labels=[0,1])
+import matplotlib.pyplot as plt
+fig,ax=plt.subplots(figsize=(7.5,4.1))
+colors=['steelblue' if t==p else 'darkorange' for t,p in zip(target,pred)]
+ax.barh(range(len(test)),probs[:,1],color=colors)
+ax.axvline(.5,color='black',linestyle='--',label='0.5 threshold')
+ax.set_yticks(range(len(test)),[f'{t} (true {y})' for t,y in zip(test,target)])
+ax.set(xlim=(0,1),xlabel='Model positive score',title='Four synthetic challenges; orange = incorrect')
+ax.invert_yaxis();ax.legend();fig.tight_layout();plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+The threshold line explains the selected label; the bars are model probability outputs, not calibrated confidence. The last two bars are on the wrong side of the boundary for the authored targets. Showing every case rather than cherry-picked successes makes the model's limitation visible. The text and true label remain visible even without color.
+
+## Move from failure analysis to a defensible next experiment
+The original four test strings are now inspected. If we add negated examples or alter tokenization because of these failures, the four strings become development/regression cases, not an untouched final test. Propose a new split with source or near-duplicate boundaries, explicit annotation policy, negation and ambiguous examples, and a separately held-out test corpus. Evaluate the same metric and case-level errors after freezing the recipe. Do not fabricate an improved score. A larger dataset should include appropriate language/domain coverage, privacy review, data licensing and annotation agreement. Remove secrets and personal content from logs; do not send sensitive text to external services by default.
+
+A more expressive model could learn negation with sufficient relevant n-grams or use a contextual encoder. A Transformer extension requires a real pretrained checkpoint with documented provenance, matching tokenizer, compute and download budget, and an appropriate evaluation. No such model was trained here. A simple sparse baseline is inexpensive and inspectable; complex architectures should earn their place through a fair validation design, latency/cost and robustness evidence. Model monitoring should inspect input lengths, unknown vocabulary behavior, domain/language shift and mature labels, rather than infer semantic quality from confidence alone.
+
+## Exercises and complete solutions
+
+**1. Numerical.** In three training documents a term appears in one. Compute smooth IDF. Solution: $\log((1+3)/(1+1))+1=\log2+1\approx1.6931$. If it appears in all three, IDF=1. Term frequency multiplies this weight before normalization.
+
+**2. Debugging.** A developer removes every common word including `not` before fitting. Solution: negation may be semantically essential. Preserve it unless task evidence justifies removal. Add authored negation cases to development and use a separate final test; verify representation and predictions. Removing words mechanically can erase meaning.
+
+**3. Metric.** For targets `[1,0,0,1]` and predictions `[1,0,1,0]`, compute class-1 precision and recall. Solution: TP=1, FP=1, FN=1, precision and recall both 0.5, F1=0.5; class 0 has same pattern, so macro F1=0.5. This is arithmetic for four cases, not an estimate of customer sentiment quality.
+
+**4. Coding.** Check all learned feature names beginning with `not`. Solution: `names=[w for w in v.get_feature_names_out() if w.startswith('not')]` returns an empty list in the given fit. Do not call `fit_transform(test)` to create features for missing terms; that changes the feature space and contaminates the evaluation. Retrain only on authorized training data if vocabulary should change.
+
+**5. Interview/application.** How do you present a weak model result in a portfolio? Solution: show exact corpus, split, pipeline, actual predictions and metric, then explain a falsifiable next experiment (e.g. relevant negation examples plus held-out challenge evaluation). State the failure and scope honestly rather than claiming success or hiding examples. A reviewer values understanding of evidence and limitations.
+
+## Deliverable
+Submit the runnable offline pipeline, original corpus and label rubric, fixed split, per-case outputs, matrix, visualization and next-experiment plan. Include train-only vocabulary checks and known unknown-token behavior. A real project requires licensed representative data, independent evaluation and appropriate deployment controls; this teaching capstone establishes only a reproducible lexical baseline and its visible failures.
+
+## Further reading
+- [Scikit-learn working with text data](https://scikit-learn.org/stable/tutorial/text_analytics/working_with_text_data.html).
+- [TfidfVectorizer](https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html).
+- [Scikit-learn pipelines](https://scikit-learn.org/stable/modules/compose.html#pipeline).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `portfolio-nlp-projects-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Write labels and a tiny training corpus explicitly. Fit the text pipeline only on training strings. Predict every fixed test case and retain its label/output. Compute a confusion matrix and macro F1, then inspect false positives and negatives. Propose an improvement and evaluate it on newly held-out cases instead of rewriting the original targets to improve the score.
+
+### Guided mathematical steps
+
+**Step 1.** For each of the two classes under the shown four-case prediction pattern, count one true positive, false positive and false negative.
+
+$$TP_c=FP_c=FN_c=1$$
+
+**Step 2.** Compute class F1 from counts, then average classes equally for macro F1.
+
+$$F_{1,c}=2TP_c/(2TP_c+FP_c+FN_c)=2/4=0.5$$
+
+**Step 3.** The result describes four authored challenge strings, not population/customer impact.
+
+$$F_{1,\mathrm{macro}}=(0.5+0.5)/2=0.5$$
+
+### Solved numerical example
+
+If test targets [1,0,0,1] receive predictions [1,0,1,0], each class has one correct and one missed case, giving class F1 0.5 and macro F1 0.5. This matches the observed failure pattern in the capstone run.
+
+### Guided teaching lab
+
+Targets [1,0,0,1] and predictions [1,0,1,0] have two correct out of four. Each class has TP one,FP one,FN one,so class F1 2/(2+1+1)=0.5 and macro F1 0.5. That small synthetic result is not a customer-impact measurement.
+
+### Assumptions
+
+Labels are deliberately authored for the simple English examples. The tiny corpus is a smoke fixture with known coverage limits.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+target = [1, 0, 0, 1]
+prediction = [1, 0, 1, 0]
+correct = sum((a == b for a, b in zip(target, prediction)))
+assert correct == 2 and correct / len(target) == 0.5
+```
+
+```python
+import numpy as np
+y = np.array([1, 0, 0, 1])
+p = np.array([1, 0, 1, 0])
+cm = np.zeros((2, 2), dtype=int)
+np.add.at(cm, (y, p), 1)
+np.testing.assert_array_equal(cm, [[1, 1], [1, 1]])
+```
+
+```python
+from sklearn.metrics import f1_score
+assert f1_score([1,0,0,1],[1,0,1,0],average="macro")==.5
+```

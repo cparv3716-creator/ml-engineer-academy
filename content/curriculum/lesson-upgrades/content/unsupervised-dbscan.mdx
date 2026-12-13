@@ -1,0 +1,317 @@
+---
+id: unsupervised-dbscan
+title: "DBSCAN"
+status: published
+---
+
+# DBSCAN
+
+## Introduction
+DBSCAN grows clusters through dense core neighborhoods and leaves sparse points as noise. Its density-connectivity rule differs from ordinary connected components of every radius-neighbor edge.
+
+## Learning objectives
+- `unsupervised-dbscan-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `unsupervised-distance-metrics`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+The minimum-neighbor count usually includes the point itself in sklearn.
+
+## Real-world motivation
+Explore an Iris eps/min_samples grid without equating clusters to species. Report noise fraction, core counts and stability under scaling; do not score only retained easy points and hide discarded cases.
+
+## Intuitive explanation
+Dense points can expand a cluster; border points may join but do not propagate membership through a sparse bridge.
+
+Picture people standing in a park. A core person has enough people within a fixed radius. A cluster expands by walking from core person to core person; someone near a core can join as a border point even if that person has too few neighbors to expand the crowd. Sparse people who are not reached remain noise. Unlike K-means, the group does not have to look like a ball around a center; a curved chain of sufficiently dense neighborhoods can belong to one group.
+
+## Detailed theory
+The minimum-neighbor count usually includes the point itself in sklearn. A core has enough neighbors within eps; border points are reached from a core; noise is not assigned to any grown cluster. Border points adjacent to multiple components can have order-dependent labels. One global density scale can struggle with varying-density groups.
+
+DBSCAN uses two primary settings: epsilon is a distance radius, and min_samples is the minimum count or total sample weight in a neighborhood including the query point itself under sklearn's unweighted convention. A core has a sufficiently large closed neighborhood. A border is non-core but lies within radius of at least one core; a noise point is neither reachable from a core nor itself a core. Equivalent view: form a graph of core vertices only, connect core pairs within radius, take connected components, and attach adjacent non-core rows to components. A border adjacent to multiple components may have order-dependent assignment; it cannot merge two core components. A previously tentatively noise-labeled point can become border when a later core expands. Core component partition is independent of exploration ordering for fixed neighborhoods.
+
+Scaling epsilon with units, metric choice and row density matter. Larger epsilon or smaller minimum count may create core bridges and merge groups; too small epsilon may produce many noise rows. A k-distance plot can suggest radii, but when the library counts self, use the min_samples-th distance including self (or min_samples−1-th other neighbor). There is no universal elbow or best epsilon. Varying densities, high-dimensional distances and sparse samples make a single radius problematic. OPTICS/HDBSCAN address different density hierarchy questions; neither removes representation assumptions. The original dense pairwise example costs O(n²) memory, and even optimized neighborhood indexes can have large worst-case neighborhoods. Standard sklearn DBSCAN has no native universal prediction for unseen data; a nearest-core assignment is a separately defined rule and may omit new clusters. A noise label −1 is not a diagnosis of anomaly cause; include it in coverage reporting rather than evaluating only easy retained points.
+
+## Mathematical formulation
+$N_\epsilon(i)=\{j:d(x_i,x_j)\le\epsilon\}$; core if $|N_\epsilon(i)|\ge m$. Expansion proceeds only from core nodes.
+
+## Explanation of every symbol
+epsilon neighborhood radius, m min_samples, d chosen metric and N the closed neighborhood including self under this convention.
+
+## Step-by-step derivation
+1. Build neighborhoods with the same radius boundary convention.
+
+2. Mark core points using the stated count including self.
+
+3. Start at an unassigned core and traverse its core-reachable neighbors, assigning border cases without expanding them.
+
+4. Repeat for remaining cores; unassigned rows stay noise. Use labels as arbitrary component identifiers.
+
+### Derive core graph connectivity and distinguish border from noise
+
+**Step 1.** i,j index rows, d chosen metric, epsilon positive radius. Include i itself since d(i,i)=0.
+
+$$
+N_\epsilon(i)=\{j:d(x_i,x_j)\le\epsilon\}
+$$
+
+**Step 2.** m=min_samples, unweighted count including self. Compute core flags before traversal.
+
+$$
+c_i=\mathbf1[|N_\epsilon(i)|\ge m]
+$$
+
+**Step 3.** Create edges only between cores. Connected components define dense cluster backbones.
+
+$$
+E_{\mathrm{core}}=\{(i,j):c_i=c_j=1,\ d(x_i,x_j)\le\epsilon\}
+$$
+
+**Step 4.** A non-core may attach to a nearby core component. Non-core points do not create additional expansion edges.
+
+$$
+\mathrm{border}(i)\iff c_i=0\ \text{and}\ \exists j\in N_\epsilon(i):c_j=1
+$$
+
+**Step 5.** If non-core has no core neighbor, it is not density-reachable under this finite-data rule.
+
+$$
+\mathrm{noise}(i)\iff c_i=0\ \text{and}\ \sum_{j\in N_\epsilon(i)}c_j=0
+$$
+
+**Step 6.** Source values 0,.1,.2,3,3.1,3.2,10, epsilon=.15,m=3. Only second and fifth rows qualify as cores.
+
+$$
+(|N_i|)_{i=1}^7=(2,3,2,2,3,2,1),\quad c=(0,1,0,0,1,0,0)
+$$
+
+**Step 7.** Each core attaches its two border neighbors. Last point has only itself; remains noise.
+
+$$
+z=(0,0,0,1,1,1,-1)
+$$
+
+## Solved numerical example
+Points (0,0.1,0.2,3,3.1,3.2,10), eps=0.15 and min_samples=3 have core points 0.1 and 3.1. Each core connects its two neighboring border points; 10 remains noise.
+
+For value 0 the closed neighborhood is (0,.1), count two; value .1 has (0,.1,.2), count three. Value .2 has (.1,.2), count two. The same counts occur around 3.1; value 10 has only itself. With min_samples=4, none qualify as core and all seven are noise. With min_samples=2, the six nearby values are all cores, but the separated groups remain disjoint; point 10 still noise. For a border-bridge counterexample, consider two compact dense groups connected by a path of sparse points. Ordinary radius graph could connect them through edges between sparse points. DBSCAN expands only at cores; a sequence of non-core vertices cannot connect the two components. Always report both core count and noise fraction along with cluster count.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+X = np.array([0.,.1,.2,3.,3.1,3.2,10.])
+near = np.abs(X[:,None]-X[None,:]) <= .15
+core = near.sum(axis=1) >= 3
+labels = np.full(len(X),-1)
+expanded = np.zeros(len(X),dtype=bool)
+cluster = 0
+for seed in range(len(X)):
+    if not core[seed] or labels[seed] != -1:
+        continue
+    queue = [seed]
+    labels[seed] = cluster
+    while queue:
+        i = queue.pop()
+        if not core[i] or expanded[i]:
+            continue
+        expanded[i] = True
+        for j in np.flatnonzero(near[i]):
+            if labels[j] == -1:
+                labels[j] = cluster
+                queue.append(j)
+    cluster += 1
+np.testing.assert_array_equal(labels,[0,0,0,1,1,1,-1])
+```
+
+**Code walkthrough.** The radius matrix includes its diagonal, matching the chosen min_samples convention. Core status is fixed before expansion. Only core nodes enter the expansion body; border nodes receive a label but cannot create a bridge. Remaining minus-one entries are genuine noise under this rule.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–7: Compute full radius adjacency, fixed core flags, initial unassigned labels and expansion state.
+- Lines 8–13: Choose unassigned core seeds and start cluster traversal.
+- Lines 14–19: Expand only previously unexpanded cores, visit their radius neighbors.
+- Lines 20–23: Assign new neighbors, increment cluster counter and compare hand-known noise and labels.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+`near` has shape (n,n), Boolean values from distance at most epsilon. `near.sum(axis=1)` counts each closed neighborhood, including diagonal. `flatnonzero` yields integer neighbor IDs. Fixed `core` and separate `expanded` flag avoid infinite cycles and prevent border traversal. Noise and unvisited use −1 during traversal, so a row can later be assigned. The guided lab verifies exact unambiguous tiny partition, uses a real sklearn fit for a synthetic curved dataset, and checks that every non-core assigned row has at least one adjacent core.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import StandardScaler
+from sklearn.cluster import DBSCAN
+X = StandardScaler().fit_transform(load_iris().data)
+model = DBSCAN(eps=.8,min_samples=5).fit(X)
+assert model.labels_.shape == (150,)
+assert np.all(model.labels_[model.core_sample_indices_] >= 0)
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Load, scale and use Iris only as a clustering geometry fixture.
+- Lines 6–8: Fit fixed radius/minimum count; verify label shape and that every core is assigned.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Verify density components and explore radius sensitivity
+
+Reconstruct core graph on small points, compare to sklearn; then use synthetic two moons plus remote points to visualize core/border/noise for three fixed radii.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.cluster import DBSCAN
+from sklearn.datasets import make_moons
+from sklearn.metrics import adjusted_rand_score, pairwise_distances
+A=np.array([0.,.1,.2,3.,3.1,3.2,10.])[:,None];near=pairwise_distances(A)<=.15;core=near.sum(1)>=3
+z=np.full(len(A),-1);seen=set();cid=0
+for seed in np.flatnonzero(core):
+    if seed in seen: continue
+    stack=[seed];seen.add(seed)
+    while stack:
+        i=stack.pop();z[i]=cid
+        for j in np.flatnonzero(near[i]&core):
+            if j not in seen: seen.add(j);stack.append(j)
+    cid+=1
+for i in np.flatnonzero(~core):
+    adj=np.unique(z[near[i]&core]);z[i]=adj[0] if len(adj) else -1
+m=DBSCAN(eps=.15,min_samples=3).fit(A);assert adjusted_rand_score(z,m.labels_)==1.;np.testing.assert_array_equal(z==-1,m.labels_==-1)
+print('Tiny neighborhood counts:',near.sum(1).tolist(),'; noise:',int((z==-1).sum()))
+X,_=make_moons(n_samples=180,noise=.06,random_state=7);X=np.vstack([X,[[3,3],[-2,2],[3,-2]]]);D=pairwise_distances(X)
+fig,axes=plt.subplots(1,3,figsize=(11,4),sharex=True,sharey=True)
+for ax,eps in zip(axes,[.10,.22,.55]):
+    model=DBSCAN(eps=eps,min_samples=5).fit(X);labels=model.labels_;cores=np.zeros(len(X),bool);cores[model.core_sample_indices_]=True;noise=labels==-1;border=~cores&~noise
+    assert np.all((D[border][:,cores]<=eps+1e-12).any(axis=1));assert np.all((D[noise][:,cores]>eps-1e-12).all(axis=1))
+    k=len(set(labels)-{-1});print(f'eps={eps:.2f}: groups={k}; core={cores.sum()}; border={border.sum()}; noise={noise.sum()} ({noise.mean():.1%})')
+    ax.scatter(*X[border].T,c=labels[border],cmap='tab20',vmin=0,vmax=max(k-1,1),s=22,marker='o',alpha=.55);ax.scatter(*X[cores].T,c=labels[cores],cmap='tab20',vmin=0,vmax=max(k-1,1),s=12);ax.scatter(*X[noise].T,c='black',marker='x',s=22,label='Noise');ax.set(title=f'eps={eps}; K={k}',xlabel='Feature 1');ax.set_aspect('equal')
+axes[0].set_ylabel('Feature 2');axes[-1].legend(loc='upper left');fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–7: Create exact tiny radius matrix and fixed core flags; initialize labels.
+- Lines 8–16: Traverse only the core graph and assign unique component IDs.
+- Lines 17–20: Attach borders afterward, verify partition up to permutation and explicit noise mask against sklearn.
+- Lines 21–25: Create synthetic curved shapes and three sparse points; compute actual masks and validate geometry.
+- Lines 26–27: Report all groups, counts and noise coverage; plot shared axes with cores, borders and noise.
+
+**Observed output in the recorded environment.**
+
+```text
+Tiny neighborhood counts: [2, 3, 2, 2, 3, 2, 1] ; noise: 1
+eps=0.10: groups=16; core=58; border=58; noise=67 (36.6%)
+eps=0.22: groups=2; core=179; border=1; noise=3 (1.6%)
+eps=0.55: groups=1; core=180; border=0; noise=3 (1.6%)
+```
+
+The tiny fixture has no ambiguous border assignment; choosing the first adjacent component is one documented policy. In the synthetic panels different colors are arbitrary component IDs within a panel, not stable identities across radii. Black crosses are noise; smaller dots are cores and translucent larger dots borders. Too-small radius can fragment groups and reject many rows; too-large radius can connect them. These are observed finite-data diagnostics, not a guarantee that a particular epsilon is valid for every density.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Explore an Iris eps/min_samples grid without equating clusters to species. Report noise fraction, core counts and stability under scaling; do not score only retained easy points and hide discarded cases.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+A single radius and distance geometry must reflect relevant density. Density parameters and row sampling rate interact.
+
+## Advantages
+DBSCAN finds nonconvex groups and explicit noise without K.
+
+## Limitations
+DBSCAN finds nonconvex groups and explicit noise without K; varying density, high dimension and ambiguous borders can limit it. HDBSCAN addresses a different multiscale formulation.
+
+## Common mistakes
+Do not exclude self from min_samples unintentionally, expand non-core neighbors, count −1 as a cluster, infer semantic anomaly causes from noise, ignore coverage, or assert universal out-of-sample prediction support.
+
+## Comparison with alternatives
+DBSCAN finds nonconvex groups and explicit noise without K; varying density, high dimension and ambiguous borders can limit it. HDBSCAN addresses a different multiscale formulation. **Computational cost:** Neighborhood queries depend on geometry; dense pair storage is O(n squared), and worst-case time can also be quadratic.
+
+## Coding exercises
+Raise min_samples to four in the toy. Hint: Count each radius neighborhood. Answer: No point has four neighbors, so there are no cores and every point becomes noise.
+
+## Mathematical exercises
+Can a non-core chain connect two DBSCAN clusters? Hint: Only core points expand. Answer: Not by border-to-border propagation; simple radius connected components would use a different rule.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: radius includes self
+
+**Hint 1.** A row has two other points within epsilon; min_samples=3.
+
+**Hint 2.** Add the row itself.
+
+**Worked solution.** Neighborhood count is three; it is core under the unweighted sklearn convention.
+
+### 2. Calculation: change source min_samples
+
+**Hint 1.** Source counts are 2,3,2,2,3,2,1.
+
+**Hint 2.** Try m=2 and m=4.
+
+**Worked solution.** At m=2, first six core, final noise; two components remain separated. At m=4, no core, all rows noise. This is a parameter change, not a fixed K.
+
+### 3. Engineering: different density regions
+
+**Hint 1.** One global radius merges dense groups before detecting sparse group.
+
+**Hint 2.** Inspect coverage and neighborhood distances per region.
+
+**Worked solution.** Test scaling and a range of eps/min_samples on development; report noise, core count, stability and whether meaningful groups remain. Consider multi-density methods under the same assumptions and avoid selecting only retained easy rows.
+
+## Quiz with answer explanations
+Does DBSCAN require a prespecified number of clusters?
+
+A: Yes
+
+B: No
+
+Answer: B. Its groups emerge from radius and density criteria, which still need principled selection.
+
+## Real-world mini-project
+Explore an Iris eps/min_samples grid without equating clusters to species. Report noise fraction, core counts and stability under scaling; do not score only retained easy points and hide discarded cases. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does DBSCAN require a prespecified number of clusters? Answer: Its groups emerge from radius and density criteria, which still need principled selection. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+DBSCAN grows clusters through dense core neighborhoods and leaves sparse points as noise. Its density-connectivity rule differs from ordinary connected components of every radius-neighbor edge. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Compute closed neighborhoods, mark cores, find connected core components, attach borders, leave others noise. Choose distance/radius/count for the actual density question and inspect coverage and stability.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/clustering.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

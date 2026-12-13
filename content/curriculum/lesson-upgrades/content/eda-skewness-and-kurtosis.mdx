@@ -1,0 +1,269 @@
+---
+id: eda-skewness-and-kurtosis
+title: "Skewness and kurtosis"
+status: published
+---
+
+Required lesson IDs: `eda-univariate-analysis`, `mathematics-expected-value-and-variance`.
+
+# Skewness and kurtosis
+
+Two variables can share a mean and standard deviation while having very different tails and symmetry. Skewness and kurtosis are standardized moment summaries that describe aspects of distribution shape. They are useful diagnostics, not automatic instructions to remove data, assume normality or transform features.
+
+## Learning objectives
+
+- Compute central moments and derive standardized third and fourth moments.
+- Interpret skewness sign and distinguish Pearson from excess kurtosis.
+- Compare uncorrected moment estimates with library bias corrections and handle undefined constant samples.
+- Understand why high-order moments are sensitive to tails and inspect them with distribution plots.
+
+Prerequisites: univariate analysis, means, variance and powers. Examples use Python, NumPy, SciPy and Matplotlib. All fixtures are synthetic.
+
+## 1. From central moments to shape
+
+For n finite observed values $x_i$, define mean $\bar{x}=n^{-1}\sum_i x_i$ and central moment of order k:
+
+$$m_k=\frac{1}{n}\sum_i(x_i-\bar{x})^k.$$
+
+The first central moment is zero. The second is population-style variance, $m_2\ge0$. The third retains the signs of deviations; large positive deviations contribute disproportionately. The fourth uses even powers, so large deviations in either direction contribute strongly. Moments have units raised to powers; standardization makes the shape summaries dimensionless when $m_2>0$.
+
+$$g_1=\frac{m_3}{m_2^{3/2}},\qquad \beta_2=\frac{m_4}{m_2^2},\qquad g_2=\beta_2-3.$$
+
+Here $g_1$ is the uncorrected moment skewness, $\beta_2$ Pearson kurtosis and $g_2$ excess kurtosis. For a normal population, the standardized third moment is zero and the fourth moment is 3, hence excess zero. A finite sample from a normal distribution will generally not have exactly those values. A positive skewness indicates positive centered cube contributions dominate; a long right tail is a common cause. Negative skewness reverses the sign. Zero skewness alone does not prove symmetry. Kurtosis reflects standardized fourth-moment tail/extreme sensitivity, not just peak height.
+
+## 2. Work through a symmetric sample
+
+Take [1,2,3,4,5], mean 3.
+
+| x | deviation | squared | cubed | fourth power |
+|---:|---:|---:|---:|---:|
+| 1 | -2 | 4 | -8 | 16 |
+| 2 | -1 | 1 | -1 | 1 |
+| 3 | 0 | 0 | 0 | 0 |
+| 4 | 1 | 1 | 1 | 1 |
+| 5 | 2 | 4 | 8 | 16 |
+| Sum | 0 | 10 | 0 | 34 |
+
+Divide each moment sum by 5: $m_2=2$, $m_3=0$, $m_4=6.8$. Then $g_1=0/2^{3/2}=0$, $\beta_2=6.8/2^2=1.7$, and $g_2=1.7-3=-1.3$. The negative excess value is relative to the normal reference; it is not a negative variance.
+
+```python
+x = [1.,2.,3.,4.,5.]
+n = len(x)
+mean = sum(x)/n
+d = [v-mean for v in x]
+m2,m3,m4 = [sum(v**k for v in d)/n for k in (2,3,4)]
+print('Moments:',m2,m3,m4)
+print('Skew:',round(m3/m2**1.5,3))
+print('Pearson kurtosis:',round(m4/m2**2,3))
+print('Excess:',round(m4/m2**2-3,3))
+```
+
+Expected output:
+
+```text
+Moments: 2.0 0.0 6.8
+Skew: 0.0
+Pearson kurtosis: 1.7
+Excess: -1.3
+```
+
+This code assumes nonempty finite nonconstant input; otherwise denominators are undefined. Centering before powers is more numerically transparent than expanding raw-moment formulas but large values can still overflow; use stable libraries and scaling for real workloads.
+
+## 3. SciPy conventions and bias corrections
+
+`scipy.stats.skew` computes the Fisher-Pearson standardized moment coefficient with `bias=True` by default. For n>2, `bias=False` applies the adjusted coefficient $G_1=\sqrt{n(n-1)}g_1/(n-2)$. `kurtosis(...,fisher=True)` returns excess, while `fisher=False` returns Pearson. For excess and n>3, a commonly used corrected estimator is
+
+$$G_2=\frac{n-1}{(n-2)(n-3)}\big((n+1)g_2+6\big).$$
+
+For n=5 and $g_2=-1.3$, this gives $4/(3\cdot2)(6(-1.3)+6)=2/3(-1.8)=-1.2$. These finite-sample adjustments do not make every moment estimate unbiased under every population. They require adequate sample size and the conventions must be stated when comparing libraries.
+
+```python
+from scipy.stats import skew,kurtosis
+x = [1,2,3,4,5]
+print('Raw skew:',round(float(skew(x,bias=True)),3))
+print('Pearson:',round(float(kurtosis(x,fisher=False,bias=True)),3))
+print('Raw excess:',round(float(kurtosis(x,fisher=True,bias=True)),3))
+print('Adjusted excess:',round(float(kurtosis(x,fisher=True,bias=False)),3))
+```
+
+Expected output:
+
+```text
+Raw skew: 0.0
+Pearson: 1.7
+Raw excess: -1.3
+Adjusted excess: -1.2
+```
+
+If NaN is present, SciPy's `nan_policy` controls propagation, omission or error; explicitly choose a policy and record observed counts. Pandas may use different conventions for skew and kurtosis. Do not compare uncorrected Pearson kurtosis directly with corrected excess and diagnose a library bug based on the difference.
+
+## 4. Why extremes matter
+
+For [0,0,0,0,10], mean 2, deviations [-2,-2,-2,-2,8]. Squared sum=80, so m2=16. Cubed sum=-32+512=480, so m3=96. Fourth-power sum=64+4096=4160, so m4=832. Skew=96/64=1.5. Pearson kurtosis=832/256=3.25, excess=.25. One observation contributes almost all the fourth-moment numerator. Increasing it to 100 scales the centered values by ten; standardized moments stay the same, even though units and magnitudes change. Adding an offset likewise leaves standardized moments unchanged; reflecting the data flips skewness and preserves kurtosis.
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from scipy.stats import skew,kurtosis
+import numpy as np
+import matplotlib.pyplot as plt
+samples = {'Symmetric':[1,2,3,4,5],'Right-skewed':[0,0,0,0,10],'Reflected':[0,0,0,0,-10]}
+fig,axes = plt.subplots(1,3,figsize=(10,3),sharey=True)
+for ax,(label,x) in zip(axes,samples.items()):
+    print(label,round(float(skew(x,bias=True)),3),round(float(kurtosis(x,bias=True,fisher=True)),3))
+    ax.hist(x,bins=np.arange(-10.5,11.6,1),edgecolor='black')
+    ax.set(title=label,xlabel='Value',xlim=(-11,11))
+axes[0].set_ylabel('Count')
+plt.tight_layout(); plt.show()
+```
+
+Expected output:
+
+```text
+Symmetric 0.0 -1.3
+Right-skewed 1.5 0.25
+Reflected -1.5 0.25
+```
+
+All panels use common bin edges and scales. Histograms and quantiles reveal where mass actually lies; a single standardized moment does not specify the whole distribution. For heavy-tailed populations some moments may not exist at all, and finite sample estimates can fluctuate enormously. Do not infer a distribution family from a few estimated moments. A valid right-skewed feature may be important; transformations should be justified by model or measurement needs and validated on training folds.
+
+## 5. Handle degenerate cases
+
+```python
+import numpy as np
+def moment_skew(values):
+    x = np.asarray(values,dtype=float)
+    if x.size==0 or not np.isfinite(x).all():
+        return None
+    d=x-x.mean(); m2=np.mean(d*d)
+    if m2==0:
+        return None
+    return float(np.mean(d**3)/m2**1.5)
+print('Constant:',moment_skew([2,2,2]))
+print('Empty:',moment_skew([]))
+print('Symmetric:',moment_skew([1,2,3]))
+```
+
+Expected output:
+
+```text
+Constant: None
+Empty: None
+Symmetric: 0.0
+```
+
+Return an explicit undefined result rather than 0 for a constant feature. The function rejects nonfinite values rather than silently dropping them; a separate observed-value policy may be appropriate. Very small positive spread may still be numerically unstable. Use robust quantile-based shape diagnostics as complementary evidence.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Center the observations first and compute powers separately, retaining the signs of odd powers. In the reflection exercise, reason about which powers change sign and which are unchanged.
+
+**Numerical.** For [-1,0,1], mean 0; m2=2/3, m3=0, m4=2/3. Pearson kurtosis $(2/3)/(4/9)=3/2$, excess -1.5 and skew 0. The corrected kurtosis formula for n>3 does not apply to n=3.
+
+**Conceptual.** A distribution has excess kurtosis 0. Does that prove normality? No. Different distributions can have matching fourth and second moments. Inspect shape and domain; formal tests require an appropriate design and sample.
+
+**Debugging.** One analyst reports 3.25, another 0.25 for the same dataset. First check Pearson versus excess convention: $3.25-3=0.25$. Also check bias correction, missing-value handling and sample definitions before concluding disagreement.
+
+**Coding.** Verify reflection symmetry of moment summaries.
+
+```python
+from scipy.stats import skew,kurtosis
+x = [0,0,0,0,10]
+y = [-v for v in x]
+print('Skew sign flips:',abs(float(skew(x)+skew(y)))<1e-12)
+print('Excess unchanged:',abs(float(kurtosis(x)-kurtosis(y)))<1e-12)
+```
+
+Expected output:
+
+```text
+Skew sign flips: True
+Excess unchanged: True
+```
+
+**Applied.** Profile a right-skewed transaction-value feature. Report observed n, quantiles, mean/median and stated skew/kurtosis conventions. Plot raw and justified log scales, verify currency and extreme values, and compare robust preprocessing strategies within training validation. Keep genuine tails if important to the prediction goal; monitor tail error rather than treating normal-looking input as the objective.
+
+**Interview.** Why can kurtosis be dominated by an extreme observation? Deviations are raised to the fourth power; a deviation ten times larger contributes ten thousand times more to the unnormalized fourth-power sum. The denominator also changes, so interpret the standardized ratio rather than the numerator alone.
+
+## References
+
+[SciPy skew](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.skew.html), [SciPy kurtosis](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.kurtosis.html), [NIST EDA handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `eda-skewness-and-kurtosis-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Centered values -2,-1,0,1,2 have squared mean 2 and fourth-power mean 6.8. Thus Pearson kurtosis is 6.8/4=1.7, and excess is 1.7-3=-1.3. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Guided mathematical steps
+
+**Step 1.** m_k denotes the uncorrected kth central empirical moment of the five observations.
+
+$$m_2=(4+1+0+1+4)/5=2$$
+
+**Step 2.** Take fourth powers of the same centered values before averaging.
+
+$$m_4=(16+1+0+1+16)/5=6.8$$
+
+**Step 3.** beta2 denotes Pearson kurtosis under this uncorrected convention.
+
+$$\beta_2=m_4/m_2^2=6.8/4=1.7$$
+
+**Step 4.** gamma2 denotes excess kurtosis; negative excess is permitted.
+
+$$\gamma_2=\beta_2-3=-1.3$$
+
+### Solved numerical example
+
+Centered values -2,-1,0,1,2 have squared mean 2 and fourth-power mean 6.8. Thus Pearson kurtosis is 6.8/4=1.7, and excess is 1.7-3=-1.3.
+
+### Guided teaching lab
+
+Values one through five center to [-2,-1,0,1,2]. Squared powers sum ten, so m2=2. Cubes cancel, so m3=0. Fourth powers sum thirty-four, so m4=6.8. Pearson kurtosis 6.8/4=1.7; excess is minus 1.3. This finite fixture is not a normal-distribution diagnostic by itself.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+centered = x - x.mean()
+m2 = np.mean(centered ** 2)
+m3 = np.mean(centered ** 3)
+m4 = np.mean(centered ** 4)
+assert m2 == 2 and m3 == 0
+assert abs(m4 / (m2 * m2) - 1.7) < 1e-12
+assert abs(m4 / (m2 * m2) - 3 - -1.3) < 1e-12
+```
+
+```python
+from scipy.stats import skew, kurtosis
+assert abs(skew([1,2,3,4,5], bias=True)) < 1e-12
+assert abs(kurtosis([1,2,3,4,5], fisher=True, bias=True)+1.3) < 1e-12
+assert skew([0,0,0,0,10], bias=True) > 0
+```
+
+```python
+import numpy as np
+
+def moment_skew(values):
+    x = np.asarray(values, dtype=float)
+    centered = x - x.mean()
+    m2 = np.mean(centered ** 2)
+    if m2 == 0:
+        return None
+    return float(np.mean(centered ** 3) / m2 ** 1.5)
+assert moment_skew([2, 2, 2]) is None
+assert moment_skew([1, 2, 3]) == 0
+```

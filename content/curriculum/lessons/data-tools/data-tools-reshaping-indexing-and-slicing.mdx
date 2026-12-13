@@ -4,47 +4,265 @@ title: "Reshaping, indexing and slicing"
 status: published
 ---
 
-# Reshaping, indexing and slicing
-
-## Introduction
-An array’s shape states how coordinates map to stored values. Learn to select rows and features, reshape without changing element count, and recognize when a selection shares memory with its source.
-
-## Learning objectives
-- `data-tools-reshaping-indexing-and-slicing-apply`: apply tools reshaping indexing and slicing to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-array-creation-dimensions-and-shape`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Reshaping, indexing and slicing
 
-## Why the concept exists
-Select and arrange a feature matrix while preserving the relationship between rows and observations. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+Imagine a dataset with three observations, four features, and a separate vector of three labels. You need just two columns for a model experiment. Can you select those features without altering the labels? If you modify the selected matrix, will the source also change? Indexing answers the first question; memory layout answers the second.
 
-## Real-world motivation
-Select and arrange a feature matrix while preserving the relationship between rows and observations.
+## Learning objectives
 
-## Intuitive explanation
-Indexing selects coordinates; slicing describes a regular region; reshaping relabels a compatible sequence of elements into a new grid.
+- Select array elements, rows, columns and submatrices by position.
+- Predict the output shape of a slice, mask, advanced selection or reshape.
+- Distinguish views, copies and transposition; detect shared storage.
+- Keep features, labels and observation IDs aligned through selection.
+- Diagnose shape and mutation bugs before training a model.
 
-## Detailed theory
-A two-dimensional array uses row and column coordinates: a[row, column]. A slice start:stop:step excludes stop; omitted endpoints depend on the step direction. Basic slicing generally produces a view of the original data. Integer-array and Boolean advanced indexing produce copies, so mutation can behave differently. reshape requires the same element count; a single -1 asks NumPy to infer one dimension. A reshape may copy when the requested layout cannot be represented with the existing strides. Transpose swaps axes, not the logical meaning of a feature. Use shares_memory to test overlap rather than assuming every reshape is free. An integer index removes an axis; a one-element slice retains it. This distinction matters when a model expects a matrix with one feature rather than a one-dimensional vector. Explicit copy is appropriate when an independent result must survive later mutation.
+Prerequisites: basic Python slicing and array shapes. NumPy is required for the array examples. No external services or GPU are needed.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: A 3-by-4 matrix contains 12 elements. Selecting columns 1:3 retains two columns, producing shape (3,2). A (2,-1) reshape of six elements infers 6/2=3.
+## 1. A coordinate grid
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+The numbers in this synthetic matrix stand for four measurements per observation. In code, indices start at zero.
 
-## Step-by-step derivation
+```text
+         column 0  1  2  3
+row 0           0  1  2  3
+row 1           4  5  6  7
+row 2           8  9 10 11
+```
+
+`a[1,2]` selects value 6. `a[1]` selects the entire second row. `a[:,2]` selects all rows in column 2. The colon means all positions along that axis. An integer index removes the selected axis; a slice, even a one-element slice, preserves it.
+
+A slice `start:stop:step` selects a sequence of positions up to but excluding `stop`. The step cannot be zero. Missing endpoints depend on direction: `[::-1]` traverses the axis in reverse order. Negative integer indices count from the end; `-1` means the final position. Out-of-range integer indices raise an error, but slice endpoints are clipped rather than raising for an ordinary out-of-range stop.
+
+## 2. Pure Python: understand the selection first
+
+```python
+rows = [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+columns = [row[1:3] for row in rows]
+filtered = [row[:] for row in rows if row[0] >= 4]
+print(columns)
+print(filtered)
+print(rows[-1][::-1])
+```
+
+Expected output:
+
+```text
+[[1, 2], [5, 6], [9, 10]]
+[[4, 5, 6, 7], [8, 9, 10, 11]]
+[11, 10, 9, 8]
+```
+
+The first comprehension visits every row and takes positions 1 and 2. The next retains rows satisfying a condition and copies the selected row containers. The final expression selects the last row and reverses its values. A Python list slice creates a new list container, but nested objects may still be shared. NumPy basic slicing often behaves differently because it describes a region of a typed buffer.
+
+## 3. NumPy indexing and slicing
+
+```python
+import numpy as np
+a = np.arange(12).reshape(3, 4)
+print(a[1, 2], a[-1, -1])
+print(a[1].shape, a[1:2].shape)
+print(a[:, 2].tolist(), a[:, 2:3].shape)
+print(a[:, 1:3].tolist())
+print(a[::-1, ::2].tolist())
+```
+
+Expected output:
+
+```text
+6 11
+(4,) (1, 4)
+[2, 6, 10] (3, 1)
+[[1, 2], [5, 6], [9, 10]]
+[[8, 10], [4, 6], [0, 2]]
+```
+
+`arange(12)` creates 0 through 11. Reshape arranges them into three rows. The second print contrasts selecting an integer with selecting a one-row slice. The fourth selects an inclusive start and exclusive stop; the last reverses the rows and selects every second column. If a model expects a single-feature matrix, `a[:,2:3]` is the appropriate shape rather than `a[:,2]`.
+
+The shape of the columns `1:3` can be predicted without running code. With a positive unit step, the number of selected positions is $3-1=2$; all three rows remain, hence `(3,2)`. For general clipped slices, use Python's `slice(...).indices(length)` and the length of the corresponding `range`, not merely stop minus start.
+
+## 4. Reshape, transpose and the element-count invariant
+
+Let an array with shape $(r,c)$ contain $N=rc$ elements, where $r$ and $c$ count rows and columns. A proposed new shape $(u,v)$ is possible only when
+
+$$
+rc=uv=N.
+$$
+
+If $u$ is known and positive, the inferred length is $v=N/u$, which must be a nonnegative integer. For six values and requested shape `(2,-1)`,
+
+$$
+v=6/2=3.
+$$
+
+Thus the new shape is `(2,3)`. Asking for `(4,2)` would need eight elements and fails. Only one `-1` can be inferred, and zero-length data may make an inferred length ambiguous.
+
+```text
+flat:       0 1 2 3 4 5
+reshape:   [0 1 2]       transpose: [0 3]
+           [3 4 5]                  [1 4]
+                                    [2 5]
+```
+
+Reshape with default C order reads and writes in row-major logical order. Transpose swaps coordinate roles: if $B=A^T$, then $B_{ji}=A_{ij}$. It does not simply divide the flat values into different rows. With higher dimensions, `transpose` can permute multiple axes. Shape-changing operations do not necessarily preserve the meaning of one observation.
+
+```python
+import numpy as np
+a = np.arange(6)
+b = a.reshape(2, -1)
+print(b.tolist(), b.shape)
+print(b.T.tolist(), b.T.shape)
+print(b.reshape(3, 2).tolist())
+try:
+    a.reshape(4, 2)
+except ValueError:
+    print('shape rejected: eight entries required')
+```
+
+Expected output:
+
+```text
+[[0, 1, 2], [3, 4, 5]] (2, 3)
+[[0, 3], [1, 4], [2, 5]] (3, 2)
+[[0, 1], [2, 3], [4, 5]]
+shape rejected: eight entries required
+```
+
+`b.T` and `b.reshape(3,2)` have the same shape but different values, illustrating why they cannot be interchanged. Reshape may return a view or need to copy data depending on layout; do not assume it is free.
+
+## 5. How views work
+
+A contiguous row-major int64 matrix with shape `(3,4)` has row stride 32 bytes and column stride 8 bytes. A stride is the byte distance required to move one position on an axis. Let $o$ be an element's byte offset from the array's starting address, and let $i,j$ be zero-based row and column indices. Then
+
+$$
+o=32i+8j.
+$$
+
+At position `(1,2)`, the offset is $32+16=48$ bytes, corresponding to the seventh int64 value (index 6). Basic slices can often describe a new starting offset, shape and strides over the same memory. A reversed slice has a negative stride. A contiguous array has predictable strides, but not every array is contiguous.
+
+```python
+import numpy as np
+a = np.arange(12, dtype=np.int64).reshape(3, 4)
+view = a[:, 1:3]
+copy = a[[0, 2]]
+print(a.strides, view.strides)
+print(np.shares_memory(a, view), np.shares_memory(a, copy))
+view[0, 0] = 99
+copy[0, 0] = -1
+print(a[0].tolist(), copy[0].tolist())
+independent = view.copy()
+independent[0, 0] = -7
+print(a[0, 1], independent[0, 0])
+```
+
+Expected output:
+
+```text
+(32, 8) (32, 8)
+True False
+[0, 99, 2, 3] [-1, 1, 2, 3]
+99 -7
+```
+
+The slice `view` shares the data buffer, so changing its first cell changes column 1 of the original row. Integer-array advanced indexing creates a copy, so modifying `copy` has no effect on `a`. Explicit `copy()` isolates the sliced data. `np.shares_memory` checks storage overlap, while object identity or the `.base` attribute alone is not a reliable overlap test. Do not unnecessarily copy large arrays, but do copy if the caller promises independent writable output.
+
+## 6. Boolean masks and advanced indexing
+
+A Boolean mask selects rows whose condition is true. An integer array selects positions in its stated order, and can repeat positions. When two integer arrays are used together, NumPy pairs their broadcasted index positions instead of automatically creating a rectangular submatrix. Use `np.ix_` for the Cartesian product of row and column choices.
+
+```python
+import numpy as np
+x = np.array([[1, 10], [3, 20], [5, 30], [2, 40]])
+y = np.array([0, 1, 1, 0])
+ids = np.array(['A', 'B', 'C', 'D'])
+mask = x[:, 0] >= 3
+print(mask.tolist())
+print(x[mask].tolist(), y[mask].tolist(), ids[mask].tolist())
+print(x[[0, 2], [1, 0]].tolist())
+print(x[np.ix_([0, 2], [1, 0])].tolist())
+```
+
+Expected output:
+
+```text
+[False, True, True, False]
+[[3, 20], [5, 30]] [1, 1] ['B', 'C']
+[10, 5]
+[[10, 1], [30, 5]]
+```
+
+The mask keeps B and C, so applying it to the labels and IDs preserves the observation relationship. Applying a mask only to `x` and then taking the first two labels would associate B with A's label. The paired indexing chooses `(0,1)` and `(2,0)`, whereas `ix_` chooses both columns for both rows. Use parenthesized comparisons with `&` and `|` for masks rather than Python's scalar `and` and `or`.
+
+## 7. Practice and solutions
+
+**Conceptual.** Why does `a[0]` produce shape `(4,)`, while `a[:1]` produces `(1,4)`? Hint: which expression retains the row axis? Solution: an integer fixes a coordinate and removes that axis. A slice still represents a region on the row axis, whose length is one.
+
+**Numerical.** A contiguous `(5,4)` float32 array is sliced as `a[1:5:2, ::2]`. Predict values' coordinates, shape and strides. Solution: rows 1,3 and columns 0,2; shape `(2,2)`. Original strides `(16,4)` bytes, new strides `(32,8)` because both axes advance by two positions. The new starting byte offset is 16. No extra four-value data buffer is necessary for this slice.
+
+**Coding.** Return an independent single-feature matrix consisting of the last column of all rows except the first. Hint: use two slices and copy. Solution:
+
+```python
+import numpy as np
+x = np.arange(12).reshape(3, 4)
+result = x[1:, -1:].copy()
+print(result.tolist(), result.shape)
+result[0, 0] = 100
+print(x[1, -1], result[0, 0])
+```
+
+Expected output:
+
+```text
+[[7], [11]] (2, 1)
+7 100
+```
+
+The row slice excludes row 0, the column slice keeps the final axis and copying prevents mutation. The unchanged original value is 7.
+
+**Debugging.** A learner transposes a `(100,3)` feature table because a model reports incompatible dimensions. Solution: first check whether 100 represents observations and 3 features. The transpose makes three observations with 100 features, probably violating the model's schema. The fix is to inspect the expected training feature count and label length; transposition is justified only if the original axis convention was actually reversed.
+
+**Applied exercise.** Shuffle features and labels reproducibly. Hint: generate one permutation and reuse it. A manual demonstration uses the permutation `[2,0,1]`; for IDs A, B, C the new order is C, A, B. Apply the same indices to labels `[0,1,0]` to get `[0,0,1]`. In production generate indices once with `np.random.default_rng(seed).permutation(n)`, verify uniqueness and apply them to every aligned object.
+
+**Interview.** Is `reshape` always a view? No. The requested layout must be representable by the existing strides; otherwise a copy may be needed. Test memory overlap if independence matters. `flatten()` returns a copy, whereas `ravel()` may return a view.
+
+## Revision
+
+Write the intended shape and observation mapping first. Use slices for regular regions, masks for conditions, and advanced indexing for positional selections. An integer drops an axis; a slice retains it. Reshape preserves count, transpose swaps axes, and a view may modify its source. Apply row selections to every aligned array.
+
+## References
+
+- [NumPy indexing](https://numpy.org/doc/stable/user/basics.indexing.html)
+- [Copies and views](https://numpy.org/doc/stable/user/basics.copies.html)
+- [Reshape](https://numpy.org/doc/stable/reference/generated/numpy.reshape.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-reshaping-indexing-and-slicing-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 A 3-by-4 matrix contains 12 elements. Selecting columns 1:3 retains two columns, producing shape (3,2). A (2,-1) reshape of six elements infers 6/2=3. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 A 3-by-4 matrix contains 12 elements. Selecting columns 1:3 retains two columns, producing shape (3,2). A (2,-1) reshape of six elements infers 6/2=3.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Guided teaching lab
+
+The original rows are 0..3, 4..7, 8..11. Cell [1,2] is six. The view of columns one and two has shape (3,2). Assigning view[0,0]=99 changes original [0,1]. Selecting rows [0,2] by an integer list copies those rows. Selecting columns with [1] retains shape (3,1).
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -59,12 +277,6 @@ assert not np.shares_memory(a, selected)
 assert a[:, [1]].shape == (3, 1)
 ```
 
-## NumPy implementation
-Both blocks are NumPy implementations; the first exposes indexing semantics directly, and the second uses reshape and transpose with independent expected shapes.
-
-## Professional library implementation
-Python list slices copy the list container; NumPy basic slices generally share array storage. Use explicit copies when the contract needs independent data. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 import numpy as np
 a = np.arange(6)
@@ -76,46 +288,6 @@ except ValueError: pass
 else: raise AssertionError("incompatible shape accepted")
 ```
 
-## Output interpretation
-The view changes the original value to 99. Advanced row selection has separate storage. Six elements reshape into 2 by 3, but not 4 by 2.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-A 3-by-4 matrix contains 12 elements. Selecting columns 1:3 retains two columns, producing shape (3,2). A (2,-1) reshape of six elements infers 6/2=3. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Select and arrange a feature matrix while preserving the relationship between rows and observations. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-Indexing selects coordinates; slicing describes a regular region; reshaping relabels a compatible sequence of elements into a new grid. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Object arrays and unusual strides require care. View semantics concern memory, not whether a statistical transformation is valid.
-
-## Common mistakes
-Do not assume selecting one column always preserves a two-dimensional shape. Avoid modifying a view when the raw input must remain unchanged. Preserve feature order when flattening or transposing.
-
-## Comparison with alternatives
-Python list slices copy the list container; NumPy basic slices generally share array storage. Use explicit copies when the contract needs independent data.
-
-## Coding exercises
-Select the final two rows without mutating the original when editing the result.
-
-Answer: Take the slice and immediately copy it when independence is part of the contract.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 import numpy as np
 a = np.arange(12).reshape(4, 3)
@@ -124,25 +296,3 @@ b[:] = -1
 assert a[-1].tolist() == [9, 10, 11]
 assert b.shape == (2, 3) and not np.shares_memory(a, b)
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: A 3-by-4 matrix contains 12 elements. Selecting columns 1:3 retains two columns, producing shape (3,2). A (2,-1) reshape of six elements infers 6/2=3.
-
-Answer: A 3-by-4 matrix contains 12 elements. Selecting columns 1:3 retains two columns, producing shape (3,2). A (2,-1) reshape of six elements infers 6/2=3. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Which normally shares storage? A: integer-array indexing; B: a basic slice.
-
-Answer B. Basic slices can represent an offset/stride view. Advanced indexing constructs a selected array.
-
-## Real-world mini-project
-Select and arrange a feature matrix while preserving the relationship between rows and observations. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not assume selecting one column always preserves a two-dimensional shape. Avoid modifying a view when the raw input must remain unchanged. Preserve feature order when flattening or transposing. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-An array’s shape states how coordinates map to stored values. Learn to select rows and features, reshape without changing element count, and recognize when a selection shares memory with its source. Remember the checked outcome: The view changes the original value to 99. Advanced row selection has separate storage. Six elements reshape into 2 by 3, but not 4 by 2. The main caution is: Object arrays and unusual strides require care. View semantics concern memory, not whether a statistical transformation is valid.
-
-## Further reading
-- [NumPy user guide](https://numpy.org/doc/stable/user/basics.html).

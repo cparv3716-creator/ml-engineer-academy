@@ -1,0 +1,279 @@
+---
+id: mlops-dvc-and-dataset-versioning
+title: "DVC and dataset versioning"
+status: published
+---
+
+Required lesson IDs: `development-git-and-github`, `python-file-handling-and-context-managers`.
+
+# DVC and dataset versioning
+
+## Why the name of a data file is not a version
+
+Yesterday `data/train.csv` contained 100,000 observations. Today the same path contains 102,000, with some old labels corrected. You run the same code and seed, but obtain a different model. A filename identifies a location, not the exact contents used for training. **Dataset versioning** makes the input snapshot resolvable and auditable. DVC (Data Version Control) integrates data/artifact references and pipeline dependency tracking with Git, storing large content in a local cache and optionally an approved remote.
+
+Learn to fingerprint exact bytes, distinguish content identity from semantic equivalence, restore a verified snapshot, and understand a native DVC workflow. You should know Git commits, Python files and basic CSV parsing. All examples use tiny synthetic data; no private dataset, remote upload or paid service is required. The Python lab is runnable locally; the optional DVC commands require an external CLI installation.
+
+## Data version, metadata, cache and remote
+
+| Component | What it holds | Why it matters |
+|---|---|---|
+| Git | Source, small configuration, data reference metadata | Reviewable code and data pointer history |
+| Workspace | Currently materialized data | What a particular process can read |
+| DVC cache | Content addressed tracked files/directories | Reuse and restore local versions |
+| DVC remote | Approved durable content storage | Share/restore when local cache is unavailable |
+| Provenance manifest | Source, rights, cutoff, transformation and schema | Explain what the bytes mean and whether they may be used |
+
+A Git commit with a `.dvc` pointer does not embed all referenced data bytes. A colleague needs appropriate access and available content to restore them. A local cache is not a guaranteed backup; deletion or retention rules can make old data intentionally unavailable. Versioned data must comply with governance, authorization and deletion requirements. Do not keep private snapshots indefinitely merely because a tool can retain them.
+
+```text
+                    Git history (small metadata)
+commit A: train.csv.dvc -> content identity A
+commit B: train.csv.dvc -> content identity B
+                           |             |
+                           v             v
+                   local cache / approved remote
+                        bytes A       bytes B
+                           |             |
+              checkout pointer -> restore matching bytes
+                                       |
+                           verify + train with exact snapshot
+```
+
+Git changes the metadata in the workspace when switching commits. DVC materializes the corresponding data from its cache or, when requested and authorized, its remote. A training manifest should additionally identify the exact partition/cutoff, feature and label definitions, source and license, transformation code, and recorded schema. DVC's internal hash/cache formats are tool-defined; the SHA-256 teaching examples below are independent verification tools, not a reimplementation of DVC internals.
+
+## Mathematical idea: content fingerprints
+
+Let $b$ be the exact byte sequence and $H$ a specified hash function. The content digest is
+
+$$
+h=H(b).
+$$
+
+A SHA-256 digest has 256 bits. Each hexadecimal digit encodes four bits, so the textual digest contains $256/4=64$ hexadecimal digits. Determinism means the same input bytes produce the same digest. Different bytes can in principle collide; a modern cryptographic hash makes such collisions computationally difficult under its security assumptions. Do not claim that equality of hashes mathematically proves byte equality or authenticity. An untrusted party can replace data and its matching digest unless the reference is authenticated separately.
+
+Consider CSV with header `id,value` and two rows `a,1` then `b,2`. The bytes differ from rows `b,2` then `a,1`, despite representing the same unordered mapping. A newline change (LF versus CRLF), different encoding, column order or floating-point formatting can also change the digest. If order is part of semantics (a time series, sequence, or train split using positions), do not canonicalize it away. If order is irrelevant and IDs are unique, a documented canonical serialization can sort by ID and use fixed field order, encoding, line endings and value formatting. Validate uniqueness and types first.
+
+## Python lab: byte identity and canonical records
+
+Use standard-library CSV, hashing and in-memory text buffers. The two inputs contain identical mapping records but different row order. The canonical form below is intentionally restricted to nonempty unique string IDs and integer values; it is not a generic table-normalization rule.
+
+```python
+import csv
+import hashlib
+import io
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def canonical_csv(data):
+    reader = csv.DictReader(io.StringIO(data.decode('utf-8')))
+    if reader.fieldnames != ['id', 'value']:
+        raise ValueError('unexpected schema')
+    rows = [(r['id'], int(r['value'])) for r in reader]
+    if any(not key for key, _ in rows) or len({k for k, _ in rows}) != len(rows):
+        raise ValueError('invalid or duplicate ID')
+    out = io.StringIO(newline='')
+    writer = csv.writer(out, lineterminator='\n')
+    writer.writerow(['id', 'value'])
+    writer.writerows(sorted(rows))
+    return out.getvalue().encode('utf-8')
+
+A = b'id,value\na,1\nb,2\n'
+B = b'id,value\nb,2\na,1\n'
+print('Raw hashes equal:', digest(A) == digest(B))
+print('Canonical hashes equal:', digest(canonical_csv(A)) == digest(canonical_csv(B)))
+print('Digest length:', len(digest(A)))
+print('Canonical CSV:')
+print(canonical_csv(B).decode(), end='')
+```
+
+**Expected output:**
+
+```text
+Raw hashes equal: False
+Canonical hashes equal: True
+Digest length: 64
+Canonical CSV:
+id,value
+a,1
+b,2
+```
+
+`sha256` consumes bytes; `hexdigest` renders them as hexadecimal. `DictReader` maps column names to fields, and `int` normalizes this narrow integer representation. Sorting by unique ID removes irrelevant row order and the writer fixes field order, newline and encoding. The same semantic mapping yields the same canonical bytes for this schema. The parser assumes well-formed two-column CSV; production validation must also reject malformed rows, extra columns, oversized inputs and invalid encodings, and define whether numeric spelling or ordering is significant. Never silently canonicalize a temporal dataset whose ordering carries information.
+
+## A working local content-store simulation
+
+To understand the pointer/cache separation before running DVC, create a miniature local snapshot store. Each immutable object is addressed by SHA-256; a metadata record stores its identity and schema. The restore operation reads the object, recomputes its digest, and rejects mismatches. This is a single-process teaching simulation on a temporary native filesystem, not DVC's actual cache implementation, a durable store or a concurrency-safe artifact service. It handles missing/corrupted bytes explicitly.
+
+```python
+import hashlib
+from pathlib import Path
+import tempfile
+
+
+def put(root, data):
+    h = hashlib.sha256(data).hexdigest()
+    path = root / h
+    if path.exists() and path.read_bytes() != data:
+        raise ValueError('content collision or corruption')
+    path.write_bytes(data)
+    return {'sha256': h, 'schema': 'id:string,value:int', 'source': 'synthetic'}
+
+
+def restore(root, pointer):
+    h = pointer['sha256']  # trusted pointer created by put in this lab
+    path = root / h
+    if not path.is_file():
+        raise FileNotFoundError('missing snapshot')
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != h:
+        raise ValueError('checksum mismatch')
+    return data
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    v1 = put(root, b'id,value\na,1\n')
+    v2 = put(root, b'id,value\na,9\n')
+    print('Distinct revisions:', v1['sha256'] != v2['sha256'])
+    print('Restored v1:', restore(root, v1).decode().splitlines()[-1])
+    print('Restored v2:', restore(root, v2).decode().splitlines()[-1])
+    (root / v1['sha256']).write_bytes(b'corrupt')
+    try:
+        restore(root, v1)
+    except ValueError as error:
+        print('Rejected:', error)
+    (root / v2['sha256']).unlink()
+    try:
+        restore(root, v2)
+    except FileNotFoundError as error:
+        print('Rejected:', error)
+```
+
+**Expected output:**
+
+```text
+Distinct revisions: True
+Restored v1: a,1
+Restored v2: a,9
+Rejected: checksum mismatch
+Rejected: missing snapshot
+```
+
+`put` writes the object's contents under a digest-derived name and returns compact metadata. `restore` checks both presence and content identity before returning data. The deliberate corruption and deletion test two distinct failure modes. A path from untrusted metadata would need strict 64-hex validation, authorization, symlink/race defenses and size limits; this lab uses only pointers created locally. Production requires immutable, atomic or transactional writes and trusted provenance. It must not silently substitute a latest snapshot if an older one is missing. Try restoring v1 after changing only v2: v1 remains independently addressable until intentionally removed.
+
+## Native DVC lab: two versions in a learner-owned repository
+
+Requires Git and DVC installed in a new, disposable local directory; use an approved DVC release. The author environment has no DVC CLI, so the commands below are **unexecuted native guidance**. They create no GitHub repository, remote upload or academy changes. Run these in a separate learner directory. Configure local Git identity if Git requires it; do not commit sensitive material. On POSIX shells:
+
+```bash
+mkdir dvc-learning-snapshot
+cd dvc-learning-snapshot
+git init
+dvc init
+mkdir data
+printf 'id,value\na,1\nb,2\n' > data/train.csv
+dvc add data/train.csv
+git add .dvc .dvcignore data/.gitignore data/train.csv.dvc
+git commit -m "Record synthetic snapshot v1"
+git tag lesson-v1
+printf 'id,value\na,1\nb,9\n' > data/train.csv
+dvc add data/train.csv
+git add data/train.csv.dvc
+git commit -m "Record corrected snapshot v2"
+git tag lesson-v2
+```
+
+`dvc init` initializes project metadata (Git is already initialized); `dvc add` stores tracked content in the cache and writes a small pointer and ignore rule. `git add` stages metadata, not the ignored large file; verify the actual staged names with `git status` before committing. The first snapshot has b,2; the second has b,9. The tags identify commits for this isolated exercise, not cryptographic data digests. Real workflows record exact commit and snapshot references. Depending on the installed DVC version, generated metadata/ignore names should be checked against its docs.
+
+Restore the earlier pointer and content in the learner repo (workspace must be clean before switching):
+
+```bash
+git checkout lesson-v1
+dvc checkout
+cat data/train.csv
+git checkout lesson-v2
+dvc checkout
+cat data/train.csv
+```
+
+Expected first CSV: header `id,value`, rows `a,1` and `b,2`; expected second: header and rows `a,1`, `b,9`. These are expected file contents from the explicit `printf` inputs, not observed DVC outputs. Verify actual hashes with the Python fingerprint lab. `git checkout` changes the pointer; `dvc checkout` restores data from local cache. If the cache is absent, checkout cannot restore the bytes. In a real approved remote workflow use `dvc remote add`, `dvc push` to store authorized content, and `dvc pull` to retrieve content under the current metadata. Do not issue those network commands for private data without permission; use official storage-specific credential configuration outside committed metadata. No remote setup is needed for this local exercise. `dvc status` reports discrepancies; `dvc repro` uses declared pipeline dependencies/outputs. Read its actual behavior in the chosen installed release, rather than assuming it will automatically track every file read by arbitrary training code.
+
+## Design a reproducible training input contract
+
+A correct snapshot record should identify the source and allowed use, data collection time, extraction/query revision, event and availability cutoffs, exact bytes or logical partition identity, schema and units, feature and label transformations, missingness policy, and inclusion/exclusion counts. Include code, configuration and environment references. For temporal work preserve sequence ordering and avoid pulling future labels into a historical snapshot. For database snapshots define transaction/isolation semantics and query parameters, not just the exported file name. Hashing a wrong or unauthorized dataset faithfully does not make it correct or permitted.
+
+Data correction is an explicit new revision. A late-label correction changes what can be used in a new run but must not silently rewrite the evidence of an old run. Retention and deletion policies can invalidate reproducibility of raw data; document those limitations and retain permitted aggregate evidence as appropriate. Secure storage with least-privilege read/write policies, and verify accessibility and integrity in a clean reproduction environment. Treat source data and derived model artifacts according to their actual sensitivity and rights.
+
+## Exercises and solutions
+
+**1. Concept.** Two identical CSV byte files have different licenses. Can their digest distinguish them? No. Their content hash is equal, but license/consent/authorization metadata must remain separate; use only the permitted source under its terms.
+
+**2. Numerical.** A SHA-256 digest has 256 bits. Why 64 hex characters? Each character represents one of 16 values, or $\log_2(16)=4$ bits; $256/4=64$. That is a representation size, not a count of rows or a security proof.
+
+**3. Debug.** A `train.csv` digest changes after a Windows export but every integer value is unchanged. Solution: inspect encoding, line endings, column order and formatting; if the dataset's declared semantics ignore those differences, canonicalize with a documented deterministic rule and preserve raw provenance. For ordered or textual data, differences may matter. Do not assume hash mismatch means label values changed.
+
+**4. Coding.** Add an explicit schema revision to `put` and make `restore` reject unsupported schema revisions. Solution: return the existing fields plus `'schemaVersion': '1'`; at the start of restore add `if pointer.get('schemaVersion') != '1': raise ValueError('unsupported schema')`. Test a valid record and a copy with version 2. This verifies the contract before reading data; a migration should be explicit and separately validated.
+
+**5. Applied interview.** A training job cannot restore a DVC snapshot because the object expired from the remote. Should it read the latest data? No. Fail closed, verify the exact pointer, authorization and retention record, and use an approved recovery process if content may lawfully be restored. Otherwise record that the old run is not exactly reproducible and train a new explicitly versioned candidate only with a new approved snapshot.
+
+## Mini-project: reproducible data snapshot evidence
+
+Create a tiny synthetic customer or sensor dataset with unique IDs, a source note, schema and explicit cutoff. Generate two versions by correcting one observation. Record raw SHA-256, optional canonical hash if semantics permit, revision reason and data counts. Use the local store lab to restore each version, then intentionally corrupt a local teaching object and show rejection. If DVC is installed, repeat the pointer/cache restoration exercise in a separate repo and capture actual commands, commits and outputs. If unavailable, mark DVC execution pending. Never upload real data for this exercise. Review another learner's manifest: can they identify and restore exact bytes and explain what the fields mean?
+
+## Revision and references
+
+File paths are mutable, byte identity and semantic identity differ, and source rights are independent of hashes. Git stores the history of pointers; DVC caches or retrieves the referenced data. Reproduction requires content availability, trustworthy metadata, explicit transformations and cutoff semantics.
+
+- [DVC user guide](https://doc.dvc.org/user-guide)
+- [DVC getting started and switching versions](https://doc.dvc.org/start)
+- [DVC init command](https://doc.dvc.org/command-reference/init)
+- [Python hashlib](https://docs.python.org/3/library/hashlib.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-dvc-and-dataset-versioning-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Select a permitted snapshot and serialize it under a documented format. Compute its digest, record schema/source/transform references and place content in approved storage. Commit only the intended metadata. Recreate a run by resolving the same metadata and verifying bytes before training. Test missing-content and wrong-hash failures explicitly.
+
+### Solved numerical example
+
+The CSV bytes for rows a then b differ from rows b then a, so their byte hashes differ. If row order is semantically irrelevant, define a canonical ordering before hashing rather than assuming every serialization is equivalent.
+
+### Guided teaching lab
+
+CSV rows a then b serialize differently from rows b then a, so their byte hashes differ even if a row-order-insensitive analysis would consider the record set equivalent. The manifest records a 64-character SHA-256 hex string, declared schema and synthetic source.
+
+### Assumptions
+
+The snapshot is permitted to retain and redistribute within the chosen workflow. Hash algorithm and serialization rules are recorded.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import hashlib
+a = b'id,value\na,1\nb,2\n'
+b = b'id,value\nb,2\na,1\n'
+digest = lambda data: hashlib.sha256(data).hexdigest()
+assert digest(a) == digest(a) and digest(a) != digest(b)
+manifest = {'sha256': digest(a), 'schema': 'id:string,value:int', 'source': 'synthetic teaching fixture'}
+assert len(manifest['sha256']) == 64
+```
+
+```python
+import numpy as np
+rows=np.array([[2,20],[1,10]])
+canonical=rows[np.argsort(rows[:,0],kind='stable')]
+np.testing.assert_array_equal(canonical,[[1,10],[2,20]])
+assert np.array_equal(canonical,canonical[np.argsort(canonical[:,0])])
+```

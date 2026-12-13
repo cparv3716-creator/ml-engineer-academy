@@ -1,0 +1,276 @@
+---
+id: development-cpu-ram-storage-and-gpu
+title: "CPU, RAM, storage and GPU"
+status: published
+---
+
+Required lesson IDs: `development-computer-fundamentals`.
+
+# CPU, RAM, storage and GPU
+
+## Which resource limits a workload?
+
+A model needs data and computation. A laptop may be slow because it runs out of memory, waits on a storage device, executes an inefficient loop, or performs more arithmetic than its processor can handle. Buying a faster GPU will not repair a missing file or eliminate a slow input pipeline. Diagnose the bottleneck before optimizing.
+
+This lesson distinguishes CPU, RAM, storage and GPU; introduces latency, bandwidth and throughput; teaches a precise memory estimate for arrays; and shows how to reason about batches and copies. The numbers are illustrative, not performance measurements.
+
+## Four resources with different jobs
+
+```text
+persistent storage: CSV / weights / artifacts
+              |
+              | read / decode
+              v
+RAM: active dataset, batches, temporary objects
+              |
+              v
+CPU: control, preprocessing, general computation
+              |
+              | transfer where needed
+              v
+GPU memory: tensors -> GPU kernels -> output tensors
+```
+
+A CPU executes general-purpose instructions, supports control flow and performs arithmetic. Multiple cores can execute work, but a program must use parallelism effectively. RAM stores active data and instructions; it is relatively fast and typically volatile. Storage, such as an SSD, keeps files persistently and has different speed and access characteristics. A GPU provides many parallel execution resources suited to operations that can be expressed as supported kernels, such as matrix multiplication. Discrete GPUs often have their own device memory; integrated or unified-memory systems differ. Moving data between host and device and launching kernels can cost time.
+
+Latency means delay for an individual operation, for example opening a small file. Bandwidth means the amount transferred per unit time, for example bytes per second. Throughput means completed work per unit time, such as samples per second. High bandwidth alone does not guarantee low latency or good end-to-end throughput. A workload might process many independent samples efficiently but take longer than desired for the first individual result.
+
+| Symptom | Possible cause to investigate |
+|---|---|
+| Process killed or allocation error | Peak RAM or device memory exceeds available budget |
+| CPU idle while reads are slow | Input pipeline or storage bottleneck |
+| GPU idle between batches | Host preprocessing or transfer bottleneck |
+| Small GPU computation slower than CPU | Transfer and kernel-launch overhead |
+| CPU saturated by Python loops | Algorithm, data layout, vectorization, runtime or compute limit |
+
+These are hypotheses. Use system metrics and representative profiling to distinguish them. A CPU-only NumPy calculation does not prove a GPU exists or is used.
+
+## Calculate array memory before allocating
+
+A dense rectangular array has r rows and c columns. Each element uses s bytes in a fixed-width dtype. The number of elements is r times c; the raw payload B is
+
+$$
+B=r\,c\,s\quad\text{bytes}.
+$$
+
+`float64` typically uses 8 bytes per NumPy element; `float32` uses 4. The calculation concerns the dense array data buffer, not total Python process memory, array metadata, copies, memory allocator behavior, or other active arrays. Python lists of Python objects have different storage costs.
+
+### Worked example
+
+A feature matrix has 1,000 rows and 20 numeric features, dtype float64. It contains 20,000 elements, each 8 bytes, so the raw buffer is 160,000 bytes. Two equally sized independent temporary buffers add 320,000 bytes; all three together require 480,000 payload bytes. With float32, a single matrix uses 80,000 bytes. Lower precision may reduce memory and improve some operations but must be appropriate for numerical accuracy and hardware support.
+
+Use decimal and binary units explicitly: 1 MB = 1,000,000 bytes; 1 MiB = 1,048,576 bytes. GB and GiB have the same decimal/binary distinction at their respective scales. Do not compare a decimal disk label with an unlabeled binary memory estimate.
+
+### Pure Python: estimate without allocating the matrix
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+rows = 1000
+columns = 20
+bytes_per_value = 8
+count = rows * columns
+one_buffer = count * bytes_per_value
+three_buffers = 3 * one_buffer
+print(count, one_buffer, three_buffers)
+print("float32:", count * 4)
+```
+
+**Expected stdout:**
+
+```text
+20000 160000 480000
+float32: 80000
+```
+
+We multiply integers to estimate the data volume before allocating anything. The three-buffer estimate assumes independent simultaneously resident buffers. A view might share data, while a dtype conversion generally requires its own buffer. This does not include process overhead.
+
+### NumPy: inspect actual buffer size and dtype
+
+**Requires:** numpy.
+
+```python
+import numpy as np
+
+array = np.zeros((1000, 20), dtype=np.float64)
+smaller = array.astype(np.float32)
+print("elements:", array.size)
+print("bytes per element:", array.itemsize)
+print("float64 bytes:", array.nbytes)
+print("float32 bytes:", smaller.nbytes)
+print("both buffers:", array.nbytes + smaller.nbytes)
+```
+
+**Expected stdout:**
+
+```text
+elements: 20000
+bytes per element: 8
+float64 bytes: 160000
+float32 bytes: 80000
+both buffers: 240000
+```
+
+The tuple supplies the two dimensions. itemsize is bytes per element and nbytes is size times itemsize. The converted array coexists with the original, so these two separate data buffers total 240,000 bytes. nbytes is not the peak resident memory of the Python process.
+
+## CPU and GPU numerical work
+
+A matrix product is a natural example of repeated arithmetic across independent output positions. For two 2-by-2 matrices, each output entry is the dot product of a row and a column. This can be implemented on a CPU or by a GPU-capable framework. The following example uses ordinary NumPy on the CPU; it is a correctness check, not a speed test.
+
+### Verify a small matrix product on the CPU
+
+**Requires:** numpy.
+
+```python
+import numpy as np
+
+x = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float64)
+product = x @ x
+print(product.tolist())
+print("input bytes:", x.nbytes)
+```
+
+**Expected stdout:**
+
+```text
+[[7.0, 10.0], [15.0, 22.0]]
+input bytes: 32
+```
+
+Top-left is 1*1+2*3=7; top-right is 1*2+2*4=10; bottom-left is 3*1+4*3=15; bottom-right is 3*2+4*4=22. The input has four float64 elements, so 32 raw bytes. A real GPU program needs a compatible runtime, driver, device and explicit device placement where required.
+
+## Batching, training state and measurement
+
+Training may store model parameters, gradients, optimizer statistics, activations for backpropagation, input batches and temporary workspaces. Parameter count times dtype width is only one term of a memory budget. Framework-specific mixed precision can keep some state in higher precision. Device memory limits and host memory limits are separate concerns on many systems. A smaller batch can reduce activation memory, but changes the training procedure and possibly its statistical behavior. Gradient accumulation is not identical in every model to one large batch (normalization and state updates can matter).
+
+For a simplified budget with fixed memory F and estimated additional memory p bytes per sample, a batch of b samples uses approximately F+bp. If a usable budget M is available and M exceeds F, then
+
+$$
+b\leq\left\lfloor\frac{M-F}{p}\right\rfloor.
+$$
+
+This linear model is an estimate, not a guarantee. Real temporary sizes and allocator peaks can be nonlinear. Leave headroom and measure a representative workload using appropriate host/device profilers. Benchmark after warm-up with identical inputs, synchronization for asynchronous accelerator calls, and repeated measurements. Record versions, shapes, dtypes and hardware; a single tiny timing is not convincing.
+
+## Practice with complete solutions
+
+### 1. Estimate before allocation
+
+100,000 rows, 50 columns, float32. Compute bytes, MB and MiB.
+
+### Worked memory budget
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+rows = 100_000
+columns = 50
+size = rows * columns * 4
+print(size)
+print(f"{size / 1_000_000:.2f} MB")
+print(f"{size / (1024 ** 2):.2f} MiB")
+```
+
+**Expected stdout:**
+
+```text
+20000000
+20.00 MB
+19.07 MiB
+```
+
+There are five million elements and four bytes each. Decimal division gives 20 MB; division by 1,048,576 gives about 19.07 MiB. This is an integer arithmetic estimate without allocating the array.
+
+### 2. Choose a batch under an ideal budget
+
+Suppose 100 MiB of usable memory remains for a simplified computation, fixed allocations use 40 MiB, and each sample adds 2 MiB. What maximum batch follows from the linear model?
+
+**Solution.** 60 MiB remain after fixed cost. Divide by 2 MiB per sample to get 30 samples. A real batch should have headroom and be tested; the bound assumes the memory model and sizes are accurate. It says nothing about execution speed or model convergence.
+
+### 3. Diagnose a slowdown
+
+The GPU utilization is low and the CPU is waiting on input files. Would doubling GPU compute automatically help?
+
+**Solution.** No. Check storage read latency/bandwidth, file format, preprocessing, prefetch/batch behavior, and host-device transfers. Optimize the actual bottleneck and compare end-to-end throughput. Do not infer the cause from one utilization snapshot.
+
+### 4. ML design exercise
+
+Plan a memory estimate for a feature batch, one normalized copy and one temporary array of the same shape. Include an uncertainty statement.
+
+**Solution.** For a batch of 256 rows and 64 float32 features, one buffer is 256*64*4=65,536 bytes (64 KiB). Three independent buffers total 196,608 bytes (192 KiB). If they overlap in lifetime, include them together; if a view shares storage, do not count its raw backing storage twice. Add non-array process state, model state and other temporary buffers. Verify measured peak memory on the target runtime and device before setting a production limit.
+
+## Interview and revision
+
+- CPU: general computation and control. GPU: supported parallel kernels, subject to transfer and memory costs.
+- RAM holds active data; persistent storage holds saved artifacts.
+- Raw dense-array bytes = element count times dtype width. It is not total process memory.
+- Latency, bandwidth and throughput are different quantities; profile the full pipeline.
+- Smaller precision and batches change resource needs but can affect numerical and learning behavior.
+
+References: [NumPy ndarray.nbytes](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.nbytes.html), [NumPy data types](https://numpy.org/doc/stable/user/basics.types.html), [PyTorch CUDA semantics](https://docs.pytorch.org/docs/stable/notes/cuda.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `development-cpu-ram-storage-and-gpu-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1000*20 elements times 8 bytes equals 160000 bytes. Two equally sized temporaries would add 320000 data bytes beyond the original, excluding library/process overhead. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Guided mathematical steps
+
+**Step 1.** B is raw array bytes, n rows,r feature columns and w bytes per element.
+
+$$B=nrw$$
+
+**Step 2.** Evaluate the float64 teaching matrix.
+
+$$B=1000(20)(8)=160000\ \mathrm{bytes}$$
+
+**Step 3.** Count three equal-size data buffers while explicitly excluding process/library overhead.
+
+$$B_{\mathrm{original+two\ temporaries}}=3(160000)=480000\ \mathrm{bytes}$$
+
+### Solved numerical example
+
+1000*20 elements times 8 bytes equals 160000 bytes. Two equally sized temporaries would add 320000 data bytes beyond the original, excluding library/process overhead.
+
+### Guided teaching lab
+
+A thousand-by-twenty float64 matrix has twenty thousand elements at eight bytes: 160000 data bytes. Float32 halves that to 80000. Keeping two float64 temporaries as well as the original raises raw data storage to 480000 bytes before overhead.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+array = np.zeros((1000,20), dtype=np.float64)
+assert array.size == 20000 and array.itemsize == 8
+assert array.nbytes == 160000
+smaller = array.astype(np.float32)
+assert smaller.nbytes == 80000
+```
+
+```python
+# This is a CPU NumPy calculation; no GPU execution is claimed.
+import numpy as np
+x = np.array([[1.0, 2.0], [3.0, 4.0]])
+assert (x @ x).tolist() == [[7.0, 10.0], [15.0, 22.0]]
+assert x.nbytes == 32
+```
+
+```python
+import numpy as np
+rows, columns = 100000, 50
+bytes_required = rows*columns*np.dtype("float32").itemsize
+assert bytes_required == 20000000
+assert bytes_required/(1024**2) > 19
+```

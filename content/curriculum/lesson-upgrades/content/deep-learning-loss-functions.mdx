@@ -1,0 +1,360 @@
+---
+id: deep-learning-loss-functions
+title: "Loss functions"
+status: published
+---
+
+Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`, `mathematics-entropy-and-cross-entropy`.
+
+# Loss functions
+
+## 1. How does a model know it is wrong?
+
+Suppose two binary classifiers both predict the correct label for a fraud example. One gives the observed label probability 0.51, and the other gives it 0.99. Their accuracy on that example is identical, but we may want a training signal that distinguishes the confidence levels. A loss assigns a numeric cost to a prediction and its target. A differentiable loss provides the backward pass with a local learning signal. An evaluation metric measures the consequences we actually care about; it need not be differentiable or equal to the loss.
+
+We will derive squared error, binary cross entropy and categorical cross entropy from probability models, calculate reductions and masks, understand MAE and Huber, and debug incompatible target shapes and logits. Review forward propagation, entropy and cross entropy, logarithms, and the sigmoid/softmax formulas. The examples are small synthetic arrays, not an evaluation of a real fraud service.
+
+## 2. Regression losses: penalizing numerical errors
+
+For $n$ examples let $y_i$ be a numerical target, $\hat y_i$ its prediction, and $e_i=\hat y_i-y_i$ the residual. The mean squared error (MSE) is
+
+$$
+L_{\mathrm{MSE}}=\frac1n\sum_{i=1}^n e_i^2.
+$$
+
+Why square? Squaring makes negative and positive residuals contribute positively and emphasizes large errors. A useful probabilistic interpretation assumes independent observations with fixed Gaussian noise variance $\sigma^2>0$, with conditional mean $\hat y_i$:
+
+$$
+p(y_i\mid\hat y_i)=\frac{1}{\sqrt{2\pi\sigma^2}}\exp\left(-\frac{(y_i-\hat y_i)^2}{2\sigma^2}\right).
+$$
+
+The likelihood of all targets conditional on inputs is the product of these densities. Maximizing likelihood is equivalent to minimizing its negative logarithm, because log is increasing and the negative sign reverses the ordering. For one observation,
+
+$$
+\begin{aligned}-\log p(y_i\mid\hat y_i)&=-\log\frac{1}{\sqrt{2\pi\sigma^2}}-\log\exp\left(-\frac{e_i^2}{2\sigma^2}\right)\\&=\tfrac12\log(2\pi\sigma^2)+\frac{e_i^2}{2\sigma^2}.\end{aligned}
+$$
+
+Average over the observations. The first term is independent of the predicted mean when variance is fixed. The positive factor $1/(2\sigma^2)$ does not change the minimizer. Therefore minimizing MSE estimates the Gaussian conditional mean under these assumptions. If variance varies with inputs and is also learned, it is not valid to discard all variance-dependent terms.
+
+Differentiate MSE with respect to prediction $\hat y_i$. All other prediction terms are constants for this partial derivative:
+
+$$
+\frac{\partial L_{\mathrm{MSE}}}{\partial\hat y_i}=\frac{2}{n}(\hat y_i-y_i).
+$$
+
+For predictions $(1,3)$ and targets $(2,1)$, residuals are $(-1,2)$, squared errors $(1,4)$ and MSE $2.5$. The gradients with respect to the predictions are $(-1,2)$ because $n=2$. The first negative derivative means increasing that prediction a little reduces loss; the second positive derivative means decreasing that prediction reduces loss.
+
+Mean absolute error (MAE) is $n^{-1}\sum_i|e_i|$. Under fixed-scale Laplace noise it is proportional to negative log likelihood up to a constant; its derivative with respect to a nonzero residual is its sign divided by $n$. It is less sensitive to very large residuals than MSE and has a kink at zero. Huber loss combines squared and absolute-like behavior. With threshold $\delta>0$, its per-example form is
+
+$$
+\ell_\delta(e)=\begin{cases}\tfrac12 e^2&|e|\leq\delta\\\delta(|e|-\tfrac12\delta)&|e|>\delta.\end{cases}
+$$
+
+The derivative is $e$ in the central branch and $\delta\operatorname{sign}(e)$ outside. At $|e|=\delta$, both values equal $\delta^2/2$ and the left/right slopes match. With $\delta=1$ and residuals -1 and 2, Huber values are 0.5 and 1.5, average 1.0. MAE is 1.5 and MSE 2.5 for the same residuals, but these numerical scales are not directly comparable as metrics of model quality. Huber's threshold is chosen in units of the residual.
+
+## 3. Binary cross entropy: the probability of what occurred
+
+For target $y\in\{0,1\}$, predicted positive probability $p$, and raw logit $z$, let $p=\sigma(z)=1/(1+e^{-z})$. A Bernoulli observation has likelihood
+
+$$
+P(Y=y\mid p)=p^y(1-p)^{1-y}.
+$$
+
+If $y=1$, this is $p$; if $y=0$, it is $1-p$. Taking negative natural log yields binary cross entropy (BCE):
+
+$$
+\ell_{\mathrm{BCE}}=-y\log p-(1-y)\log(1-p).
+$$
+
+A probability of 0.9 for the observed class costs about 0.10536 nats, while 0.1 costs 2.30259 nats. (A nat uses natural logs; bits use log base two.) Both examples can be at different distances from a decision threshold, but the loss directly measures the predicted probability assigned to what occurred.
+
+### Stable logits form
+
+Computing $\log p$ after rounding sigmoid to zero can cause infinity or an exception. Derive a direct expression. The identities $p=e^z/(1+e^z)$ and $1-p=1/(1+e^z)$ imply
+
+$$
+\begin{aligned}\log p&=z-\log(1+e^z),\\\log(1-p)&=-\log(1+e^z).\end{aligned}
+$$
+
+Substitute into BCE and collect the two coefficients of the log term:
+
+$$
+\begin{aligned}\ell&=-y[z-\log(1+e^z)]+(1-y)\log(1+e^z)\\&=\log(1+e^z)-yz.\end{aligned}
+$$
+
+The softplus term itself must be stable. For $z\geq0$, factor $e^z$ out of $1+e^z$; for $z<0$ the exponent is already nonpositive. This gives a cancellation-resistant form for binary labels:
+
+$$
+\ell=\max(0,z)-yz+\log(1+e^{-|z|}).
+$$
+
+At $z=0$ both labels cost $\log2\approx0.693147$. At $z=1000,y=1$ the loss is essentially zero; at $z=1000,y=0$ it is approximately 1000, not infinity. The derivative with respect to $z$ is $\sigma(z)-y$, as the derivative of softplus is sigmoid. At $z=0,y=1$ it is -0.5. The backpropagation lesson shows how this residual propagates to weights.
+
+### Pure Python: regression and stable BCE
+
+This standalone code uses `math.log1p`, which calculates the logarithm of one plus a small number accurately. Every output is a per-example or averaged scalar, and no large exponential is evaluated. The code assumes nonempty matching arrays and binary labels; the validation function refuses mismatched inputs.
+
+```python
+import math
+
+def bce(z, y):
+    if y not in (0, 1):
+        raise ValueError("binary target required")
+    return max(0., z) - y*z + math.log1p(math.exp(-abs(z)))
+
+def huber(e, delta=1.):
+    a = abs(e)
+    return 0.5*e*e if a <= delta else delta*(a-0.5*delta)
+
+y, pred = [2.,1.], [1.,3.]
+if not y or len(y) != len(pred):
+    raise ValueError("nonempty matching targets and predictions required")
+e = [p-t for p,t in zip(pred,y)]
+print("residuals:", e)
+print("MSE:", sum(v*v for v in e)/len(e))
+print("MAE:", sum(abs(v) for v in e)/len(e))
+print("Huber:", sum(huber(v) for v in e)/len(e))
+for z,t in [(0.,1),(1000.,1),(1000.,0),(-1000.,1)]:
+    print(f"BCE(z={z:.0f}, y={t}): {bce(z,t):.6f}")
+```
+
+**Expected output (verified locally):**
+
+    residuals: [-1.0, 2.0]
+    MSE: 2.5
+    MAE: 1.5
+    Huber: 1.0
+    BCE(z=0, y=1): 0.693147
+    BCE(z=1000, y=1): 0.000000
+    BCE(z=1000, y=0): 1000.000000
+    BCE(z=-1000, y=1): 1000.000000
+
+The large wrong logits incur large finite penalties. The correct extreme score's tiny mathematical loss rounds to zero. To see Huber's transition, set delta to 2: residuals -1 and 2 both use the quadratic branch, giving mean 1.25. If the target values are in cents rather than dollars, squared errors scale by 10,000; the scale of a loss is tied to target units.
+
+## 4. Categorical cross entropy and exclusive classes
+
+Let a batch row have $C$ mutually exclusive class scores $z_1,\ldots,z_C$. Softmax gives $p_j=e^{z_j}/\sum_k e^{z_k}$. The true class index is $t$, or equivalently the one-hot vector $y_j=1$ for $j=t$ and zero otherwise. Negative categorical log likelihood is
+
+$$
+\ell_{\mathrm{CE}}=-\sum_{j=1}^C y_j\log p_j=-\log p_t.
+$$
+
+Substitute softmax, with $S=\sum_j e^{z_j}$:
+
+$$
+\begin{aligned}-\log p_t&=-\log(e^{z_t}/S)\\&=-z_t+\log S\\&=\log\sum_j e^{z_j}-z_t.\end{aligned}
+$$
+
+With $m=\max_j z_j$, factor $e^m$ from the sum. Then
+
+$$
+\ell=(m-z_t)+\log\sum_j e^{z_j-m}.
+$$
+
+This stable form avoids overflow. Equal logits for two classes give $\log2$. For three logits $(\log2,0,0)$ the class probabilities are $(0.5,0.25,0.25)$. If true class is the first, CE is $-\log0.5=\log2$; if true class is the second, it is $-\log0.25=\log4\approx1.38629$. The same predicted vector has different losses depending on the target.
+
+The class-logit derivative follows by differentiating the log-sum-exp expression. The derivative of $\log S$ with respect to $z_j$ is $e^{z_j}/S=p_j$, and the derivative of $-z_t$ is $-1$ if $j=t$ and zero otherwise:
+
+$$
+\frac{\partial\ell}{\partial z_j}=p_j-y_j.
+$$
+
+For the example with first class true, the gradient vector is $(-0.5,0.25,0.25)$. The components sum to zero, reflecting invariance to a common logit shift. For batch mean, divide each row's gradient by the batch size. Multilabel classification instead uses independent binary targets, often shaped `(n,C)` with BCE per valid target. A one-hot class target and a multi-hot vector are not interchangeable.
+
+### NumPy and SciPy — stable class loss, mask and reduction
+
+CPU packages NumPy and SciPy. Each row contains logits and one integer class index starting at zero. The indexing expression selects the true logit for each row. Here `logsumexp` provides a stable log normalizer. The target mask excludes the final padded row; only valid positions contribute to the mean.
+
+```python
+import numpy as np
+from scipy.special import logsumexp
+z = np.array([[0.,0.],[1000.,-1000.],[1.,2.]])
+t = np.array([1,0,0])
+mask = np.array([True,True,False])
+# Validate targets before indexing (use a safe placeholder for padding).
+if t.shape != (len(z),) or np.any((t<0)|(t>=z.shape[1])):
+    raise ValueError("invalid class indices")
+ce = logsumexp(z,axis=1) - z[np.arange(len(z)),t]
+print("per-row CE:", np.round(ce,6).tolist())
+print("unmasked mean:", round(float(ce.mean()),6))
+if not mask.any():
+    raise ValueError("no valid targets")
+print("masked mean:", round(float(ce[mask].mean()),6))
+print("duplicated sum/mean:", round(float(np.tile(ce[:2],2).sum()),6),
+      round(float(np.tile(ce[:2],2).mean()),6))
+print("broadcasting wrong shape:", (np.ones((3,1))-np.zeros(3)).shape)
+```
+
+**Expected output (verified locally):**
+
+    per-row CE: [0.693147, 0.0, 1.313262]
+    unmasked mean: 0.668803
+    masked mean: 0.346574
+    duplicated sum/mean: 1.386294 0.346574
+    broadcasting wrong shape: (3, 3)
+
+The masked mean averages two terms, not three. The dummy class index on the padded row must be safe to index; if padding is encoded as -100, select valid rows first or use a framework ignore index. Multiplying a nonfinite invalid loss by zero is not a safe substitute for excluding invalid positions. Duplicating the valid batch doubles the sum but leaves the mean unchanged. The last line demonstrates a silent regression shape error: `(3,1)` minus `(3,)` broadcasts to `(3,3)` and compares every prediction with every target. Reshape deliberately rather than relying on legal broadcasting.
+
+## 5. Native professional implementation: losses and gradients
+
+PyTorch on CPU. `CrossEntropyLoss` receives class logits and integer (`torch.long`) class indices. `BCEWithLogitsLoss` receives real logits and floating binary targets of identical shape. `reduction="none"` preserves individual terms. The `.backward()` calls verify the analytic gradients on fixed examples, not model training.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+z = torch.tensor([[0.,0.],[1000.,-1000.]],dtype=torch.float64,requires_grad=True)
+t = torch.tensor([1,0],dtype=torch.long)
+ce = nn.CrossEntropyLoss(reduction="none")(z,t)
+ce.mean().backward()
+print("CE:", [round(v,6) for v in ce.tolist()])
+print("mean CE gradients:", z.grad.tolist())
+bz = torch.tensor([0.,2.],dtype=torch.float64,requires_grad=True)
+by = torch.tensor([1.,0.],dtype=torch.float64)
+bl = nn.BCEWithLogitsLoss(reduction="none")(bz,by)
+bl.mean().backward()
+print("BCE:", [round(v,6) for v in bl.tolist()])
+print("mean BCE gradients:", [round(v,6) for v in bz.grad.tolist()])
+```
+
+**Expected output (verified locally):**
+
+    CE: [0.693147, -0.0]
+    mean CE gradients: [[0.25, -0.25], [0.0, 0.0]]
+    BCE: [0.693147, 2.126928]
+    mean BCE gradients: [-0.25, 0.440399]
+
+For row zero of CE, target index one and logits zero produce gradient `(0.25,-0.25)` after division by two. The extreme correct row contributes almost zero. For binary examples, gradients are $(0.5-1)/2=-0.25$ and $\sigma(2)/2\approx0.440399$. Passing sigmoid output to BCEWithLogitsLoss or softmax to CrossEntropyLoss would apply an additional normalization to the wrong input representation. During inference, explicitly convert logits when displaying probabilities. Loss reductions in weighted or ignored-target configurations may have a framework-specific denominator; check the documentation and reproduce it on a small hand fixture.
+
+## 6. Visual laboratory: loss geometry
+
+The left plot compares per-residual squared, absolute and Huber losses; the right plot compares stable BCE for the two target labels. The derivative sign can be inferred from the slope of each curve. The plots are calculated from the formulas using NumPy and Matplotlib.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+r = np.linspace(-4,4,401)
+z = np.linspace(-6,6,401)
+fig,ax = plt.subplots(1,2,figsize=(10,4))
+ax[0].plot(r,r*r,label="squared")
+ax[0].plot(r,np.abs(r),label="absolute")
+ax[0].plot(r,np.where(np.abs(r)<=1,0.5*r*r,np.abs(r)-0.5),label="Huber delta=1")
+ax[0].set(xlabel="prediction minus target",ylabel="loss",title="Regression")
+for y in [0,1]:
+    ax[1].plot(z,np.maximum(z,0)-y*z+np.log1p(np.exp(-np.abs(z))),label=f"label {y}")
+ax[1].set(xlabel="logit",ylabel="BCE",title="Binary classification")
+for a in ax:a.legend();a.grid(alpha=0.2)
+fig.tight_layout();plt.show()
+print("loss curves plotted")
+```
+
+**Expected output (verified locally):**
+
+    loss curves plotted
+
+Notice squared error grows quadratically, whereas Huber grows linearly outside the central region. In the BCE plot, increasing the logit reduces positive-label loss but increases negative-label loss. The model parameters must learn to produce different scores for observations with different targets. This diagram does not show the loss surface with respect to all weights of a deep network; that surface may be nonconvex even though a loss is convex in an individual score.
+
+## 7. Reduction, weighting and engineering checks
+
+For per-observation losses $\ell_i$ and mask $m_i\in\{0,1\}$, the valid mean is $\sum_i m_i\ell_i/\sum_i m_i$, provided at least one mask entry is one. If additionally using nonnegative example weights $a_i$, one common weighted mean divides by $\sum_i m_i a_i$ (not necessarily the convention of every library). A valid weighted denominator must be positive. Weighting the rare class changes the fitted objective and can change calibration; it does not automatically correct biased data or optimize the desired deployment threshold. Evaluate threshold and probability calibration separately on representative data.
+
+With gradient accumulation across microbatches of unequal sizes, averaging each microbatch equally gives different example weights. To reproduce one full-batch mean, sum gradients of individual losses and divide by the total valid denominator, or weight each microbatch mean by its share of that denominator. With distributed training check the framework's gradient averaging behavior.
+
+| Target meaning | Expected target/output contract | Typical loss |
+|---|---|---|
+| scalar numeric | matching numeric arrays | MSE/MAE/Huber |
+| binary | matching float targets and logits | BCE with logits |
+| exclusive category | one integer class index per row; class logits | CE |
+| independent labels | multi-hot array same shape as logits | BCE with logits |
+| sequence categories | logits per token, class IDs and validity mask | masked CE |
+
+A training loss is not automatically a business metric. Fraud recall at an acceptable review capacity, regression MAE in original units and calibration error may all be important. Keep a frozen test set, train transformations on training only, and never tune loss weights or thresholds against the test set. Compare with a simple baseline. Focal loss, for instance, multiplies a categorical negative log likelihood by a factor $(1-p_t)^\gamma$ for focusing exponent $\gamma\geq0$; it downweights well-predicted examples relative to difficult ones, but requires tuning and may emphasize mislabeled cases.
+
+## 8. Exercises with worked solutions
+
+**Numerical.** Predictions `(0,5)` and targets `(2,2)`. Hint: residuals first. Solution: residuals -2 and 3; MSE $(4+9)/2=6.5$, MAE $(2+3)/2=2.5$, MSE prediction gradients -2 and 3. Huber with delta 1 gives 1.5 and 2.5, mean 2.0.
+
+**Mathematics.** One positive label has logit $\log3$. Solution: sigmoid is 0.75, BCE $-\log0.75\approx0.287682$, logit gradient -0.25. For the negative label at the same score, BCE $-\log0.25\approx1.386294$, gradient +0.75. The gradient sign reverses because the observed class changes.
+
+**Mask exercise.** Losses `[0.2,0.8,3.0]`, mask `[1,1,0]`. Solution: valid sum is 1.0, valid count two, mean 0.5; dividing by three incorrectly gives 0.3333. With weights `[1,3,2]` and the weighted convention above, numerator $0.2+3(0.8)=2.6$, denominator $1+3=4$, mean 0.65.
+
+**Coding/debugging.** A regression network emits `(5,1)` but target has shape `(5,)`. Why is `np.mean((pred-target)**2)` wrong? Solution: it broadcasts to `(5,5)`. Check `pred.shape == target.shape` after intentionally reshaping the target to `(5,1)` and verify on two distinguishable rows. Never blindly squeeze all singleton dimensions, as batch size one may then lose its row axis.
+
+**Applied design.** A ticket may need both security and billing review. Solution: use two independent binary logits and binary targets, not exclusive-class CE. Unknown billing labels must be excluded from the loss denominator, not replaced with negative labels. Evaluate each task's precision and recall separately. Avoid presenting a score as a calibrated probability without evidence.
+
+**Interview.** Why can cross entropy decrease while accuracy is constant? Because the probability assigned to the observed class changes continuously, whereas argmax or threshold decisions may not change. Why does multiplying a loss by a positive constant affect optimization even if the minimizer is unchanged? The gradient scale changes, which interacts with the learning rate, clipping and optimizer dynamics.
+
+**Mini-project.** Construct a loss-debugging worksheet using the three runnable examples above. As a reference check, use logits `[0,0,0]` and integer target 2 in a one-row NumPy CE calculation: expected loss $\log3\approx1.098612$ and gradient $(1/3,1/3,-2/3)$. Use two copies of the row; each row gradient under mean is divided by two. Test logits at 1000 and -1000, an all-invalid mask (explicitly reject), and a `(2,1)` regression target shape. Compare your numerical central difference of the first class score with $1/3$ at the smooth point, e.g. using step $10^{-5}$. Document the target type and denominator alongside each result. These are correctness fixtures, not evidence of predictive performance.
+
+## 9. Revision
+
+A loss encodes what the optimizer should improve. MSE follows a fixed-variance Gaussian model, BCE a Bernoulli model, and categorical CE an exclusive categorical model. Stable logits forms avoid numerical failure. Reductions, masks and target shapes determine the actual objective. Choose a loss with task semantics, then separately measure useful held-out behavior.
+
+Further reading: [PyTorch loss functions](https://docs.pytorch.org/docs/stable/nn.html#loss-functions), [SciPy logsumexp](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.logsumexp.html), [Deep Learning, numerical computation](https://www.deeplearningbook.org/contents/numerical.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-loss-functions-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+The Gaussian density has a negative log proportional to squared residual plus a constant when variance is fixed. For categorical probabilities, $-\log p_t$ and the softmax definition give $-z_t+\log\sum_j e^{z_j}$. Substituting sigmoid into binary log loss gives the softplus expression, avoiding explicit logarithms of rounded zero probabilities.
+
+### Guided mathematical steps
+
+**Step 1.** n is contributing numeric target count, y targets and yhat predictions.
+
+$$L_{\mathrm{sum}}=\sum_{i=1}^n(\widehat y_i-y_i)^2$$
+
+**Step 2.** Evaluate the two independent residual contributions and normalize.
+
+$$L_{\mathrm{sum}}=(-1)^2+2^2=5,\quad L_{\mathrm{mean}}=5/2=2.5$$
+
+**Step 3.** For a separate class example, p_y is predicted probability of the true class y.
+
+$$L_{\mathrm{class}}=-\log p_y=-\log(1/2)=\log2$$
+
+**Step 4.** m_i is one for a valid position and zero for padding; ell_i is its loss. The denominator must be positive.
+
+$$L_{\mathrm{masked}}=\frac{\sum_i m_i\ell_i}{\sum_i m_i}$$
+
+### Solved numerical example
+
+For numeric predictions [1,3] and targets [2,1], squared errors are [1,4] and MSE=2.5. Two equal class logits give CE=log(2), about 0.6931. A binary positive target at logit 1000 has a loss near zero using a stable implementation.
+
+### Guided teaching lab
+
+Predictions [1,3] versus targets [2,1] give residuals [-1,2], squares [1,4], summed loss five and mean 2.5. Equal binary-class logits assign probability one-half to either class, giving cross entropy log two. Duplicating the batch preserves mean 2.5 but doubles sum five to ten.
+
+### Assumptions
+
+The likelihood describes the target type. Fixed Gaussian variance motivates unweighted MSE; varying noise or asymmetric costs may require a different objective. Class weights alter the statistical target.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import math
+y = [2.0, 1.0]
+pred = [1.0, 3.0]
+mse = sum(((a - b) ** 2 for a, b in zip(pred, y))) / len(y)
+assert mse == 2.5
+assert abs(math.log(2.0) - 0.6931471805599453) < 1e-12
+```
+
+```python
+import numpy as np
+from scipy.special import logsumexp
+z = np.array([[0.0, 0.0], [1000.0, -1000.0]])
+t = np.array([1, 0])
+loss = logsumexp(z, axis=1) - z[np.arange(2), t]
+np.testing.assert_allclose(loss, [np.log(2), 0])
+bce = np.logaddexp(0.0, 1000.0) - 1000.0
+assert np.isfinite(bce) and bce == 0.0
+```

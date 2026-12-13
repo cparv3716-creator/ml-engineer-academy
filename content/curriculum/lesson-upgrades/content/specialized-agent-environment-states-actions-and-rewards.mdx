@@ -1,0 +1,296 @@
+---
+id: specialized-agent-environment-states-actions-and-rewards
+title: "Agent, environment, states, actions and rewards"
+status: published
+---
+
+Required lesson IDs: `mathematics-conditional-probability-and-bayes-theorem`, `mathematics-expected-value-and-variance`.
+
+# Agent, environment, states, actions and rewards
+
+## 1. Learn from the consequences of decisions
+
+In supervised learning a training example may directly tell you its class. In reinforcement learning (RL), an agent chooses an action, observes what happens, receives a reward and decides again. The action changes the situation in which the next decision is made. There may be no label for the best action and an apparently good immediate choice may lead to a poor long-term outcome. For example, a toy robot navigating a line might incur a small cost per move but earn a reward at the goal. A good decision policy balances those consequences.
+
+You will define a sequential environment, distinguish state from observation, compute discounted returns, implement a reset/step contract with both termination and truncation, and measure a seeded random-policy baseline. Review conditional probability, expectation and variance. All experiments are local and synthetic; we do not deploy a controller, perform external actions or claim real-world performance.
+
+## 2. Objects in an RL problem
+
+At discrete time $t$ the environment has an underlying state $S_t$. An agent receives observation $O_t$ and chooses an allowed action $A_t$. The environment returns a reward $R_{t+1}$, moves to $S_{t+1}$ and delivers the next observation $O_{t+1}$. Capital letters denote random variables; lowercase $s,a,r$ denote specific realized values. The policy is the decision rule that maps available information to an action distribution; the learning algorithm changes that policy or an internal value estimate from experience. The environment defines the transition, reward, observations and stopping rules. Do not make the learning algorithm itself part of the environment's transition function unless modeling a different process.
+
+```text
+                 observation O_t
+           +---------------------------+
+           |                           v
+     environment state S_t           agent (policy)
+           ^                           |
+           |       chosen action A_t   |
+           +---------------------------+
+           |
+           +--> S_(t+1), O_(t+1), R_(t+1), termination/truncation
+```
+
+| Concept | Line-world example | Important distinction |
+|---|---|---|
+| State | Position 0, 1, 2 | Sufficient information for model dynamics |
+| Observation | Position number | May be incomplete in other environments |
+| Action | 0 = left, 1 = right | Valid commands only |
+| Reward | 1 upon reaching goal, otherwise 0 | Immediate feedback, not necessarily return |
+| Policy | Always right, or a random choice | What the agent does |
+| Episode | Reset until goal or collection cutoff | Segment of experience |
+
+For the line world positions are fully observed and dynamics are deterministic. Consider another toy environment where the same displayed position has an unseen battery charge; a move succeeds only if charge is positive. The display alone is not a sufficient Markov state if charge affects future transitions. Include charge in the state when possible, or use a history/belief representation for partial observability. The Markov property means the next-state/reward distribution depends on the current state and action, not extra past information once that state is specified. It is a modeling assumption to test, not something true of every sensor array.
+
+A reward is designed to encode an objective; maximizing it can exploit bad specifications. Rewarding speed alone might favor actions that violate safety constraints. A real application needs explicit feasible actions, evaluation of failure modes, domain oversight and a validated model or simulator. Never assume successful synthetic reward optimization authorizes unsafe real actions.
+
+### Reset and step semantics
+
+A modern Gymnasium-style API uses `obs, info = env.reset(...)` to start a fresh episode and `next_obs, reward, terminated, truncated, info = env.step(action)` for a transition. `info` contains diagnostics and may not be an input the real agent is allowed to see. Distinguish:
+
+- **Terminated:** a task-defined terminal condition occurs, e.g. reaching the goal. The episodic return has no future task rewards from that terminal condition.
+- **Truncated:** data collection stops for an external limit, e.g. the evaluator only records four steps. The underlying task could continue. Store the actual final observation before resetting; a continuing-task value target can still bootstrap through this transition.
+
+Both flags end the **collected episode** in our loop (`terminated or truncated`). This does not mean both remove the future term from a value target. Some genuine finite-horizon tasks end because the task's own remaining time reaches zero. Then the deadline belongs to the task termination, and the remaining horizon should be represented in state when needed for Markov dynamics. Gymnasium wrappers can set both flags; this lesson's simple environment makes goal termination take precedence and reports truncation only when no goal was reached. Reset before stepping again. Avoid accidentally substituting the new reset observation for the final successor.
+
+## 3. Immediate reward versus discounted return
+
+Let $T$ be the number of transitions until a true episodic end, $\gamma\in[0,1]$ the discount factor. The realized discounted return starting at time t is
+
+$$G_t=\sum_{k=0}^{T-t-1}\gamma^k R_{t+k+1}.$$
+
+The first reward after action t has exponent zero. The subscript $t+k+1$ matters: reward is indexed by the transition that produced it. We can split off the first term:
+
+$$G_t=R_{t+1}+\gamma R_{t+2}+\gamma^2R_{t+3}+\cdots.$$
+
+$$=R_{t+1}+\gamma(R_{t+2}+\gamma R_{t+3}+\cdots)=R_{t+1}+\gamma G_{t+1}.$$
+
+For a true episodic end $G_T=0$ by convention. Compute returns efficiently backward from that zero. A truncated trace has a finite *collected* return, not necessarily the complete continuing-task return. If estimating values for a continuing task, use an appropriate bootstrap estimate at the final observed state instead of asserting the future is zero.
+
+For infinite discounted tasks with bounded rewards $|R_t|\leq R_{\max}$ and $0\leq\gamma<1$, the magnitude of the return is bounded by the geometric sum $R_{\max}/(1-\gamma)$. At gamma=1 an infinite continuing positive-reward sum may diverge. Finite episodes can use gamma=1 if returns are well-defined and finite. Gamma=0 values only immediate reward; gamma near 1 gives greater weight to later outcomes. Gamma does not itself change the dynamics. If each step gives a reward of 1 forever, discounted return is $1/(1-\gamma)$: at .5 it is 2, at .9 it is 10. This is one reason discount choice affects the objective's effective horizon.
+
+### Original numerical example
+
+Rewards are [0,1,2] and $\gamma=.5$. Starting at t=0,
+
+$$G_0=0+.5(1)+.5^2(2)=0+.5+.5=1.$$
+
+Backward calculation gives $G_2=2$, $G_1=1+.5(2)=2$, $G_0=0+.5(2)=1$. This agrees. For rewards [1,1,1] and gamma .9, the return is $1+.9+.81=2.71$. In the line world two right actions from 0 produce rewards [0,1], so the discounted return is .5 when gamma=.5. A path `left,right,right` gives [0,0,1] and return .25. Undiscounted success is 1 for both paths, while discounted return rewards reaching the same goal sooner. With a finite four-step collection limit a policy repeatedly moving left gets no goal reward, but its truncated final observation is state0, not a task-defined terminal state.
+
+An RL objective is typically expected return across stochastic transitions, initial states and actions, e.g. $J(\pi)=\mathbb E_\pi[G_0]$, where $\pi$ is the policy. A single realized trajectory is not the expectation. Multiple seeds and initial-state distributions can matter; report what you measure.
+
+## 4. Execute the environment and return computations
+
+### A. Pure Python line world
+
+This independent class follows a Gymnasium-style interface, but is not a registered Gymnasium environment. The only state is position; `steps` determines the **external** collection limit, not the underlying task dynamics. The reset state is 0. Goal at 2 is terminal, left from 0 stays at 0, right moves one position. Reward one only on reaching the goal. An external time limit defaults to four. Invalid actions and stepping before reset or after collection end are rejected. No library needed.
+
+```python
+class LineWorld:
+    def __init__(self,max_steps=4):
+        if max_steps<1:raise ValueError('positive step limit required')
+        self.max_steps=max_steps;self.ended=True
+    def reset(self,seed=None):
+        self.position=0;self.steps=0;self.ended=False
+        return self.position,{'steps':0}
+    def step(self,action):
+        if self.ended:raise RuntimeError('reset before next step')
+        if action not in (0,1):raise ValueError('action must be 0 or 1')
+        self.position=max(0,min(2,self.position+(1 if action==1 else -1)))
+        self.steps+=1
+        terminated=self.position==2
+        truncated=self.steps>=self.max_steps and not terminated
+        self.ended=terminated or truncated
+        return self.position,float(terminated),terminated,truncated,{'steps':self.steps}
+
+def returns(rewards,gamma):
+    if not 0<=gamma<=1:raise ValueError('gamma must be in [0,1]')
+    G=0.;out=[]
+    for r in reversed(rewards):
+        G=r+gamma*G;out.append(G)
+    return list(reversed(out))
+
+env=LineWorld();obs,_=env.reset();trace=[]
+for a in [1,1]:
+    nxt,r,term,trunc,info=env.step(a);trace.append((obs,a,nxt,r,term,trunc));obs=nxt
+print('goal trace',trace)
+assert trace==[(0,1,1,0.,False,False),(1,1,2,1.,True,False)]
+print('returns',returns([0.,1.,2.],.5),'line world',returns([0.,1.],.5))
+assert returns([0.,1.,2.],.5)==[1.,2.,2.]
+short=LineWorld(1);short.reset();final=short.step(1)
+print('external cutoff',final[:4]);assert final[:4]==(1,0.,False,True)
+try:short.step(1)
+except RuntimeError as e:print('caught:',str(e))
+short.reset()
+try:short.step(3)
+except ValueError as e:print('caught:',str(e))
+```
+
+**Expected output (verified locally):**
+
+    goal trace [(0, 1, 1, 0.0, False, False), (1, 1, 2, 1.0, True, False)]
+    returns [1.0, 2.0, 2.0] line world [0.5, 1.0]
+    external cutoff (1, 0.0, False, True)
+    caught: reset before next step
+    caught: action must be 0 or 1
+
+The constructor requires a limit; reset initializes position and clears `ended`. Every action produces exactly one new observation and reward. Both end flags prevent collecting further until reset, while only goal termination gives reward 1. The caught exceptions are intentionally demonstrated boundary behavior. `returns` reverses a complete reward trace and implements the recurrence; if called on truncated data it returns the collected trace's discounted sums, not the unknown full task value. The line world is deterministic so `seed` is accepted only for interface parity; no random generator is needed here.
+
+### B. NumPy batch simulation, random policy and plot
+
+Compare a fixed random policy to always-right in the same deterministic line world with four-step collection limit. Sample 3000 independent episode action sequences using a local generator (seed 21). Stop at the goal; do not give additional rewards after termination. Both policies start at 0; the random policy selects left/right with equal probability. Report success and **collected** return. No RL training occurs here: the policies are fixed and this is a baseline simulation.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(21);N=3000;limit=4;gamma=.5
+A=rng.integers(0,2,size=(N,limit))
+def rollout(actions):
+    N,T=actions.shape;pos=np.zeros(N,dtype=int);done=np.zeros(N,dtype=bool)
+    reward=np.zeros((N,T));length=np.full(N,T,dtype=int)
+    for t in range(T):
+        proposed=np.clip(pos+np.where(actions[:,t]==1,1,-1),0,2)
+        pos=np.where(done,pos,proposed)
+        reached=(pos==2)&~done
+        reward[reached,t]=1.;length[reached]=t+1;done|=reached
+    G=reward@(gamma**np.arange(T))
+    return done,length,G
+random=rollout(A);right=rollout(np.ones_like(A))
+# Exhaust every one of the 2^4 equally likely action strings for an exact baseline.
+from itertools import product
+exact=rollout(np.array(list(product([0,1],repeat=limit))))
+for name,(success,length,G) in [('random',random),('always right',right),('exact random enumeration',exact)]:
+    print(name,'success',round(float(success.mean()),4),'mean steps',round(float(length.mean()),4),'collected G',round(float(G.mean()),4))
+assert right[0].all() and np.all(right[1]==2) and np.all(right[2]==.5)
+assert np.isclose(exact[0].mean(),.5) and np.isclose(exact[2].mean(),.171875)
+fig,ax=plt.subplots(1,2,figsize=(8.1,3.5));bins=np.arange(1.5,5.6,1)
+ax[0].hist(random[1],bins=bins,weights=np.ones(N)/N,alpha=.65,label='random');ax[0].hist(right[1],bins=bins,weights=np.ones(N)/N,alpha=.5,label='right');ax[0].set(xlabel='collected episode length',ylabel='fraction',title='Time to goal or cutoff',xticks=[2,3,4]);ax[0].legend()
+ax[1].bar(['random','always right'],[random[2].mean(),right[2].mean()]);ax[1].set(ylabel='mean discounted collected return',title='Fixed policies, same environment');fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    random success 0.5087 mean steps 3.3643 collected G 0.1753
+    always right success 1.0 mean steps 2.0 collected G 0.5
+    exact random enumeration success 0.5 mean steps 3.375 collected G 0.1719
+
+The `(N,T)` action array gives one independent sequence per episode. `done` tracks only successful terminal transitions; unachieved episodes are truncated after four steps. A goal reward can occur only once. `reward @ discounts` computes one return per row; do not average rewards across time before applying discounts. The exact enumeration checks the simulation: four action strings reach goal at step2, two more at step3, two more at step4, so success $(4+2+2)/16=.5$ and return $(4(.5)+2(.25)+2(.125))/16=.171875$. The remaining eight strings are cut off. The random-policy estimate fluctuates about this exact finite-collection value; no training improvement or real-world sample efficiency claim is made. The plot distinguishes early success from four-step collection length, which can include either success or truncation. The success flag is the separate metric. Always-right is optimal in this simple deterministic task for positive gamma below 1 because reaching the only reward as early as possible maximizes return. That statement does not imply a real control policy should be greedy in physical systems.
+
+### C. Optional professional API: Gymnasium
+
+Gymnasium provides standardized environment, spaces, and wrappers for RL experiments. The original FrozenLake fixture below demonstrates the modern contract on a deterministic toy grid. It requires the external optional `gymnasium` package, installed in a suitable native Python environment. This package is not available in the authoring runtime; this exact example is syntax checked but **not locally executed**. The core line-world and batch examples above are actually executed and cover the contract without it. No pretrained model or download is needed once Gymnasium is installed.
+
+```python optional
+import gymnasium as gym
+env=gym.make('FrozenLake-v1',is_slippery=False)
+obs,info=env.reset(seed=1)
+obs,reward,terminated,truncated,info=env.step(1)
+assert env.observation_space.contains(obs)
+assert isinstance(terminated,bool) and isinstance(truncated,bool)
+print('valid observation and separate end flags')
+env.close()
+```
+
+**Execution status:** Not verified in this environment. Not executed: missing gymnasium
+
+    Expected stdout from hand calculation (not executed):
+    valid observation and separate end flags
+
+`make` selects the registered environment and deterministic dynamics here. `reset(seed=1)` initializes its random source if relevant. `observation_space.contains` checks the observation's contract; actions should also be validated by `action_space`. `step` returns five values. `close` releases resources. Do not assume the action semantics of FrozenLake match the line world; environments define their own spaces. Use official environment documentation and distinguish task termination from a wrapper's collection limit.
+
+## 5. Engineering and evaluation
+
+A simulator is a model of a task, not evidence that real dynamics are safe or accurate. Design unit tests for boundary states, illegal actions, reward timing, stochastic probabilities, reset behavior and stopping flags. Test deterministic traces before learning. Store transitions `(obs, action, reward, next_obs, terminated, truncated)` with versioned environment and reward definitions. When a wrapper resets automatically, preserve the actual final observation if the learner needs it. Keep training and evaluation policies separate: a learning agent may explore during training but evaluate a specified fixed policy on repeated seeds and conditions. Report average return, success, safety/constraint metrics and truncation rate; reward alone may hide unwanted behavior.
+
+RL differs from supervised classification because actions affect future data and labels are not provided for optimal actions. Planning with known dynamics computes decisions from a model; model-free RL estimates values or policy from experience. Bandits model decisions without an evolving action-dependent state, while full RL handles long-term dependencies. Partial observability, nonstationarity, reward misspecification and costly exploration can limit feasibility. Tiny fully known line worlds are useful for verifying equations and APIs, not for claiming production autonomy.
+
+## 6. Practice with worked solutions
+
+**1. Reward versus return.** For [1,1,1] and gamma .9, $G_2=1$, $G_1=1+.9=1.9$, $G_0=1+.9(1.9)=2.71$. With gamma0, each return equals the corresponding immediate reward. With gamma1 all remaining rewards add without discount.
+
+**2. Indexing.** Starting at t=1 for rewards $R_1=0,R_2=1,R_3=2$, gamma .5 gives $G_1=R_2+.5R_3=2$. Don't use exponent t=1 for the first included reward; the discount resets relative to the return's start.
+
+**3. Terminate or truncate.** `LineWorld(max_steps=1)`, action right from 0: next position1, reward0, terminated false, truncated true. The task hasn't reached goal, so a continuing-value target may bootstrap from position1. At max_steps2 and two rights: goal2, reward1, terminated true, truncated false under the local precedence rule. Both end collection; only true termination removes future task value.
+
+**4. Partial observation.** Same displayed position, hidden battery differs, next action transitions differ. Position alone is not sufficient. Include battery state if available or model partial observability with history/beliefs. Do not infer Markov merely because an observation is a numeric vector.
+
+**5. Debug.** Loop resets after cutoff, stores reset position as `next_obs`, then learns with both flags treated terminal. This corrupts transition and continuation semantics. Store final next observation and both flags before reset; stop collecting on either, but use true terminal to decide zero bootstrap for a continuing task.
+
+**6. Mini-project.** The class and batch rollout solve the requested local interface, time-limit checks and random baseline. Add a negative per-step cost or a larger goal distance; document reward semantics and expected optimal policy before testing. For stochastic action slips, use a seeded environment generator and compare empirical success to exact small transition enumeration. Separate changes in objective from improvements in policy. Report multiple seeds and validation boundaries, not claims about real robotics.
+
+**Interview:** Why is reward not return? Reward is immediate, return sums future rewards. Why distinguish truncation and termination? Collection cutoff need not end the modeled task. Is observation always state? No, hidden variables can matter. **Revision:** agent chooses action, environment transitions and rewards, episode flags control collection, discount defines value objective.
+
+## References
+
+- [Gymnasium environment API](https://gymnasium.farama.org/api/env/)
+- [Gymnasium time limit handling](https://gymnasium.farama.org/tutorials/gymnasium_basics/handling_time_limits/)
+- [Reinforcement Learning: An Introduction, Sutton and Barto](http://incompleteideas.net/book/the-book-2nd.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-agent-environment-states-actions-and-rewards-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Reset to an initial state, choose a legal action, apply the environment transition and record the resulting reward. Continue until the task terminates or a collection limit truncates the episode. Multiply the first reward by one, the next by gamma and so on before summing. Do not confuse the reward received now with the value of all later outcomes.
+
+### Guided mathematical steps
+
+**Step 1.** G is discounted return, gamma discount, r_t reward and T the specified finite reward-sequence length.
+
+$$G=\sum_{t=0}^{T-1}\gamma^t r_t$$
+
+**Step 2.** Evaluate the independent three-reward illustration in temporal order.
+
+$$G=0+0.5(1)+0.5^2(2)=1$$
+
+### Solved numerical example
+
+For rewards [0,1,2] and gamma=0.5, return is zero plus 0.5 plus 0.25*2=1. In a three-position line world starting at zero, two right actions reach state two; the second action receives reward one and terminates.
+
+### Guided teaching lab
+
+LineWorld starts at zero. Right action reaches one with reward zero and not terminated; another reaches two with reward one and terminates. The separate three-reward example [0,1,2] at discount 0.5 has return 0+0.5+0.25*2=1; it is independent of the two-action trajectory.
+
+### Assumptions
+
+The line world is fully observed and deterministic with a simple terminal goal. Its reward is an intentionally narrow teaching objective.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+class LineWorld:
+
+    def reset(self):
+        self.state = 0
+        self.done = False
+        return (self.state, {})
+
+    def step(self, action):
+        if self.done:
+            raise RuntimeError('reset after termination')
+        if action not in (0, 1):
+            raise ValueError('action')
+        self.state = max(0, min(2, self.state + (1 if action else -1)))
+        self.done = self.state == 2
+        return (self.state, float(self.done), self.done, False, {})
+env = LineWorld()
+assert env.reset()[0] == 0
+assert env.step(1)[:3] == (1, 0.0, False)
+assert env.step(1)[:3] == (2, 1.0, True)
+assert sum((0.5 ** t * r for t, r in enumerate([0.0, 1.0, 2.0]))) == 1.0
+```
+
+```python
+import numpy as np
+rewards = np.array([0.0, 1.0, 2.0])
+discounts = 0.5 ** np.arange(3)
+assert rewards @ discounts == 1.0
+observations = np.array([0, 1, 2])
+assert observations.shape == (3,)
+```

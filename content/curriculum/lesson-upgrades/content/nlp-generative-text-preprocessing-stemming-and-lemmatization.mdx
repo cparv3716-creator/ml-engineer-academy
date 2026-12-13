@@ -1,0 +1,213 @@
+---
+id: nlp-generative-text-preprocessing-stemming-and-lemmatization
+title: "Text preprocessing, stemming and lemmatization"
+status: published
+---
+
+Required lesson IDs: `evaluation-train-validation-test-splitting`.
+
+# Text preprocessing, stemming and lemmatization
+
+## 1. Clean text for a purpose, not by habit
+
+A support search may need to match `Café` and `CAFÉ`, but preserve `AbC-12` as a case-sensitive product identifier. A sentiment system must distinguish `good` from `not good`. Text preprocessing is a reproducible decision about which distinctions are useful for the target, not a universal recipe for making text lowercase and removing punctuation. Start by defining the prediction or retrieval task, supported languages and evaluation examples. Split raw documents into appropriate train/validation/test groups before fitting any vocabulary or corpus statistics.
+
+```text
+raw text --> Unicode normalization --> case and whitespace policy
+         --> token boundaries --> optional stem OR contextual lemma
+         --> model-specific vocabulary / features
+```
+
+Retain original text and transformation version where privacy rules allow. Each stage can be separately tested and ablated; avoid applying your own stemmer or stop-word list before a pretrained tokenizer unless the checkpoint's documented contract calls for it.
+
+## 2. Unicode and string equality
+
+Python strings consist of Unicode code points; a visible grapheme can contain several code points, and UTF-8 may represent a code point using several bytes. `Cafe\u0301` (e followed by combining acute) has five code points; `Café` has four. They can render identically while comparing unequal. Unicode NFC composes canonically equivalent sequences where possible. NFD decomposes them; NFKC additionally maps compatibility characters, potentially erasing distinctions (e.g. a superscript digit). Casefolding supports broader Unicode caseless matching than `lower`, but may alter length and meaning, e.g. German sharp s becomes `ss`. Neither handles all linguistic or security equivalence problems.
+
+Let $f:\mathcal S\to\mathcal S$ be a deterministic string normalization on the set of accepted strings $\mathcal S$. Let $n,c,w$ be the Unicode, case and whitespace transformations. A documented order is $f=w\circ c\circ n$, meaning normalize first, then casefold, then collapse whitespace. We can apply NFC again after casefold to preserve normalized output. A useful tested invariant is idempotence:
+
+$$
+f(f(s))=f(s).
+$$
+
+It means a second application should not change the result, not that the original meaning survives. Mapping every string to empty text is idempotent but useless for most tasks. Define task-sensitive pairs expected to collide and pairs expected to remain distinct. A collision $f(s_1)=f(s_2)$ removes the distinction between the originals from the representation. For a deterministic downstream classifier $g$, if normalized representations match then $g(f(s_1))=g(f(s_2))$. A task that demands different predictions for these inputs cannot be solved from that representation alone. This simple derivation explains why cleanup can create irreducible errors.
+
+### Python: normalization policies and regression tests
+
+Standard library only. `casefold` is conditional rather than implicit. `split()` on whitespace and `join` normalize whitespace; punctuation and negation remain. Here this is appropriate for caseless prose search, while identifiers use case-sensitive mode. The Unicode escape in the first input is an actual combining character when Python evaluates it.
+
+```python
+import unicodedata as ud
+def normalize(text,caseless=True):
+    if not isinstance(text,str):raise TypeError('expected string')
+    s=ud.normalize('NFC',text)
+    if caseless:s=ud.normalize('NFC',s.casefold())
+    return ' '.join(s.split())
+a='Cafe\u0301';b='Caf\u00e9'
+print('code points',len(a),len(b),'raw equal',a==b,'NFC equal',ud.normalize('NFC',a)==b)
+for s in [a,'  CAFÉ\t','Straße','not good','C++','AbC-12','']:
+    r=normalize(s);print(repr(s),'->',repr(r),'idempotent',normalize(r)==r)
+print('identifier',normalize('AbC-12',caseless=False))
+print('compatibility',ud.normalize('NFKC','x²'))
+assert normalize('not good')!=normalize('good')
+assert normalize('AbC-12',False)!=normalize('abc-12',False)
+```
+
+**Expected output (verified locally):**
+
+    code points 5 4 raw equal False NFC equal True
+    'Café' -> 'café' idempotent True
+    '  CAFÉ\t' -> 'café' idempotent True
+    'Straße' -> 'strasse' idempotent True
+    'not good' -> 'not good' idempotent True
+    'C++' -> 'c++' idempotent True
+    'AbC-12' -> 'abc-12' idempotent True
+    '' -> '' idempotent True
+    identifier AbC-12
+    compatibility x2
+
+The two accent strings match after NFC. The normalized output retains `not` and `++` but casefolds `AbC-12` unless disabled. NFKC turns `x²` into `x2`; those may not have the same meaning. The test shows the chosen policy, not that all Unicode equivalences are semantically valid. Do not use display length or UTF-8 byte length as token count.
+
+## 3. Tokenization, stemming and lemmatization
+
+After normalization a lexical model may tokenize by spaces or more nuanced boundaries. A simple space split preserves `C++` but treats `good!` and `good` differently, while a punctuation-stripping regex may erase important symbols. Decide how URLs, identifiers, emoji, numbers, contractions and languages without space-delimited words should behave. Empty input needs an explicit no-content policy. Pretrained subword models handle boundaries differently; retain their exact tokenizer.
+
+Stemming maps inflected or related forms using heuristic affix rules. Porter stemming on English often yields `running -> run`, `studies -> studi`; the result need not be a dictionary word. Lemmatization selects a linguistic base form, often using vocabulary and part of speech. English `was -> be` is irregular; `saw` can mean the noun saw or past-tense verb see. A lookup table can demonstrate the idea, but cannot infer context like a full POS-aware lemmatizer. Stemming or lemmatization may collapse differences valuable for tense, sentiment or domain retrieval.
+
+| Surface | Possible stem | Lemma with appropriate POS |
+| --- | --- | --- |
+| running (verb) | run | run |
+| studies (verb) | studi | study |
+| was (verb) | wa | be |
+| saw (noun / verb) | saw | saw / see |
+
+### Native NLTK and tiny explicit lemma fixture
+
+Requires NLTK locally; PorterStemmer needs no downloaded corpus. The following dictionary is intentionally a four-entry pedagogical fixture, **not** a general English lemmatizer. Real WordNet or other linguistic resources require separately installed data and sometimes POS tagging. There is no download in this cell.
+
+Runtime boundary: Optional native/framework environment: nltk. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from nltk.stem import PorterStemmer
+stem=PorterStemmer()
+lemma={('running','verb'):'run',('studies','verb'):'study',('was','verb'):'be',('saw','verb'):'see'}
+for word,pos in [('running','verb'),('studies','verb'),('was','verb'),('saw','noun'),('saw','verb')]:
+    print(word,pos,'stem',stem.stem(word),'fixture lemma',lemma.get((word,pos),word))
+```
+
+**Expected output (verified locally):**
+
+    running verb stem run fixture lemma run
+    studies verb stem studi fixture lemma study
+    was verb stem wa fixture lemma be
+    saw noun stem saw fixture lemma saw
+    saw verb stem saw fixture lemma see
+
+Stem output depends on algorithm and language. Both senses of `saw` have the same stem; the fixture uses known POS to distinguish them. Real POS may be wrong and resource coverage matters. Compare whether stemming helps your intended evaluation rather than assuming it is always beneficial.
+
+## 4. Worked representation failure and practical experiment
+
+Consider a two-term vocabulary $(good,not)$ and count representation. Tokens $(not,good,good)$ map to vector $(2,1)$, because count counts multiplicities. If a stop-word list removes `not`, `good` and `not good` both map to $(1,0)$. No deterministic classifier over those resulting vectors can predict opposite labels. With retained negation, the vectors $(1,0)$ and $(1,1)$ differ, so a linear model could distinguish them on this fixture. This does not prove it understands every negation construction.
+
+The following synthetic retrieval audit compares a preserving policy and an intentionally destructive one, using Python standard library counts and exact query matching. It reports which labeled pairs collide, and shows how the same term counts can still lose order. The count plot makes the collision visible. Matplotlib is required for the plot.
+
+```python
+from collections import Counter
+import matplotlib.pyplot as plt
+pairs=[('good','not good'),('C++','C'),('AbC-12','abc-12'),('dog bites man','man bites dog')]
+def keep(s):return tuple(s.split())
+def bad(s):return tuple(t for t in ''.join(ch for ch in s.lower() if ch.isalnum() or ch.isspace()).split() if t!='not')
+for x,y in pairs:
+    print(repr(x),repr(y),'ordered preserve collision',keep(x)==keep(y),'destructive collision',bad(x)==bad(y),'bag collision',Counter(keep(x))==Counter(keep(y)))
+texts=['good','not good','not good good'];vocab=['good','not']
+counts=[[Counter(keep(s))[t] for t in vocab] for s in texts]
+print('count matrix',counts)
+fig,ax=plt.subplots(figsize=(5,3),layout='constrained')
+im=ax.imshow(counts,cmap='Blues',vmin=0,vmax=2);ax.set_xticks(range(2),vocab);ax.set_yticks(range(3),texts)
+for i,row in enumerate(counts):
+    for j,v in enumerate(row):ax.text(j,i,str(v),ha='center',va='center',color='white' if v==2 else 'black')
+ax.set_title('Preserving the negation coordinate');fig.colorbar(im,ax=ax);plt.show()
+```
+
+**Expected output (verified locally):**
+
+    'good' 'not good' ordered preserve collision False destructive collision True bag collision False
+    'C++' 'C' ordered preserve collision False destructive collision True bag collision False
+    'AbC-12' 'abc-12' ordered preserve collision False destructive collision True bag collision False
+    'dog bites man' 'man bites dog' ordered preserve collision False destructive collision False bag collision True
+    count matrix [[1, 0], [1, 1], [2, 1]]
+
+Even the preserving bag representation collides on reversed agent/object sentences; token sequence retains order. The destructive rule is intentionally flawed, not a recommended production tokenizer. The test table measures known collisions on authored examples, not model accuracy.
+
+## 5. Exercises and complete solutions
+
+**1. Unicode.** Why can `len('Cafe\u0301')` differ from `len('Café')`? **Solution:** the decomposed form contains separate e and combining acute code points, so five versus four. NFC composes the equivalent accent sequence. It is still not a general grapheme counter.
+
+**2. Counterexample.** Show why idempotence does not guarantee meaning. **Solution:** $f(s)=\text{empty string}$ for every s; applying it twice returns empty, but distinct inputs collide. Use task-relevant expected-equivalence tests as well.
+
+**3. Debugging.** A sentiment pipeline removes `not`, `never` and all punctuation by a generic stop list. **Solution:** compare original and transformed pairs such as `good` versus `not good` and `good!` versus `good?`. Retain negators and relevant punctuation or use the checkpoint tokenizer; measure held-out performance with/without policy and inspect errors. Do not tune on test.
+
+**4. Linguistic choice.** Lemmatize `saw` without context. **Solution:** ambiguous; noun lemma saw, verb past tense of see. A context/POS-aware tool is needed, and the tag may be uncertain. A stem is a different kind of output.
+
+**5. Engineering.** Version a ticket preprocessing service. **Solution:** save policy version, Unicode form, case rules, tokenizer version, resource versions, language and empty-input behavior. Store raw text subject to governance, fit corpus-dependent stages only on training documents, add regression fixtures for negation and IDs, and compare offline retrieval before rollout. Preserve rollback compatibility with model feature coordinates.
+
+**Interview:** Why not globally lowercase? Case may carry information. Why keep a frozen transform at serving? Training/serving skew changes representation. Why do pretrained tokenizers differ from handwritten preprocessing? Checkpoints learned specific vocabulary, normalization and tokenization conventions.
+
+**Revision:** preprocessing is part of the model, not an invisible cleaning utility. Define representation, test collisions, document optional morphology, preserve task signals and fit corpus statistics on the proper split.
+
+## References
+
+- [Python Unicode normalization](https://docs.python.org/3/library/unicodedata.html)
+- [Unicode normalization forms](https://unicode.org/reports/tr15/)
+- [NLTK stemmers](https://www.nltk.org/api/nltk.stem.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-text-preprocessing-stemming-and-lemmatization-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Choose the task-relevant equivalences first. Compose Unicode normalization, whitespace normalization and an explicit case rule. Test a canonically decomposed accent against its composed form. Then test counterexamples such as negation, case-sensitive identifiers and punctuation-heavy technical terms. Stemming and lemmatization should be optional stages with separate tests, not hidden inside an unexplained cleaning function.
+
+### Solved numerical example
+
+The decomposed string cafe followed by a combining acute accent contains five code points, while composed café has four. NFC makes their representations match. The tokens good and not good must remain different if negation matters. A lookup example maps was to be, while a suffix stemmer cannot be assumed to infer that irregular form.
+
+### Guided teaching lab
+
+The decomposed Cafe plus combining accent contains five code points; composed CAFÉ has four. NFC plus casefold yields café in both cases. Splitting and joining whitespace makes the demonstrated policy idempotent. The words not good stay distinct from good because the negation is retained.
+
+### Assumptions
+
+The demonstrated matching policy is caseless and canonical Unicode equivalence is desired. English stemming rules do not generalize automatically to other languages or code.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import unicodedata
+
+def normalize(text):
+    return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
+a = 'Café'
+b = 'CAFÉ'
+assert normalize(a) == normalize(b) == 'café'
+assert normalize(normalize(a)) == normalize(a)
+assert normalize('not good') != normalize('good')
+lemma = {'was': 'be', 'cars': 'car'}
+assert lemma.get('was', 'was') == 'be'
+```
+
+```python
+import numpy as np
+tokens = ['not', 'good', 'good']
+vocabulary = ['good', 'not']
+counts = np.array([tokens.count(term) for term in vocabulary])
+np.testing.assert_array_equal(counts, [2, 1])
+assert counts.sum() == 3
+```

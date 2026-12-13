@@ -1,0 +1,320 @@
+---
+id: preprocessing-standardization-normalization-and-robust-scaling
+title: "Standardization, normalization and robust scaling"
+status: published
+---
+
+Required lesson IDs: `evaluation-train-validation-test-splitting`.
+
+# Standardization, normalization and robust scaling
+
+Imagine two features: annual income in rupees and age in years. A difference of 10,000 rupees may numerically overwhelm a 10-year age difference, even if both are equally relevant. Gradient-based optimization, distance calculations and regularization can therefore depend on units. Scaling changes a feature's numerical representation so the model can compare or optimize it more sensibly. It does not automatically create meaningful features or remove data problems.
+
+## Learning objectives
+
+- Derive column-wise standard, min-max and robust scaling.
+- Distinguish feature-wise scaling from row-wise L1/L2 normalization.
+- Compute and check training invariants, constant-feature behavior and held-out extrapolation.
+- Choose scaling according to estimator geometry and prevent leakage in validation.
+
+**Prerequisite:** Train, validation and test splitting. Review column/row axes, mean, variance and Euclidean norm. Here $X\in\mathbb R^{n\times d}$ is a training matrix of $n$ rows and $d$ features, with column index $j$ and row index $i$.
+
+## Standardization: learn a center and scale per feature
+
+For observed finite training values in column $j$, define
+
+$$\mu_j=\frac1n\sum_i X_{ij},\qquad \sigma_j^2=\frac1n\sum_i(X_{ij}-\mu_j)^2.$$
+
+With nonzero scale, the standardized feature is
+
+$$Z_{ij}=\frac{X_{ij}-\mu_j}{\sigma_j}.$$
+
+Derive the training mean:
+
+$$\frac1n\sum_i Z_{ij}=\frac{\sum_i X_{ij}-n\mu_j}{n\sigma_j}=0.$$
+
+The training empirical population variance (denominator $n$, since its transformed mean is zero) is
+
+$$\frac1n\sum_i Z_{ij}^2=\frac{\sum_i(X_{ij}-\mu_j)^2}{n\sigma_j^2}=1.$$
+
+The proof applies only to the fitting sample, to nonconstant columns and the stated denominator. It says nothing about skewness, multimodality, independence or normality. The transformation is affine; it preserves order and relative differences up to a positive scaling. Held-out rows need not have mean zero or variance one. Inverse transform is $X_{ij}=\mu_j+\sigma_j Z_{ij}$. A constant column has zero variance, so a direct divide is invalid; `StandardScaler` sets a scale of 1 for constant features, allowing centering without division by zero. Near-constant columns can amplify noise; consider whether the feature is useful.
+
+### Numerical calculation
+
+| Row | Feature 1 | Feature 2 |
+|---|---:|---:|
+| a | 1 | 10 |
+| b | 3 | 14 |
+
+Column means $(2,12)$; deviations $(-1,-2)$ and $(1,2)$. Variances $(1,4)$ and standard deviations $(1,2)$. Standardized rows are $(-1,-1)$ and $(1,1)$. New row $(5,20)$ becomes $((5-2)/1,(20-12)/2)=(3,4)$. These are not bounded probabilities.
+
+### Pure Python: fit and reuse statistics
+
+```python
+from math import sqrt
+train = [1., 3.]
+mu = sum(train) / len(train)
+sigma = sqrt(sum((x - mu) ** 2 for x in train) / len(train))
+scale = sigma if sigma else 1.
+print('Mean and scale:', mu, scale)
+print('Train:', [(x - mu) / scale for x in train])
+print('New value:', (5 - mu) / scale)
+```
+
+Expected output:
+
+```text
+Mean and scale: 2.0 1.0
+Train: [-1.0, 1.0]
+New value: 3.0
+```
+
+The fitted mean and scale are reused; a single new row does not supply a fresh variance. The toy constant-column branch implements the scale-one policy. Check for missing/nonfinite inputs and empty arrays before computing these statistics; in sklearn, NaNs are ignored at scaler fit and preserved by transform, not imputed.
+
+### NumPy: vectorized columns
+
+```python
+import numpy as np
+X = np.array([[1., 10.], [3., 14.]])
+mu = X.mean(axis=0)
+scale = X.std(axis=0, ddof=0)
+Z = (X - mu) / np.where(scale == 0, 1, scale)
+print('Mean/scale:', mu.tolist(), scale.tolist())
+print('Standardized:', Z.tolist())
+print('Training invariants:', Z.mean(axis=0).tolist(), Z.var(axis=0).tolist())
+print('New row:', ((np.array([5., 20.]) - mu) / scale).tolist())
+```
+
+Expected output:
+
+```text
+Mean/scale: [2.0, 12.0] [1.0, 2.0]
+Standardized: [[-1.0, -1.0], [1.0, 1.0]]
+Training invariants: [0.0, 0.0] [1.0, 1.0]
+New row: [3.0, 4.0]
+```
+
+`axis=0` reduces rows and leaves one number per feature. Broadcasting uses the same column statistics in every row. For general data use tolerances for floating comparisons, not exact equalities.
+
+## Min-max scaling: map training extrema to an interval
+
+For a column with training minimum $a$ and maximum $b>a$, map to target interval $[l,u]$, where $u>l$:
+
+$$z=l+(u-l)\frac{x-a}{b-a}.$$
+
+At $x=a$ the fraction is zero; at $x=b$ it is one. This is the unique affine map taking the two endpoints to the chosen endpoints. New values outside $[a,b]$ extrapolate unless clipping is enabled. Min-max scaling is sensitive to extrema, and clipping destroys information outside the range. For a constant column, sklearn uses a defined zero-range fallback rather than dividing by zero.
+
+## Robust scaling: use central quantiles
+
+$$z=\frac{x-Q_2}{Q_3-Q_1},$$
+
+where $Q_2$ is the training median and $Q_3-Q_1$ is the IQR, assuming nonzero IQR. This center/scale is less sensitive to extremes than the mean and standard deviation, but it does not clip or make the distribution Gaussian. With sklearn's default `unit_variance=False`, the scale is the quantile range; the optional unit-variance adjustment refers to a normal reference distribution. If IQR is zero, sklearn uses a safe scale fallback. A near-zero IQR may still be a sign of a sparse/discrete feature needing domain treatment.
+
+### Compare the three fitted transformations
+
+```python
+from sklearn.preprocessing import StandardScaler, MinMaxScaler, RobustScaler
+train = [[1.], [2.], [3.], [4.], [100.]]
+for name, scaler in [('standard', StandardScaler()), ('minmax', MinMaxScaler()), ('robust', RobustScaler())]:
+    scaler.fit(train)
+    import numpy as np
+    print(name, np.round(scaler.transform([[3.], [100.], [200.]]).ravel(), 3).tolist())
+print('Clipped min-max:', MinMaxScaler(clip=True).fit(train).transform([[200.]]).tolist())
+```
+
+Expected output:
+
+```text
+standard [-0.487, 1.999, 4.563]
+minmax [0.02, 1.0, 2.01]
+robust [0.0, 48.5, 98.5]
+Clipped min-max: [[1.0]]
+```
+
+The robust value of 98.5 is intentionally large: an outlier-resistant center is not an outlier remover. Standard deviations, min/max and medians all come from the same five training rows. The clipped min-max variant represents any sufficiently large new value by the same maximum; assess this loss before use.
+
+## Row normalization: change magnitude, preserve direction
+
+For one row $x=(x_1,\ldots,x_d)$, L2 norm $\|x\|_2=\sqrt{\sum_j x_j^2}$. If the norm is positive, define $z=x/\|x\|_2$. Then
+
+$$\|z\|_2^2=\sum_j\frac{x_j^2}{\sum_k x_k^2}=1.$$
+
+Row $(3,4)$ has norm 5 and maps to $(0.6,0.8)$. Row $(6,8)$ maps to the same direction: magnitude information is lost. L1 normalization uses $\|x\|_1=\sum_j|x_j|$ and yields absolute entries summing to one, not necessarily nonnegative entries summing to one. A zero row has undefined direction; sklearn leaves it zero. Row normalization is stateless in the sense that each new row's own norm is used; `fit` checks the schema, not population means. This is useful for text vectors and cosine-like comparisons when magnitude is irrelevant, but harmful if total spending or demand is predictive.
+
+```python
+import numpy as np
+from sklearn.preprocessing import Normalizer
+X = [[3., 4.], [6., 8.], [0., 0.]]
+Z = Normalizer(norm='l2').fit_transform(X)
+print('Rows:', np.round(Z, 3).tolist())
+print('Norms:', np.linalg.norm(Z, axis=1).tolist())
+print('L1:', np.round(Normalizer(norm='l1').fit_transform([[3., -4.]]), 3).tolist())
+```
+
+Expected output:
+
+```text
+Rows: [[0.6, 0.8], [0.6, 0.8], [0.0, 0.0]]
+Norms: [1.0, 1.0, 0.0]
+L1: [[0.429, -0.571]]
+```
+
+## Why scale changes a model
+
+For a Euclidean distance or RBF kernel, changing feature units directly changes the geometry. In a linear model with L2 penalty $\lambda\sum_j\beta_j^2$, multiplying a feature by 100 allows the corresponding coefficient to be divided by 100 without changing its unpenalized prediction; its penalty contribution becomes 10,000 times smaller. Scaling can make penalty strengths more comparable and improve conditioning for optimization, although it does not guarantee good conditioning or faster convergence. Decision-tree thresholds depend on ordering, so positive affine scaling generally has little benefit for ordinary tree models (subject to implementation details). Choose by estimator and validation rather than habit.
+
+```python
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+train = [[1., 1000.], [3., 3000.]]
+queries = [[1., 1000.], [3., 1000.], [1., 3000.]]
+Q = np.array(queries)
+S = StandardScaler().fit(train).transform(Q)
+print('Original distances:', np.linalg.norm(Q[1:] - Q[0], axis=1).tolist())
+print('Scaled distances:', np.linalg.norm(S[1:] - S[0], axis=1).tolist())
+```
+
+Expected output:
+
+```text
+Original distances: [2.0, 2000.0]
+Scaled distances: [2.0, 2.0]
+```
+
+The two features in this teaching fixture have proportional training variations. Standardization makes equal standardized deviations contribute equally, which is a modeling assumption rather than evidence of equal importance. Sparse one-hot or text matrices can become dense when centered; `StandardScaler(with_mean=False)` avoids centering sparse input, or choose a sparse-compatible transformation. Never densify a large sparse matrix just to make an example work.
+
+### Visualize row versus column axes
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(figsize=(5.5, 4.3))
+ax.quiver([0, 0, 0], [0, 0, 0], [3, 6, .6], [4, 8, .8],
+          angles='xy', scale_units='xy', scale=1, width=.014)
+ax.scatter([3, 6, .6], [4, 8, .8], s=35)
+for x, y, label in [(3,4,'(3,4)'), (6,8,'(6,8)'), (.6,.8,'unit vector')]:
+    ax.annotate(label, (x,y), xytext=(4,5), textcoords='offset points')
+ax.set(xlim=(-.4,7), ylim=(-.4,9), aspect='equal', xlabel='Feature 1', ylabel='Feature 2',
+       title='L2 normalization keeps direction')
+ax.grid(alpha=.25)
+fig.tight_layout()
+print('Unit norm:', 1.0)
+plt.show()
+```
+
+Expected output:
+
+```text
+Unit norm: 1.0
+```
+
+The arrows share direction but have different lengths; normalization removes those length differences. Column scaling instead uses the same trained coordinate-specific factor across rows and can change their relative angles.
+
+## Practice with worked solutions
+
+**Hints before checking the worked solutions:** Calculate training mean, spread and extrema before looking at the new value. In the constant-column exercise, check the saved scaler state and distinguish a scale fallback from a real standard deviation.
+
+**Calculation.** Training column [2,6]. Solution: mean 4, population scale 2, standardized [−1,1]. A new 10 becomes 3. Min-max with [0,1] maps 10 to (10−2)/(6−2)=2, not 1 unless clipped.
+
+**Coding.** Confirm training-only state and a constant column.
+
+```python
+from sklearn.preprocessing import StandardScaler
+s = StandardScaler().fit([[1., 5.], [3., 5.]])
+print('Scale:', s.scale_.tolist())
+print('Test:', s.transform([[5., 8.]]).tolist())
+```
+
+Expected output:
+
+```text
+Scale: [1.0, 1.0]
+Test: [[3.0, 3.0]]
+```
+
+A previously constant column can change at deployment. The new standardized value 3 in that column is not a three-standard-deviation event; its scale is a fallback, so monitor drift.
+
+**Debugging.** Standardizing a validation split with its own mean produces an apparently centered test set but leaks cohort information and creates inconsistent predictions. Use a training-fitted scaler inside a pipeline and apply `transform` to validation.
+
+**Application.** When modeling transaction vectors, compare row normalization if purchase composition matters, with feature scaling if both composition and total magnitude matter. Use appropriate baselines and inspect validation performance.
+
+**Interview.** Does standardization make all features Gaussian? No; the derivation establishes two empirical moments for nonconstant training features only. Shape and dependence remain.
+
+## Revision and references
+
+Column scaling learns training statistics; row normalization uses each row's norm. Standardization, min-max and robust scaling solve different numerical problems. Persist state and schema, handle zero denominators, and validate estimator-specific benefits.
+
+- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html).
+- [StandardScaler](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.StandardScaler.html).
+- [Normalizer](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.Normalizer.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `preprocessing-standardization-normalization-and-robust-scaling-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Summing centered training values gives zero because n copies of the mean equal the original sum. Dividing squared centered values by $s^2$ makes their empirical mean square one when s is positive. This proves zero mean and unit population-style variance on fitted data, not on arbitrary future batches. For row normalization, the squared norm becomes the sum of squared coordinates divided by the original squared norm, which is one.
+
+### Guided mathematical steps
+
+**Step 1.** X has observation rows i and feature columns j; mu_j and positive s_j are saved training means/scales.
+
+$$z_{ij}=(X_{ij}-\mu_j)/s_j$$
+
+**Step 2.** Compute the two feature summaries of the fixture.
+
+$$\mu=(2,12),\quad s=(1,2)$$
+
+**Step 3.** Subtract and divide along the feature axis.
+
+$$Z=\begin{bmatrix}-1&-1\\1&1\end{bmatrix}$$
+
+**Step 4.** For a different row-normalization operation, divide that row by its own nonzero Euclidean norm.
+
+$$u=(3,4)/\sqrt{3^2+4^2}=(0.6,0.8)$$
+
+### Solved numerical example
+
+For column $(1,3)$, mean is 2 and population standard deviation is 1, so standardized values are $(-1,1)$. For row $(3,4)$, Euclidean norm is 5 and normalized row is $(0.6,0.8)$. These are different axes and different invariants.
+
+### Guided teaching lab
+
+Columns [1,3] and [10,14] have means [2,12], scales [1,2], giving rows [-1,-1],[1,1]. Row [3,4] has Euclidean length five, so normalization gives [0.6,0.8]. New first-column value five standardizes to three using the saved mean two/scale one.
+
+### Assumptions
+
+Feature scales must be positive for manual division. Normalization requires nonzero rows. A robust summary reduces sensitivity but does not diagnose bad data or guarantee a normal distribution.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+X = np.array([[1., 10.], [3., 14.]])
+mean, scale = X.mean(axis=0), X.std(axis=0, ddof=0)
+Z = (X-mean)/scale
+np.testing.assert_allclose(Z, [[-1., -1.], [1., 1.]])
+np.testing.assert_allclose(Z.mean(axis=0), 0.)
+np.testing.assert_allclose(Z.var(axis=0), 1.)
+row = np.array([3., 4.])
+np.testing.assert_allclose(row/np.sqrt(row@row), [.6, .8])
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import StandardScaler, Normalizer, RobustScaler
+X = load_iris().data
+scaler = StandardScaler().fit(X[:100])
+np.testing.assert_allclose(scaler.transform(X[:100]).var(axis=0), 1.)
+np.testing.assert_allclose(np.linalg.norm(Normalizer().transform(X), axis=1), 1.)
+robust = RobustScaler().fit(X[:100])
+np.testing.assert_allclose(robust.center_, np.median(X[:100], axis=0))
+```

@@ -1,0 +1,312 @@
+---
+id: mlops-ml-lifecycle-in-production
+title: "ML lifecycle in production"
+status: published
+---
+
+Required lesson IDs: `evaluation-model-selection`, `python-modules-and-packages`.
+
+# ML lifecycle in production
+
+## Start with the decision, not the model
+
+A subscription service wants to contact customers who are likely to stop paying next month. A notebook reports 90% accuracy. Should the company replace its existing campaign system? Before answering, ask what a correct decision means, when the prediction must be available, how the company knows a customer actually churned, and how many customers its support team can contact. A model is only one component in this decision system.
+
+A **production ML lifecycle** is the repeatable process of framing a decision, acquiring appropriate data, creating a candidate, evaluating and packaging it, releasing it under controlled conditions, observing its effects and deciding whether to change it. Training does not end the process. A file called `best_model` is not proof that the service uses that file or that it is the best candidate for a business decision.
+
+By the end you can trace an example from source data to decisions, design a fail-closed release gate, calculate quality and service metrics, and explain how to collect feedback without compromising future evaluation. You should know Python functions, dictionaries, and the meaning of a training/test split. Model selection compares candidates on validation evidence; a final untouched test estimates the chosen candidate's performance. These ideas are recapped here because some evaluation lessons may not yet be available.
+
+## The lifecycle, one boundary at a time
+
+| Stage | Inputs | Deliverable and question to answer |
+|---|---|---|
+| Frame | User needs, workflow, costs | Decision specification: who acts, when, and what failure means |
+| Acquire | Authorized sources, event times, labels | Versioned data snapshot, schema, allowed-use and cutoff record |
+| Train | Training rows, features, code, config | Fitted candidate pipeline, environment and run identity |
+| Evaluate | Validation/test protocols and baseline | Metrics with denominators, slices and uncertainty |
+| Package | Fitted pipeline, feature contract | Immutable artifact, digest, metadata and reload tests |
+| Release | Candidate evidence and incumbent | Approved routing change, rollout scope and rollback plan |
+| Operate | Requests, outcomes, operational events | Service/quality monitoring, incident and feedback records |
+| Improve | Mature feedback and investigated failures | New candidate or explicit decision not to change |
+
+The stages are not necessarily one linear job. Model development can involve many training runs. Each proposed release should nevertheless be traceable to one exact fitted artifact and evidence collected against that artifact. A registry names approved or candidate versions; a deployment controller chooses which package receives traffic. A registry change alone does not prove any live traffic moved.
+
+Consider one user, A, scored at midnight on June 1. Use only information available then; a cancellation on June 20 is an outcome, not a June 1 input. If we use June 20's cancellation field in training features, the offline metric is artificially optimistic. If the business acts after the cancellation, the prediction is no longer useful. Record event time, availability time and outcome maturity separately.
+
+```text
+OFFLINE                                  ONLINE
+source snapshot -> train -> candidate    request + current features
+      |                 |                           |
+      +-> fixed evaluation -> evidence              v
+                                |             validated pipeline
+                           release gate ---------> prediction
+                                |                  |       |
+                       old version retained      action   telemetry
+                                                   |
+                                                outcome (later)
+                                                   |
+                              reviewed feedback <-+
+```
+
+Read the top half as two paths, not one synchronous request. Online inference must not refit the estimator from each request. Mature outcomes feed a future reviewed training snapshot, not an immediate unverified release.
+
+## Translate goals into measurable gates
+
+Suppose a team requires a minimum recall of 0.80 on positive cases and at most 50 milliseconds at the 95th percentile of end-to-end latency. Recall measures the fraction of actual positives that the model flags; precision measures the fraction of flags that really are positive. Let $TP$ be true positives and $FN$ false negatives, counted over the same eligible, mature evaluation set. Then
+
+$$
+R=\frac{TP}{TP+FN}.
+$$
+
+If 20 customers actually churn and the model flags 16, the positive count is $TP+FN=16+4=20$. Substitution gives
+
+$$
+R=\frac{16}{16+4}=\frac{16}{20}=0.80.
+$$
+
+The result is exactly the teaching gate, not a claim of statistically reliable 80% recall for a population. With only 20 positives one mistake changes recall by 5 percentage points. If there are no observed positives, the fraction is undefined; report the denominator and block the release until enough evidence exists.
+
+For latency, order $N$ measured request times from smallest to largest, denoted $t_{(1)},\ldots,t_{(N)}$. Use the nearest-rank definition $k=\lceil 0.95N\rceil$, where the ceiling rounds upward; the illustrative p95 is $t_{(k)}$. For 20 observations $k=19$. If the nineteenth is 40 ms and the twentieth is 90 ms, p95 is 40 ms but the worst request is 90 ms. A different quantile estimator may interpolate; specify the definition when comparing runs. A few illustrative samples are not a load test.
+
+Define $q$ as recall, $l$ as p95 in milliseconds, and $s,p,a$ as Boolean results for schema compatibility, provenance and artifact reload. The policy is
+
+$$
+\mathrm{promote}=(q\geq0.80)\land(l\leq50)\land s\land p\land a.
+$$
+
+The AND operator means every requirement must hold. A missing value is not true. In the numerical example recall passes, latency passes, but if artifact reload has not been tested, the policy rejects. Setting missing checks to true undermines the very reason for collecting them. Gate thresholds are illustrative and must be justified by the cost and reliability requirements of a real service.
+
+## Implement a release policy in native Python
+
+Inputs are hypothetical measurement records with one common measurement protocol. The function reports the specific missing or failed conditions rather than returning an unexplained Boolean. No external package is needed.
+
+```python
+from math import isfinite
+
+
+def release_reasons(evidence):
+    reasons = []
+    for field, limit, direction in [('recall', .8, 'min'),
+                                    ('p95_ms', 50, 'max')]:
+        value = evidence.get(field)
+        if type(value) not in (int, float) or not isfinite(value):
+            reasons.append(f'{field}: missing or invalid')
+        elif value < 0 or (field == 'recall' and value > 1):
+            reasons.append(f'{field}: outside domain')
+        elif (direction == 'min' and value < limit) or (direction == 'max' and value > limit):
+            reasons.append(f'{field}: failed threshold')
+    for field in ('schema_ok', 'provenance_ok', 'reload_ok'):
+        if evidence.get(field) is not True:
+            reasons.append(f'{field}: not passed')
+    return reasons
+
+base = dict(recall=.8, p95_ms=40, schema_ok=True, provenance_ok=True)
+for candidate in (base, dict(base, reload_ok=True),
+                  dict(base, reload_ok=True, p95_ms=70)):
+    failures = release_reasons(candidate)
+    print('BLOCK: ' + '; '.join(failures) if failures else 'ELIGIBLE')
+```
+
+**Expected output:**
+
+```text
+BLOCK: reload_ok: not passed
+ELIGIBLE
+BLOCK: p95_ms: failed threshold
+```
+
+The loop checks numeric type and finiteness before comparing; it rejects NaN, negative latency and recall outside zero to one. Exact `is True` prevents strings such as `"yes"` from passing a mandatory check. The caller can attach the returned reasons to a release record. In production, authenticate the evidence source and bind every record to the same artifact digest; this toy function does not verify that binding. Try removing `schema_ok` or setting recall to `float("nan")`: both should block.
+
+## An actual local train/evaluate/package exercise
+
+The preceding numbers were supplied, not measured. Here we fit a small linear regression on four synthetic training rows (one feature), hold out two later rows, compare against a training-mean baseline, save and restore the complete scaler-plus-regressor pipeline, and calculate MAE. This task predicts a continuous number, so it uses MAE rather than the previous recall policy. Let $n$ be the number of test rows, $y_i$ their true values and $\hat y_i$ predictions. The mean absolute error is
+
+$$
+\mathrm{MAE}=\frac{1}{n}\sum_{i=1}^{n}|y_i-\hat y_i|.
+$$
+
+Training data follow $y=2x+1$: the values at $x=0,1,2,3$ are 1,3,5,7; mean 4. Test features 4,5 have labels 9,11. A constant baseline has errors 5 and 7, giving MAE 6. A linear model fitting this exact noiseless relation gives both test predictions correctly, so MAE is zero (up to floating-point round-off). This fixture tests the lifecycle mechanics, not the generalization of a real model. A real project would tune only on separate validation data, and evaluate the final model once on a locked test set.
+
+Run with NumPy, scikit-learn and Joblib in a native Python environment (temporary filesystem required).
+
+```python
+import tempfile
+from pathlib import Path
+import joblib
+import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+from sklearn.dummy import DummyRegressor
+from sklearn.metrics import mean_absolute_error
+
+X_train = np.arange(4, dtype=float).reshape(-1, 1)
+y_train = 2 * X_train[:, 0] + 1
+X_test = np.array([[4.], [5.]])
+y_test = np.array([9., 11.])
+baseline = DummyRegressor(strategy='mean').fit(X_train, y_train)
+candidate = make_pipeline(StandardScaler(), LinearRegression())
+candidate.fit(X_train, y_train)
+pred = candidate.predict(X_test)
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / 'candidate.joblib'
+    joblib.dump(candidate, path)
+    restored = joblib.load(path)  # This exact locally written file is trusted.
+    parity = np.allclose(restored.predict(X_test), pred, rtol=0, atol=1e-10)
+print('Train/test rows:', len(X_train), len(X_test))
+print(f'Baseline MAE: {mean_absolute_error(y_test, baseline.predict(X_test)):.2f}')
+print(f'Candidate MAE: {mean_absolute_error(y_test, pred):.2f}')
+print('Reload parity:', bool(parity))
+print('Live release: not assessed')
+```
+
+**Expected output:**
+
+```text
+Train/test rows: 4 2
+Baseline MAE: 6.00
+Candidate MAE: 0.00
+Reload parity: True
+Live release: not assessed
+```
+
+`reshape(-1, 1)` gives scikit-learn a two-dimensional feature matrix, not four independent features. The baseline and pipeline see only training rows. `StandardScaler` learns its mean and scale there, and `predict` reuses that fitted transformation. Joblib preserves both steps. The tolerance covers insignificant floating-point arithmetic. Reloading only the artifact we created avoids loading executable object state from strangers. There are no measured serving latency, subgroup or real-world generalization results, so the final line is essential. Change a test label by two units and the candidate MAE becomes one; the fitted state must remain unchanged.
+
+## Visualize the two-dimensional release decision
+
+Each point represents a hypothetical candidate with quality on the horizontal axis and p95 latency on the vertical axis. The rectangle is the region satisfying both numeric thresholds. A point inside the region is only eligible for further checks, not automatically deployable. Run with Matplotlib; modify a point or threshold and explain why eligibility changes.
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+candidates = [('A', .82, 40), ('B', .79, 30), ('C', .85, 70)]
+fig, ax = plt.subplots(figsize=(6.4, 4))
+ax.add_patch(Rectangle((.8, 0), .2, 50, alpha=.18, color='green',
+                       label='Numeric gates pass'))
+for name, q, latency in candidates:
+    ax.scatter(q, latency)
+    ax.annotate(name, (q, latency), xytext=(6, 5), textcoords='offset points')
+ax.set(xlim=(.7, 1), ylim=(0, 85), xlabel='Recall', ylabel='p95 latency (ms)',
+       title='Illustrative release gate, not a benchmark')
+ax.legend(loc='lower left')
+plt.tight_layout()
+plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+Only A is inside the shaded region. B is fast but misses recall, C is accurate but violates latency. A could still fail a schema or provenance check. A scatter plot expresses the trade-off better than ranking candidates by accuracy alone.
+
+## Production decisions and failure modes
+
+- **Shadow**: duplicate allowed traffic to a candidate without using its decisions; evaluate latency and parity or delayed outcomes. Respect privacy and duplicated resource costs. **Canary**: route a bounded fraction to the candidate with an explicit stop rule. **Rollback**: restore a previously compatible package and verify actual recovery. A canary can affect users; define ethical constraints and monitoring before sending it traffic.
+- Version the data snapshot, code commit, configuration, environment, schema and artifact; save the evaluation protocol, metrics and evidence time. If you train again from the same source but changed data, create a new candidate identity.
+- Treat missing outcomes as missing, not negatives. If outreach prevents churn, contacted users' outcomes depend on actions. Future labels may be selectively collected. Evaluate with a suitable experimental or observational design, not naive retraining on intervention-induced labels.
+- Monitor latency, error rates, feature validity, distribution changes and mature task outcomes separately. A drift alert is a reason to investigate, not proof of model failure. Define the owner, investigation path and release rollback conditions.
+
+A compact release record should contain the approved artifact digest and prior compatible artifact reference; data and split versions; code/config and dependency identities; metrics with units/denominators; schema and parity result; rollout plan; owner and review decision. These fields are evidence references, not a replacement for the actual files or measurements.
+
+## Practice with solutions
+
+### 1. Conceptual — identify the boundary
+
+A registry's `champion` alias is changed at 10:00, but the serving process keeps its previous in-memory model. Which state changed?
+
+Hint: distinguish metadata from routing and process state.
+
+Solution: the registry pointer changed. The endpoint did not necessarily load the new model. A deployment mechanism must resolve the alias, load and verify the target, and route traffic. Check the actual model version in response metadata or trustworthy telemetry before claiming a release.
+
+### 2. Numerical — do not hide the denominator
+
+A candidate finds 36 of 40 actual positives. Another finds 9 of 10 on a different evaluation population. Calculate recall and explain the comparison.
+
+Solution: first $36/(36+4)=0.9$, second $9/(9+1)=0.9$. Both point estimates equal 90%; the second has fewer positives and greater uncertainty. Different populations or label policies make a simple ranking unjustified. Evaluate both on a shared representative protocol with confidence intervals or other appropriate uncertainty analysis.
+
+### 3. Coding/debugging — improve the gate
+
+Add a required Boolean `rollback_ready` and make missing data fail closed. Test `False`, absent and `True`.
+
+Solution: change the Boolean field tuple in `release_reasons` to `('schema_ok', 'provenance_ok', 'reload_ok', 'rollback_ready')`. A record containing every original passing value and no rollback flag returns `['rollback_ready: not passed']`; a false flag produces the same result; `True` returns an empty list. Do not set defaults to true. Require a tested rollback procedure rather than trusting an arbitrary flag.
+
+### 4. Applied design — feedback after release
+
+A nightly lead scorer has a one-day data refresh and a 30-day outcome window. Propose an operational dashboard and a retraining decision.
+
+Solution: monitor job completion, source freshness, input count, unique IDs, schema failures and published output coverage every run; compare score and input distributions against a seasonal reference. Calculate mature recall and precision only on rows at least 30 days old with valid labels, and show observed-label coverage. If inputs drift, inspect acquisition and product changes first. Retrain only after defining a reviewed fresh snapshot and comparable evaluation; retain the incumbent if the new candidate fails gates.
+
+### 5. Interview — what is the difference between CI/CD and continuous training?
+
+CI checks source and integrates changes; continuous delivery/deployment builds and releases software/artifacts under defined gates. Continuous training periodically or conditionally creates new fitted candidates from data. It need not deploy them. Explain why continuous retraining can amplify bad labels and why approval and monitoring remain necessary.
+
+## Mini-project: evidence folder for a local release
+
+Use the regression lab above to create two candidate records: the fitted pipeline and a constant baseline. Add exact fixture identity, split rule, code/environment versions, measured MAE, reload result and the intended schema (one finite numeric feature). Save a release decision record with `deployment: not assessed`. Make a second record missing reload evidence and explain its rejection. Submit code and both reports; a reviewer should reproduce the numerical outputs and reject any undocumented measurement. For an extension, create a validation split and a separate final test; do not repeatedly tune on the two test rows above.
+
+## Revision notes
+
+A model is a component in a decision system. The data and training cutoff matter as much as source code. Quality and operational gates answer separate questions; missing evidence blocks release. Registering, packaging, routing and running are distinct states. Monitoring and mature feedback support a reviewed next candidate, not automatic replacement.
+
+## Further reading
+
+- [Google Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml) — production foundations.
+- [MLflow Model Registry](https://mlflow.org/docs/latest/ml/model-registry/) — model records and versioning.
+- [scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html) — leakage and preprocessing consistency.
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-ml-lifecycle-in-production-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Define acceptance evidence before comparing candidates. Build the candidate and record its versions. Run data, prediction and operational checks. Reject missing or failed evidence, review the concrete release record and then apply the rollout policy. Keep the previous compatible artifact and routing configuration available. Monitor the actual release rather than assuming offline evidence remains valid forever.
+
+### Solved numerical example
+
+A hypothetical quality requirement 0.8 and latency budget 50 ms are met by measured values 0.82 and 40 ms, but a missing schema-compatibility check still blocks the policy. These numbers illustrate gate logic and are not results for any real model.
+
+### Guided teaching lab
+
+Hypothetical quality 0.82 exceeds threshold 0.8 and latency forty milliseconds meets fifty, but omitting schema_ok makes eligible return False. Adding provenance_ok and schema_ok as literal True completes this toy gate. These are policy examples, not measured model results.
+
+### Assumptions
+
+The chosen metrics and budgets reflect the real decision. Measurements are representative and provenance fields refer to available artifacts.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def eligible(evidence):
+    needed={'quality','latency_ms','provenance_ok','schema_ok'}
+    if not needed<=evidence.keys(): return False
+    return evidence['quality']>=.8 and evidence['latency_ms']<=50 and evidence['provenance_ok'] is True and evidence['schema_ok'] is True
+assert eligible({'quality':.82,'latency_ms':40,'provenance_ok':True,'schema_ok':True})
+assert not eligible({'quality':.82,'latency_ms':40,'provenance_ok':True})
+```
+
+```python
+import numpy as np
+quality = np.array([0.82, 0.79, 0.85])
+latency = np.array([40.0, 30.0, 70.0])
+assert ((quality >= 0.8) & (latency <= 50)).tolist() == [True, False, False]
+```
+
+```python
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class ReleaseRef:
+    model_id:str
+    code_commit:str
+    data_revision:str
+    schema_revision:str
+r=ReleaseRef("toy-v1","teaching-code","data-v1","schema-v1")
+assert r.data_revision=="data-v1" and r.schema_revision=="schema-v1"
+```

@@ -4,47 +4,199 @@ title: "Inheritance and polymorphism"
 status: published
 ---
 
-# Inheritance and polymorphism
-
-## Introduction
-Inheritance reuses and extends a class contract; polymorphism lets different implementations respond to the same operation. Build interchangeable prediction rules without branching on every concrete class name.
-
-## Learning objectives
-- `python-inheritance-and-polymorphism-apply`: apply inheritance and polymorphism to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `python-oop-classes-and-objects`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Inheritance and polymorphism
 
-## Why the concept exists
-Implement interchangeable scorers or prediction adapters with a consistent input/output contract. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+## Introduction and objectives
 
-## Real-world motivation
-Implement interchangeable scorers or prediction adapters with a consistent input/output contract.
+An evaluation function should be able to call different prediction strategies through the same operation. It should not need a separate branch for every new model class. Polymorphism means code can work with different objects through a shared behavioral contract. Inheritance is one way to share behavior, but unrelated objects can also satisfy the contract.
 
-## Intuitive explanation
-A caller asks every model for predict(x). It cares about the promised result, not which class supplied the method.
+You know classes and methods. Learn subclassing, method overriding, `super`, method resolution order (MRO), substitutability, duck typing, protocols and composition. The predictors below are deterministic teaching rules, not fitted models.
 
-## Detailed theory
-A subclass inherits attribute lookup from its base classes and can override a method by defining the same name. `super()` follows the method resolution order; it is not simply a textual parent name. A subclass must preserve the usable contract of the base: accepted inputs, result meaning and relevant failure behavior. Python also supports duck typing: unrelated classes can provide the same operation without sharing a base. Distinguish substitutability from code reuse. A constant predictor and a linear predictor may both implement a scalar prediction contract; a class that returns a filename instead of a number breaks it even if it inherits the expected base. Prefer composition when an object has a collaborator, rather than asserting an artificial is-a relationship. Multiple inheritance requires careful cooperative method signatures and is unnecessary for this example. Test each implementation with the same behavioral checks, then add its own special cases.
+## Inheritance and method dispatch
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: At input 4 the linear rule computes 2*4+1=9. A constant rule ignores the feature and returns 3; both outputs satisfy the scalar-result contract.
+`class Linear(Predictor)` declares a subclass. Attribute lookup can find methods in the class and its bases; an override defines a method with the same name in the subclass. Calling `model.predict(x)` dispatches to the method found for the actual object's class. `super()` delegates along the method resolution order, not simply a hardcoded parent name. In simple single inheritance, it commonly invokes a base initializer or method. Multiple inheritance can require cooperative signatures and careful MRO reasoning; avoid it until a real need exists.
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+A subclass should be substitutable wherever the base contract is expected. If the caller expects one numeric score per finite scalar feature, returning a file path or a different shape is incompatible even if the class inherits the base. A subclass should not add surprising preconditions or violate promised behavior. Inheritance is appropriate for an actual is-a relationship; composition is appropriate when an object has a collaborator and delegates to it. Do not subclass simply because two classes happen to have similar code.
 
-## Step-by-step derivation
+```text
+               predict(x) -> scalar
+                     ^
+          Predictor contract
+             /           \
+       Constant          Linear
+      ignores x          a*x+b
+              \         /
+           same evaluate(model,x) caller
+```
+
+## Worked scalar score
+
+Let x be a scalar feature, a the slope and b the intercept. A linear teaching predictor returns s=ax+b. With a=2,b=1,x=4:
+
+$$
+s=2\cdot4+1=8+1=9.
+$$
+
+A constant predictor returns c=3 for every valid input. Both produce a scalar; they need not have equal values. A real contract also documents units, domain, shape, error behavior and whether model state is fitted. The fixture uses ordinary finite numeric scalars and parameters, not arbitrary text.
+
+### Interchangeable predictors
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+class Predictor:
+    def predict(self, x):
+        raise NotImplementedError
+
+class Constant(Predictor):
+    def __init__(self, value):
+        self.value = value
+    def predict(self, x):
+        return self.value
+
+class Linear(Predictor):
+    def __init__(self, slope, intercept):
+        self.slope = slope
+        self.intercept = intercept
+    def predict(self, x):
+        return self.slope * x + self.intercept
+
+def evaluate(model, x):
+    return model.predict(x)
+
+for model in [Constant(3), Linear(2, 1)]:
+    print(type(model).__name__, evaluate(model, 4), evaluate(model, 0))
+```
+
+**Expected stdout:**
+
+```text
+Constant 3 3
+Linear 9 1
+```
+
+The base method signals that a concrete implementation is needed, though this base can still be instantiated (the next lesson uses ABCs). Each subclass overrides predict. The evaluation function invokes the same method name and has no type-switching branch. Zero is an ordinary input: the linear output is its intercept. The example assumes valid finite numeric inputs; it does not enforce them.
+
+## Structural typing and composition
+
+Python's duck typing focuses on supported operations rather than requiring a particular inheritance tree. A `typing.Protocol` describes the structure expected by static type checkers. It does not automatically validate runtime results. In a deployed inference system you should still test behavior for each implementation. Composition wraps an object and adds behavior without changing its underlying class. A clipping adapter may enforce an output limit; this changes result semantics and must be documented, not slipped into evaluation unnoticed.
+
+### A protocol and a composed wrapper
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from typing import Protocol
+
+class SupportsPredict(Protocol):
+    def predict(self, x: float) -> float: ...
+
+class Double:
+    def predict(self, x: float) -> float:
+        return 2 * x
+
+class Clipped:
+    def __init__(self, model: SupportsPredict, maximum: float):
+        self.model = model
+        self.maximum = maximum
+    def predict(self, x: float) -> float:
+        return min(self.maximum, self.model.predict(x))
+
+def evaluate(model: SupportsPredict, x: float) -> float:
+    return model.predict(x)
+
+model = Double()
+wrapped = Clipped(model, 5)
+print(evaluate(model, 4), evaluate(wrapped, 4))
+print(evaluate(wrapped, 2), evaluate(wrapped, 0))
+```
+
+**Expected stdout:**
+
+```text
+8 5
+4 0
+```
+
+Double has no declared base but provides the expected method. Clipped delegates to its model then applies an upper bound (no lower bound is intended). At x=4 the raw score 8 becomes 5; at x=2 it remains 4. Ordinary type hints are not runtime enforcement. The wrapper assumes a valid finite maximum and scalar score.
+
+## Practice and complete solutions
+
+1. For Linear(3,-1), compute the score at x=2. Solution: 3×2-1=5. For x=0, -1. These are uncalibrated scores, not probabilities.
+2. Why might inheritance from Predictor be insufficient? Solution: an override can still return an incompatible type or reject inputs that the caller expects; behavior matters. Validate/test the shared contract, not only `isinstance`.
+3. Debug a subclass calling `super().__init__()` with missing required base parameters. Solution: inspect the base initializer signature and supply its required arguments, or let the subclass inherit it when no additional setup is needed. In multiple inheritance, `super` follows MRO; do not call arbitrary bases out of order.
+4. **ML mini-project:** create a scale-and-offset prediction adapter using composition. Keep the base scorer unchanged. Test two ordinary inputs and the boundary x=0 with a shared contract. Hint: delegate before transforming the score.
+
+### Worked composition and shared contract
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+class Identity:
+    def predict(self, x):
+        return x
+
+class ScaleOffset:
+    def __init__(self, model, scale, offset):
+        self.model, self.scale, self.offset = model, scale, offset
+    def predict(self, x):
+        return self.scale * self.model.predict(x) + self.offset
+
+base = Identity()
+adapter = ScaleOffset(base, 2, 1)
+for x in [0, 2, -1]:
+    print(x, base.predict(x), adapter.predict(x))
+```
+
+**Expected stdout:**
+
+```text
+0 0 1
+2 2 5
+-1 -1 -1
+```
+
+Identity and the adapter satisfy the scalar-score contract for the fixture. The adapter transforms the result rather than mutating the base. The transformation should be documented and independently validated before using it with a fitted model.
+
+5. **Interview:** inheritance versus composition? Solution: inheritance expresses a substitutable is-a type and may reuse methods; composition delegates to a collaborator and can change or combine behavior without a deep hierarchy. Favor explicit contracts and small wrappers, not elaborate classes for their own sake.
+
+## Revision and references
+
+Use one shared behavioral contract, override methods with compatible semantics, and test each implementation. `super` follows MRO. Protocols describe structural capability for static tooling; composition delegates. Do not treat type membership as proof of correct predictions.
+
+- [Python inheritance](https://docs.python.org/3/tutorial/classes.html#inheritance)
+- [super](https://docs.python.org/3/library/functions.html#super)
+- [typing.Protocol](https://docs.python.org/3/library/typing.html#typing.Protocol)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-inheritance-and-polymorphism-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 At input 4 the linear rule computes 2*4+1=9. A constant rule ignores the feature and returns 3; both outputs satisfy the scalar-result contract. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 At input 4 the linear rule computes 2*4+1=9. A constant rule ignores the feature and returns 3; both outputs satisfy the scalar-result contract.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Guided teaching lab
+
+For x=4, Constant(3) returns three. Linear(2,1) calculates 2*4+1=9. The caller collects [3,9] from the same method name. Clipped(Double(),5) first obtains eight, then min(5,8)=5.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 class Predictor:
@@ -60,12 +212,6 @@ models = [Constant(3), Linear(2, 1)]
 assert [model.predict(4) for model in models] == [3, 9]
 ```
 
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Inheritance shares implementation; composition delegates; structural typing describes capability. Choose the smallest relationship that expresses the actual contract. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 from typing import Protocol
 class SupportsPredict(Protocol):
@@ -77,46 +223,6 @@ def evaluate(model: SupportsPredict, x: float) -> float:
 assert evaluate(Double(), 3) == 6
 ```
 
-## Output interpretation
-The same call produces 3 for the constant implementation and 9 for the linear implementation. A structurally compatible Double works without inheritance.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-At input 4 the linear rule computes 2*4+1=9. A constant rule ignores the feature and returns 3; both outputs satisfy the scalar-result contract. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Implement interchangeable scorers or prediction adapters with a consistent input/output contract. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A caller asks every model for predict(x). It cares about the promised result, not which class supplied the method. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-A Protocol is primarily a static checking interface, not proof that an implementation behaves correctly. Behavioral tests remain necessary.
-
-## Common mistakes
-Do not replace a base method with an incompatible return meaning. Avoid long isinstance chains that reproduce dispatch. Do not use inheritance merely because two classes both contain a list.
-
-## Comparison with alternatives
-Inheritance shares implementation; composition delegates; structural typing describes capability. Choose the smallest relationship that expresses the actual contract.
-
-## Coding exercises
-Compose a predictor with an output-clipping wrapper rather than changing the underlying model.
-
-Answer: Store the wrapped predictor and delegate before applying the bound.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 class Double:
     def predict(self, x): return 2*x
@@ -126,25 +232,3 @@ class Clipped:
     def predict(self, x): return min(self.maximum, self.model.predict(x))
 assert Clipped(Double(), 5).predict(4) == 5
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: At input 4 the linear rule computes 2*4+1=9. A constant rule ignores the feature and returns 3; both outputs satisfy the scalar-result contract.
-
-Answer: At input 4 the linear rule computes 2*4+1=9. A constant rule ignores the feature and returns 3; both outputs satisfy the scalar-result contract. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Must two objects inherit from the same class to support the same caller? A: yes; B: no.
-
-Answer B. Duck typing and structural protocols allow compatible behavior without a shared implementation base.
-
-## Real-world mini-project
-Implement interchangeable scorers or prediction adapters with a consistent input/output contract. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not replace a base method with an incompatible return meaning. Avoid long isinstance chains that reproduce dispatch. Do not use inheritance merely because two classes both contain a list. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Inheritance reuses and extends a class contract; polymorphism lets different implementations respond to the same operation. Build interchangeable prediction rules without branching on every concrete class name. Remember the checked outcome: The same call produces 3 for the constant implementation and 9 for the linear implementation. A structurally compatible Double works without inheritance. The main caution is: A Protocol is primarily a static checking interface, not proof that an implementation behaves correctly. Behavioral tests remain necessary.
-
-## Further reading
-- [Python 3.12 classes tutorial](https://docs.python.org/3.12/tutorial/classes.html).

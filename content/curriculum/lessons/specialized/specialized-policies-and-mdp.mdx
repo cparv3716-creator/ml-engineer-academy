@@ -1,119 +1,309 @@
 ---
 id: specialized-policies-and-mdp
-title: "Policies and Markov decision processes: values from transitions"
+title: "Policies and MDP"
 status: published
 ---
 
-# Policies and Markov decision processes: values from transitions
-
-## Introduction
-A Markov decision process specifies states, actions, transition probabilities and rewards. A policy chooses actions from states. Value functions summarize expected future return under a policy or an optimal decision rule.
-
-## Learning objectives
-- `specialized-policies-and-mdp-apply`: state the Markov assumption, derive a Bellman expectation equation and solve a small discounted policy value.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `specialized-agent-environment-states-actions-and-rewards`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Policies and MDP
 
-## Why the concept exists
-Sequential decisions need a model of how actions affect future opportunities. The MDP formalism separates the environment dynamics from the agent's policy and learning algorithm.
+## 1. Formalize sequential decisions
 
-## Real-world motivation
-A simplified maintenance policy can trade inspection cost against future failures. The model is useful only if its state captures relevant history and transition/reward estimates reflect the intended setting.
+In the previous lesson an agent moved through a line world. What if outcomes are uncertain, different actions have different consequences, and the best choice depends on future rewards? A **Markov decision process** (MDP) provides a precise probability model for those decisions. Once you specify the state, available actions, transition/reward dynamics and discount factor, you can evaluate a policy and compare it with alternatives. With known small dynamics, this is planning rather than learning from unknown transition probabilities.
 
-## Intuitive explanation
-A state value is the immediate reward plus the discounted value of where the next transition may lead. A policy supplies the action probabilities used to average those possibilities.
+You will construct a finite MDP, distinguish deterministic and stochastic policies, derive Bellman expectation and optimality equations, solve exact policy values and compare them to empirical discounted rollouts. Review conditional expectation and the previous environment contract. All examples use synthetic finite models with known dynamics; computed values are only as meaningful as those models.
 
-## Detailed theory
-The Markov property says the next transition distribution depends on current state/action rather than additional past history, once state is specified. An observation that omits relevant variables may violate that assumption for the agent. Policies can be deterministic or stochastic. State value averages over policy actions; action value conditions on one chosen action before following the policy. Bellman equations express consistency, not an optimization algorithm by themselves. For finite discounted MDPs with gamma below one and bounded rewards, policy evaluation has a unique fixed point. Optimality replaces policy averaging with a best-action choice under the model.
+## 2. MDP, Markov property and policy
 
-## Mathematical formulation
-$V^\pi(s)=\sum_a\pi(a\mid s)\sum_{s\prime}P(s\prime\mid s,a)[r(s,a,s\prime)+\gamma V^\pi(s\prime)]$. For a fixed finite policy, $V=r_\pi+\gamma P_\pi V$, hence $(I-\gamma P_\pi)V=r_\pi$.
+Write the finite discounted MDP as $(\mathcal S,\mathcal A,P,r,\gamma)$. $\mathcal S$ is the state set; $\mathcal A(s)$ is the legal action set at state s. $P(s'\mid s,a)$ is the conditional probability of successor state $s'$ after taking action a at state s; each legal row sums to one. $r(s,a,s')=\mathbb E[R_{t+1}\mid S_t=s,A_t=a,S_{t+1}=s']$ is the mean immediate reward on that transition. A complete model of stochastic rewards may specify their joint conditional distribution with the successor, not just the mean. The discount $0\leq\gamma<1$ is fixed here; this ensures bounded returns for bounded rewards. Initial state distribution $\rho$ may additionally be specified when measuring performance. $t$ denotes discrete transition time.
 
-## Explanation of every symbol
-V-pi is expected discounted state value under policy pi, P transition probabilities, r expected transition reward and gamma discount. s-prime is a successor state. P-pi and r-pi average transitions/rewards under policy actions; I is the identity matrix.
+Let $H_t$ be the entire past through state $S_t$. The Markov property is
 
-## Step-by-step derivation
-Separate the first reward from the remaining discounted return. Condition on the policy's action, then on the successor state. The remainder is the successor value under the same policy. Stack one equation per state into matrix form and solve the resulting linear system rather than explicitly inverting a matrix in code.
+$$\Pr(S_{t+1}=s',R_{t+1}\in B\mid H_t,A_t=a)=\Pr(S_{t+1}=s',R_{t+1}\in B\mid S_t=s,A_t=a),$$
 
-## Solved numerical example
-A single continuing state returns reward one and transitions to itself. With gamma=0.5, V=1+0.5V, so V=2. In a terminal state with no future rewards the value is zero under the chosen episodic convention.
+where B is any reward event and the history ends at s. For a stationary MDP the conditional law also does not depend on absolute time. If an omitted battery charge affects transitions, observed position alone violates this model; add charge or use a partial-observation framework. A genuine finite deadline may require including remaining time in state. An external collection limit, by contrast, need not modify the underlying continuing dynamics.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+A stationary stochastic policy $\pi(a\mid s)=\Pr(A_t=a\mid S_t=s)$ gives nonnegative probabilities summing to one over legal actions. A deterministic policy selects exactly one legal action per state. Environment probabilities and policy probabilities are different: an action may be deliberately chosen yet the outcome remains uncertain. A policy can also depend on time/history, but the simple stationary Markov value equations below concern a stationary policy over sufficient state. Do not assign positive probability to illegal actions.
 
-```python
-gamma=.5; reward=1.; value=reward/(1-gamma)
-assert value==2.
-assert reward+gamma*value==value
-policy=[.25,.75]
-assert sum(policy)==1. and all(p>=0 for p in policy)
+### Running two-state example
+
+An agent operates at state W (working) or F (finished, zero-value absorbing state). In W choose `wait` (a=0) or `finish` (a=1). Wait yields reward 1 and remains W; finish yields reward 3 and moves to F. In F the only meaningful transition is zero-reward self-loop (we give both action columns identical dynamics for array convenience). Discount .5.
+
+```text
+             wait: r=1
+            +--------+
+            v        |
+         [ W: working ] -- finish: r=3 --> [ F: finished ]
+                                              ^      |
+                                              +------+ r=0
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+With `wait` forever, value is 2; `finish` immediately yields 3. An agent may prefer finish even though waiting earns reward repeatedly. Now suppose policy chooses wait with .75 and finish with .25. We will derive its value rather than guessing by averaging the two deterministic-policy returns, which would correspond to choosing one policy for an entire episode, a different process.
+
+## 3. Bellman expectation: evaluate a fixed policy
+
+Discounted return from time t is $G_t=R_{t+1}+\gamma G_{t+1}$. The state value $V^\pi(s)=\mathbb E_\pi[G_t\mid S_t=s]$ is expected return following policy $\pi$. The action value $Q^\pi(s,a)=\mathbb E_\pi[G_t\mid S_t=s,A_t=a]$ conditions on the first action, then follows policy. From the law of total expectation,
+
+$$V^\pi(s)=\sum_{a\in\mathcal A(s)}\pi(a\mid s)Q^\pi(s,a).$$
+
+Substitute the return recurrence and condition on successor:
+
+$$Q^\pi(s,a)=\sum_{s'}P(s'\mid s,a)\left[r(s,a,s')+\gamma V^\pi(s')\right].$$
+
+This uses the Markov and stationary-policy assumption: after the first transition, expected remaining return depends on successor state. Combine the two equations:
+
+$$\boxed{V^\pi(s)=\sum_a\pi(a\mid s)\sum_{s'}P(s'\mid s,a)[r(s,a,s')+\gamma V^\pi(s')].}$$
+
+That is the Bellman **expectation** equation. It evaluates the policy in the sum, not necessarily the optimal one. For true terminal states define value zero. Representing a terminal state as an absorbing zero-reward self-loop makes its discounted value zero and simplifies finite arrays. Do not repeatedly grant the terminal reward on its self-loop.
+
+### Solve the running example
+
+For policy wait probability .75 and finish .25, $V(F)=0$. At W,
+
+$$V(W)=.75[1+.5V(W)]+.25[3+.5V(F)].$$
+
+$$V(W)=.75+.375V(W)+.75=1.5+.375V(W).$$
+
+$$.625V(W)=1.5\quad\Rightarrow\quad V(W)=2.4.$$
+
+Then $Q^\pi(W,\text{wait})=1+.5(2.4)=2.2$, $Q^\pi(W,\text{finish})=3$. Policy mixture gives $.75(2.2)+.25(3)=2.4$ exactly. Note that selecting one deterministic policy at the start with the same probabilities would give $.75(2)+.25(3)=2.25$, not 2.4. Here the random decision is made anew at each visit to W. We can improve this policy by always choosing finish, which gives 3. The value is not an observed immediate reward; it averages a distribution of future paths.
+
+**Original single-state example:** reward one and self-loop, gamma .5. $V=1+.5V$ implies $.5V=1$, hence V=2. Changing gamma to .9 yields $V=1/.1=10$. At gamma=1 a continuing stream of positive rewards has no finite sum; the discounted fixed-point uniqueness argument fails.
+
+## 4. Stack equations as a linear system
+
+Suppose n states. Let $V\in\mathbb R^n$ be state values. Define the policy transition matrix $P_\pi\in\mathbb R^{n\times n}$ and expected immediate reward vector $r_\pi\in\mathbb R^n$ by
+
+$$[P_\pi]_{ss'}=\sum_a\pi(a\mid s)P(s'\mid s,a),$$
+
+$$[r_\pi]_s=\sum_a\pi(a\mid s)\sum_{s'}P(s'\mid s,a)r(s,a,s').$$
+
+Then $V=r_\pi+\gamma P_\pi V$, so
+
+$$\boxed{(I-\gamma P_\pi)V=r_\pi}.$$
+
+$I$ is the n-state identity. Solve the system rather than explicitly computing an inverse. The dimensions are `(n,n)` times `(n,)` gives `(n,)`. A row-stochastic matrix has max absolute row sum one, so for $\gamma<1$ the fixed-point operator is a contraction in infinity norm: for value vectors v,w,
+
+$$\|r_\pi+\gamma P_\pi v-(r_\pi+\gamma P_\pi w)\|_\infty\leq\gamma\|v-w\|_\infty.$$
+
+The infinity norm is maximum absolute component. This follows because a weighted average of differences is bounded by the largest absolute difference. Therefore repeated evaluation updates converge to a unique finite fixed point for finite states and bounded rewards. The linear system is nonsingular: a hypothetical nonzero vector with $v=\gamma P_\pi v$ contradicts $\|v\|_\infty\leq\gamma\|v\|_\infty$ when gamma is below one. These conditions are important; do not claim this proof covers every undiscounted episodic problem.
+
+**Original two-state model:**
+
+$$P_\pi=\begin{bmatrix}.5&.5\\0&1\end{bmatrix},\quad r_\pi=\begin{bmatrix}1\\0\end{bmatrix},\quad\gamma=.9.$$
+
+State 1 has a zero-reward absorbing loop; V1=0. State 0 obeys $V_0=1+.9(.5V_0+.5\cdot0)$, hence $(1-.45)V_0=1$, $V_0=1/.55\approx1.81818$. This assumes the immediate expected reward from state 0 is 1 regardless of its sampled successor. This is distinct from the working/finish example.
+
+## 5. Bellman optimality and planning
+
+Let $V^*(s)=\max_\pi V^\pi(s)$ and $Q^*(s,a)$ be the best expected return conditioned on first action a. For finite discounted MDPs an optimal deterministic stationary policy exists. The optimality equations are
+
+$$Q^*(s,a)=\sum_{s'}P(s'\mid s,a)[r(s,a,s')+\gamma V^*(s')],$$
+
+$$V^*(s)=\max_{a\in\mathcal A(s)}Q^*(s,a).$$
+
+The maximization is **outside** the expectation over successor because the agent chooses the current action before seeing the successor. Moving the max inside would allow choosing an action based on future knowledge. Bellman optimality also defines a gamma-contraction: the difference of two maxima is bounded by the maximum absolute difference of their arguments, each of which changes by at most gamma times the largest state-value difference. Value iteration repeatedly updates all state values using this max. A greedy action with respect to converged values is optimal for the model (respecting valid actions and ties). For fixed policy evaluation use an average over policy actions instead. Policy iteration alternates policy evaluation and greedy improvement; both are planning methods requiring known dynamics. Q-learning in the next lesson samples the optimality target rather than summing known probabilities.
+
+## 6. Implement, solve and independently verify
+
+### A. Pure Python exact arithmetic and fixed point
+
+```python
+import math
+
+def continuing(reward,gamma):
+    if not 0<=gamma<1:raise ValueError('discounted continuing model needs gamma<1')
+    return reward/(1-gamma)
+
+def work_policy(wait_probability,gamma):
+    if not 0<=wait_probability<=1 or not 0<=gamma<1:raise ValueError('probability or discount')
+    p=wait_probability
+    # Wait: reward 1 then work. Finish: reward 3 then zero value.
+    V=(p*1+(1-p)*3)/(1-gamma*p)
+    Q=[1+gamma*V,3.]
+    assert math.isclose(V,p*Q[0]+(1-p)*Q[1])
+    return V,Q
+print('original self-loop',continuing(1.,.5),round(continuing(1.,.9),6))
+for p in [1.,.75,0.]:
+    v,q=work_policy(p,.5);print('wait prob',p,'V',round(v,4),'Q', [round(x,4) for x in q])
+assert continuing(1.,.5)==2.
+assert work_policy(.75,.5)==(2.4,[2.2,3.])
+```
+
+**Expected output (verified locally):**
+
+    original self-loop 2.0 10.0
+    wait prob 1.0 V 2.0 Q [2.0, 3.0]
+    wait prob 0.75 V 2.4 Q [2.2, 3.0]
+    wait prob 0.0 V 3.0 Q [2.5, 3.0]
+
+The denominator $1-\gamma p$ is positive because gamma is below one. The code checks the Bellman consistency separately from computing the closed form. We compute Q under the same stochastic policy; `wait` Q assumes the policy is followed after that first wait, not necessarily another wait forever. The two deterministic cases match the intuition; no samples or learning are needed to calculate these exact values.
+
+### B. NumPy linear solve, policy evaluation and value iteration
+
+Use a transition tensor of shape `(S,A,S)` where row `(s,a,:)` contains successor probabilities; expected transition reward tensor same shape. Policy array shape `(S,A)`. We include identical zero-reward terminal action columns to keep shapes rectangular. For general MDPs with unavailable actions, validate and mask them rather than letting max select an illegal one. This fixture has only these legal equivalent choices. Compute expectations with `einsum` and `sum`; verify original model and working/finish values, fixed-point residual and greedy policy.
 
 ```python
 import numpy as np
-P=np.array([[.5,.5],[0.,1.]])
-r=np.array([1.,0.]); gamma=.9
-V=np.linalg.solve(np.eye(2)-gamma*P,r)
-np.testing.assert_allclose(V,r+gamma*P@V,atol=1e-12)
-assert abs(V[0]-1/.55)<1e-12 and V[1]==0.
+P0=np.array([[.5,.5],[0.,1.]])
+r0=np.array([1.,0.]);V0=np.linalg.solve(np.eye(2)-.9*P0,r0)
+print('original two-state',np.round(V0,6).tolist());np.testing.assert_allclose(V0,[1/.55,0.])
+P=np.array([[[1.,0.],[0.,1.]],[[0.,1.],[0.,1.]]])
+R=np.array([[[1.,0.],[0.,3.]],[[0.,0.],[0.,0.]]]);pi=np.array([[.75,.25],[1.,0.]])
+gamma=.5;S,A,_=P.shape
+assert np.all(P>=0) and np.all(pi>=0)
+np.testing.assert_allclose(P.sum(axis=-1),1.);np.testing.assert_allclose(pi.sum(axis=-1),1.)
+Ppi=np.einsum('sa,san->sn',pi,P)
+rpi=np.sum(pi*np.sum(P*R,axis=-1),axis=-1)
+V=np.linalg.solve(np.eye(S)-gamma*Ppi,rpi)
+def Q_from_V(v):return np.sum(P*(R+gamma*v[None,None,:]),axis=-1)
+Q=Q_from_V(V)
+np.testing.assert_allclose(V,np.sum(pi*Q,axis=-1));np.testing.assert_allclose(V,[2.4,0.])
+print('Ppi',Ppi.tolist(),'rpi',rpi.tolist(),'Vpi',V.tolist(),'Qpi',np.round(Q,4).tolist())
+v=np.zeros(S)
+for j in range(100):
+    nxt=Q_from_V(v).max(axis=1)
+    if np.max(np.abs(nxt-v))<1e-10:v=nxt;break
+    v=nxt
+greedy=Q_from_V(v).argmax(axis=1)
+print('Vstar',v.tolist(),'greedy actions',greedy.tolist(),'iterations',j+1)
+np.testing.assert_allclose(v,[3.,0.]);assert greedy[0]==1
 ```
 
-## Professional library implementation
-NumPy solve is a professional linear-system primitive for this finite known-policy model. Large or unknown MDPs require iterative dynamic programming or sampled learning rather than constructing a dense transition matrix. The independent fixed-point assertion checks the solved equations, not model fidelity.
+**Expected output (verified locally):**
 
-## Output interpretation
-The computed values satisfy the Bellman equations exactly within numerical tolerance. The second state is represented as a zero-reward self-loop; its zero value matches the stated terminal-like convention.
+    original two-state [1.818182, 0.0]
+    Ppi [[0.75, 0.25], [0.0, 1.0]] rpi [1.5, 0.0] Vpi [2.4, 0.0] Qpi [[2.2, 3.0], [0.0, 0.0]]
+    Vstar [3.0, 0.0] greedy actions [1, 0] iterations 2
 
-## Visualization
-```text
-MDP dynamics + policy -> expected immediate reward / transition matrix -> Bellman fixed point -> state values
+`einsum('sa,san->sn')` sums action probabilities times transition probabilities, giving `(S,S)`. The reward expectation first sums over successor, then policy actions. Broadcasting `v[None,None,:]` aligns **successor** dimension, not current state. `Q_from_V` computes one value per current state/action. `np.linalg.solve` solves the exact linear system. In value iteration `max(axis=1)` chooses the best action for each state, and the update is synchronous. The residual test checks numerical consistency; neither exact solving nor value iteration proves the synthetic model is a faithful real environment.
+
+### C. Empirical rollout comparison and convergence picture
+
+Simulate independent paths under the stochastic working policy (wait with .75 each step), with gamma .5 and cutoff 40. Finish gives reward3 once. Cutoff is only collection; the error from ignoring future bounded rewards is at most $R_{\max}\gamma^{40}/(1-\gamma)$, here tiny. Compare average collected return to exact 2.4 and value-iteration progress to policy evaluation. Use several independent seeds for the Monte Carlo estimates. A normal-approximation standard error is illustrative for this bounded independent simulation; it does not account for uncertainty in a real transition model.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+p=.75;gamma=.5;H=40;N=4000;seeds=[11,23,37]
+means=[];ses=[]
+for seed in seeds:
+    rng=np.random.default_rng(seed)
+    wait=rng.random((N,H))<p;done=np.zeros(N,dtype=bool);G=np.zeros(N)
+    for t in range(H):
+        active=~done;finish=active&~wait[:,t];waiting=active&wait[:,t]
+        G+=gamma**t*(3.*finish+waiting.astype(float));done|=finish
+    means.append(float(G.mean()));ses.append(float(G.std(ddof=1)/np.sqrt(N)))
+    print('seed',seed,'MC value',round(means[-1],5),'SE',round(ses[-1],5),'truncated',int((~done).sum()))
+assert max(abs(x-2.4) for x in means)<.06
+print('exact stochastic value',2.4,'tail upper bound',3*gamma**H/(1-gamma))
+fixed=[0.];opt=[0.]
+for _ in range(12):
+    fixed.append(1.5+.375*fixed[-1]);opt.append(max(1+.5*opt[-1],3.))
+assert abs(fixed[-1]-2.4)<2e-5 and opt[-1]==3.
+fig,ax=plt.subplots(1,2,figsize=(8.4,3.5))
+ax[0].plot(fixed,'o-',label='policy evaluation');ax[0].plot(opt,'s-',label='value iteration');ax[0].axhline(2.4,c='gray',ls='--');ax[0].set(xlabel='iteration',ylabel='V(W)',title='Different Bellman operators');ax[0].legend(fontsize=8)
+ax[1].errorbar(np.arange(len(seeds)),means,yerr=1.96*np.array(ses),fmt='o',capsize=4,label='MC mean ±1.96 SE');ax[1].axhline(2.4,c='gray',ls='--',label='exact');ax[1].set(xticks=range(len(seeds)),xticklabels=[str(s) for s in seeds],xlabel='seed',ylabel='collected return',title='Independent synthetic rollouts');ax[1].legend(fontsize=8);fig.tight_layout();plt.show()
 ```
 
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+**Expected output (verified locally):**
 
-## Practical implications
-Validate transition row sums and reward units. State whether rewards attach to states, actions or transitions. Check whether the chosen observation actually supports the Markov assumption.
+    seed 11 MC value 2.40131 SE 0.00611 truncated 0
+    seed 23 MC value 2.39999 SE 0.0061 truncated 0
+    seed 37 MC value 2.39857 SE 0.00607 truncated 0
+    exact stochastic value 2.4 tail upper bound 5.4569682106375694e-12
 
-## Assumptions
+The sampled action is drawn afresh for each visit, matching the policy used in the Bellman expectation equation. `done` stops terminal rewards from repeating. The mean and standard error use 4000 independent trajectories per seed. Exact model value is known; observed discrepancies are Monte Carlo variation and negligible cutoff tail. The left plot compares different fixed-point operators: policy evaluation converges to 2.4, value iteration to 3. Neither updates a neural network or learns unknown dynamics. This is a small-model validation tool before RL training.
+
+## 7. Apply carefully
+
+Check each legal transition row sums to one; validate rewards, allowed actions and terminal semantics. Specify state distribution and discount, and distinguish expectation from sample returns. Exact planning is useful for tests and small known dynamics but dense transition tensor storage scales as $O(S^2A)$ for S states and A actions. Large or unknown dynamics favor sparse transitions, approximate planning, or sampled temporal-difference learning. Partial observability may require history/beliefs. Changing the reward or discount changes the optimization problem; a larger estimated value under a different reward scale is not evidence of better policy. Model errors, distribution shifts and safety constraints can invalidate a precisely solved policy. Keep synthetic examples separate from real control evaluation.
+
+## 8. Practice with worked solutions
+
+**1. Original continuing example.** Reward1 self-loop, gamma .9: $V=1+.9V$, $.1V=1$, V=10. At gamma0, value1. At gamma1 the infinite positive sum diverges, not a valid finite solution.
+
+**2. Working policy.** Change wait probability to .5, gamma .5. $V=.5(1+.5V)+.5(3)=2+.25V$. Thus V=8/3; wait Q=$1+.5(8/3)=7/3$, finish Q=3; mean $(7/3+3)/2=8/3$. Greedy chooses finish.
+
+**3. Stochastic transition.** With one action in state A, reward2 always, probability .8 stay A, .2 reach terminal B, gamma .5: $V(A)=2+.4V(A)\Rightarrow V=10/3$. B value0. The policy probability for the only action is 1; it is not the .8 transition probability.
+
+**4. V and Q.** Under policy .75 wait, .25 finish, V=2.4 and Q(wait)=2.2, Q(finish)=3. Taking max instead of averaging computes a one-step improvement target, not the expectation under that policy. Full optimal value follows its own fixed-point equation.
+
+**5. Debug.** A transition row `[.8,.5]` sums to 1.3. Reject invalid model; do not silently normalize unless probabilities are explicitly relative weights. `P*(R+gamma*V[:,None,None])` broadcasts current value instead of successor; use successor-aligned `V[None,None,:]`. Verify with an absorbing-state hand example.
+
+**6. Mini-project.** The provided NumPy solver and rollouts implement two-state policy evaluation, greedy comparison, validation and stochastic evaluation. Change finish reward to 1.5: at gamma .5, always wait value2 > immediate finish1.5; value iteration should choose wait in W. Compute exact stochastic-policy value $(.75+.25(1.5))/(1-.375)=1.8$. Compare rollouts to exact value with enough episodes and tail bound. Then vary discount and report how optimal choice depends on objective, not only algorithm.
+
+**Interview:** What is Markov? Current sufficient state/action determine next transition/reward law. Why is solve preferable to matrix inverse? It solves directly without constructing unnecessary inverse. Difference between Bellman expectation and optimality? Average policy actions versus best action, both average environmental outcomes. **Revision:** formalize dynamics, evaluate return, solve fixed point, optimize actions with valid assumptions.
+
+## References
+
+- [Reinforcement Learning: An Introduction, Sutton and Barto](http://incompleteideas.net/book/the-book-2nd.html)
+- [NumPy linear solve](https://numpy.org/doc/stable/reference/generated/numpy.linalg.solve.html)
+- [Gymnasium environment API](https://gymnasium.farama.org/api/env/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-policies-and-mdp-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Separate the first reward from the remaining discounted return. Condition on the policy's action, then on the successor state. The remainder is the successor value under the same policy. Stack one equation per state into matrix form and solve the resulting linear system rather than explicitly inverting a matrix in code.
+
+### Guided mathematical steps
+
+**Step 1.** One continuing state returns reward one and itself; V is its policy value.
+
+$$V=1+\gamma V$$
+
+**Step 2.** Rearrange for a discount strictly below one.
+
+$$(1-\gamma)V=1\Longrightarrow V=1/(1-\gamma)$$
+
+**Step 3.** Increasing future weighting changes value without changing rewards.
+
+$$\gamma=0.5\Longrightarrow V=2,\quad\gamma=0.9\Longrightarrow V=10$$
+
+**Step 4.** For a separate two-action policy, average action values under probabilities rather than taking their maximum.
+
+$$V_\pi=0.25(2)+0.75(6)=5$$
+
+### Solved numerical example
+
+A single continuing state returns reward one and transitions to itself. With gamma=0.5, V=1+0.5V, so V=2. In a terminal state with no future rewards the value is zero under the chosen episodic convention.
+
+### Guided teaching lab
+
+One continuing state gives reward one and returns to itself. Discount 0.5 yields value two because one plus half of two equals two. At discount 0.9 the value is ten. A terminal state’s future value is zero under the episode convention, not the same continuing-state equation.
+
+### Assumptions
+
 The finite example uses known stationary transitions and bounded rewards with gamma below one. Real process drift or hidden variables can invalidate its policy values.
 
-## Advantages
-The formalism makes assumptions explicit and supports exact small-model checks. Policy and environment responsibilities remain separate.
+## Retained executable regression lab
 
-## Limitations
-State spaces can be enormous or partially observed. Incorrect dynamics yield precisely solved but misleading values.
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
-## Common mistakes
-Using transition rows that do not sum to one, confusing policy probabilities with transition probabilities, assuming every observation is Markov and applying discounted uniqueness arguments at gamma one without conditions are errors.
+```python
+gamma = 0.5
+reward = 1.0
+value = reward / (1 - gamma)
+assert value == 2.0
+assert reward + gamma * value == value
+policy = [0.25, 0.75]
+assert sum(policy) == 1.0 and all((p >= 0 for p in policy))
+```
 
-## Comparison with alternatives
-Dynamic programming uses known transitions; temporal-difference learning estimates values from sampled transitions. Partially observable problems require additional state estimation or history representations.
-
-## Coding exercises
-Change the continuing-state discount to 0.9. Answer: value becomes ten for reward one per step. The reward scale did not change; the effective future weighting did.
-
-## Mathematical exercises
-Why not directly use matrix inverse in implementation? Answer: solving the linear system is generally more numerically appropriate and avoids explicitly forming an unnecessary inverse.
-
-## Quiz with answer explanations
-Does a Bellman expectation equation itself choose the optimal policy? A: yes; B: no. Answer B. It evaluates the policy appearing in the expectation; optimality needs an action-selection condition.
-
-## Real-world mini-project
-Define a two-state, two-action synthetic MDP with valid probabilities. Deliver policy evaluation, an optimal-action comparison, transition validation and sensitivity to model changes. Separate exact model values from empirical rollouts.
-
-## Interview questions
-What is Markov? Answer: current state/action suffice for the next transition distribution. How do V and Q differ? Answer: V averages the first policy action while Q conditions on it.
-
-## Revision summary
-Policies act within an MDP; values satisfy expected-return consistency equations. Exact solutions are valuable checks whose usefulness depends on the model assumptions.
-
-## Further reading
-- [Sutton and Barto textbook](http://incompleteideas.net/book/the-book-2nd.html).
-- [NumPy solve](https://numpy.org/doc/stable/reference/generated/numpy.linalg.solve.html).
+```python
+import numpy as np
+P = np.array([[0.5, 0.5], [0.0, 1.0]])
+r = np.array([1.0, 0.0])
+gamma = 0.9
+V = np.linalg.solve(np.eye(2) - gamma * P, r)
+np.testing.assert_allclose(V, r + gamma * P @ V, atol=1e-12)
+assert abs(V[0] - 1 / 0.55) < 1e-12 and V[1] == 0.0
+```

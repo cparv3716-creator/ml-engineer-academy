@@ -1,134 +1,257 @@
 ---
 id: deep-learning-lstm-and-gru
-title: "LSTM and GRU: gated memory updates"
+title: "LSTM and GRU"
 status: published
 ---
 
-# LSTM and GRU: gated memory updates
-
-## Introduction
-Gated recurrent models control what is retained and what is replaced. LSTM separates a cell state from an exposed hidden state; GRU uses a smaller set of gates with one main hidden state. Both remain recurrent models rather than unlimited memory systems.
-
-## Learning objectives
-- `deep-learning-lstm-and-gru-apply`: calculate an LSTM cell update, interpret gates and compare LSTM/GRU state and parameter tradeoffs.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `deep-learning-rnn`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# LSTM and GRU
 
-## Why the concept exists
-A simple recurrent transition repeatedly rewrites its whole state. Gates create paths that can retain information with fewer destructive transformations and let the model learn when to update it.
+## 1. The memory problem
 
-## Real-world motivation
-A sequence labeler may need to retain a cue across several uninformative tokens. Gated memory can help, but unknown vocabulary, padding errors and distribution shift can still dominate model quality.
+A vanilla recurrent network rewrites its entire hidden state at every position. Repeated derivatives through those rewrites can become small or large, making distant cues difficult to learn. A gated recurrent network separates *what to remember*, *what to replace* and (in LSTM) *what to expose*. Gates are vectors of learned, input-dependent coefficients between zero and one, rather than manually scheduled switches.
 
-## Intuitive explanation
-An LSTM has a storage register with a forget knob, an input knob and an output knob. The knobs lie between zero and one. A GRU blends a candidate update with retained state using fewer separate controls.
+Long short-term memory (LSTM) maintains a cell state and a hidden state. A gated recurrent unit (GRU) usually maintains one hidden state and uses fewer projections. Both remain sequential recurrent models; neither supplies unlimited memory or guarantees good long-range learning. Review the RNN recurrence and sigmoid/tanh derivatives first.
 
-## Detailed theory
-Sigmoid gates depend on the current input and previous hidden state. A tanh candidate supplies bounded new content. The LSTM cell contains an additive update, which can provide a less attenuated gradient path when forget gates stay near one. That is a local path argument, not a guarantee of remembering arbitrarily long sequences: gates also depend on state and other derivative paths exist. A GRU combines retention and update through an interpolation; libraries can differ in the placement of reset operations and naming conventions. Bidirectional models use future sequence context and are inappropriate for strict online prediction unless that context is available.
+## 2. The LSTM mechanism
 
-## Mathematical formulation
-$c_t=f_t\odot c_{t-1}+i_t\odot g_t$ and $h_t=o_t\odot\tanh(c_t)$. Gates f,i,o come from sigmoids and candidate g from tanh. One common GRU convention is $h_t=(1-z_t)\odot h_{t-1}+z_t\odot\tilde h_t$; verify the framework\'s gate convention.
+Let $x_t\in\mathbb R^D$ be the current input, $h_{t-1},c_{t-1}\in\mathbb R^H$ previous hidden and cell states, $D$ input width and $H$ hidden width. For each gate $k$, use matrices $W_k\in\mathbb R^{H\times D}$, $U_k\in\mathbb R^{H\times H}$ and bias $b_k\in\mathbb R^H$. The forget, input and output gates are sigmoid activations, and candidate content uses tanh:
 
-## Explanation of every symbol
-c is LSTM cell state, h hidden state, f forget gate, i input gate, o output gate and g candidate content. The symbol $\odot$ means elementwise multiplication. In the stated GRU convention z is update weight and tilde h candidate state. Every gate can vary by coordinate and time.
+$$
+\begin{aligned}f_t&=\sigma(W_fx_t+U_fh_{t-1}+b_f),\\i_t&=\sigma(W_ix_t+U_ih_{t-1}+b_i),\\g_t&=\tanh(W_gx_t+U_gh_{t-1}+b_g),\\o_t&=\sigma(W_ox_t+U_oh_{t-1}+b_o).\end{aligned}
+$$
 
-## Step-by-step derivation
-Retain f times the previous cell and add i times the candidate; only then expose a gated tanh of the new cell. Holding gates and candidate fixed, the derivative of the cell with respect to its previous value is f. Across several such local retention paths the product of forget gates controls decay. GRU interpolation similarly trades retaining old state against adopting the candidate.
+Here $\sigma(v)=1/(1+e^{-v})$ is applied elementwise; $f,i,o$ have values strictly between zero and one for finite preactivations, while candidate $g$ lies between minus one and one. For algebraic limiting examples we may prescribe zero or one gates explicitly. These four projections are computed from the input and the previous hidden state, not the current cell state in a standard non-peephole LSTM. With $\odot$ denoting elementwise multiplication,
 
-## Solved numerical example
-Let previous cell=2, forget=0.9, input=0.2, candidate=-0.5 and output=0.8. The new cell is 1.8-0.1=1.7 and hidden state is 0.8*tanh(1.7), about 0.7483. In the stated GRU convention, previous state 2, candidate -1 and z=0.25 yield 1.25.
+$$
+c_t=f_t\odot c_{t-1}+i_t\odot g_t,\qquad h_t=o_t\odot\tanh(c_t).
+$$
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+The cell is storage: retain part of old content, then add a gated candidate. The hidden state is the exposed, bounded representation. Since the cell has an additive update, it need not be bounded by one. Forget and input gates are independent; they need not sum to one.
+
+```text
+ previous c -- multiply by f --+
+                               +--> c(t) --> tanh --> multiply by o --> h(t)
+ candidate g -- multiply by i -+
+
+ x(t), previous h --> four learned projections --> f, i, g, o
+```
+
+### Worked scalar example
+
+The original fixture supplies previous cell $c_{t-1}=2$, forget gate $f=0.9$, input gate $i=0.2$, candidate $g=-0.5$ and output gate $o=0.8$. These are prescribed gate values; a trained network computes them using the projections above. The update is
+
+$$
+\begin{aligned}c_t&=0.9(2)+0.2(-0.5)\\&=1.8-0.1=1.7,\\h_t&=0.8\tanh(1.7)\approx0.748327.\end{aligned}
+$$
+
+Most old content remains, with a small negative correction. The exposed hidden state is different from 1.7. If input gate is zero and forget gate one, the cell stays unchanged, but hidden state can still change when the output gate changes. Conversely, output gate near zero hides information without necessarily erasing the cell.
+
+## 3. Why the additive path helps gradients
+
+Holding gates and candidate fixed in the local computation, the direct partial derivative of the cell update with respect to its previous cell is
+
+$$
+\left.\frac{\partial c_t}{\partial c_{t-1}}\right|_{f,i,g}=\operatorname{diag}(f_t).
+$$
+
+For one coordinate, the direct path across $k$ transitions multiplies $k$ forget values. If each equals constant $f$,
+
+$$
+\frac{\partial c_t}{\partial c_{t-k}}\bigg|_{\text{direct path}}=f^k.
+$$
+
+This follows by applying the chain rule along the cell-to-cell edges. For $f=0.99$ over 100 steps, retained fraction is $0.99^{100}\approx0.3660$, not 0.99. For $f=0.999$, it is about 0.9048. In a full LSTM, gates also depend on previous hidden states and hidden states depend on cells, so there are additional derivative paths. The displayed product is **one direct path**, not the total derivative, and is not a proof that LSTM always avoids vanishing/exploding gradients. Forget bias may encourage retention initially; the data and training still determine actual gate behavior.
+
+### Python: explicit gate update and retention visualization
+
+The standard library suffices for the fixed gates. The NumPy/Matplotlib section plots the direct retention fraction. It also computes the two-coordinate example from the original lesson, demonstrating that each gate is a vector, not one coefficient for the entire state.
 
 ```python
 import math
-c=.9*2.+.2*(-.5); h=.8*math.tanh(c)
-assert abs(c-1.7)<1e-12 and .748<h<.749
-gru=(1-.25)*2.+.25*(-1.)
-assert gru==1.25
+c0,f,i,g,o=2.,.9,.2,-.5,.8
+c=f*c0+i*g;h=o*math.tanh(c)
+print(f"cell {c:.6f}; hidden {h:.6f}")
+for f in (.9,.99,.999):print(f"f={f}: direct retention at 100 = {f**100:.6f}")
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output (verified locally):**
+
+    cell 1.700000; hidden 0.748327
+    f=0.9: direct retention at 100 = 0.000027
+    f=0.99: direct retention at 100 = 0.366032
+    f=0.999: direct retention at 100 = 0.904792
 
 ```python
 import numpy as np
-c0=np.array([2.,-2.]); f=np.array([.9,1.]); i=np.array([.2,0.])
-g=np.array([-.5,.7]); c=f*c0+i*g
-np.testing.assert_allclose(c,[1.7,-2.])
-assert .99**100 < .37
-assert .999**100 > .90
+import matplotlib.pyplot as plt
+c0=np.array([2.,-2.]);f=np.array([.9,1.]);i=np.array([.2,0.])
+g=np.array([-.5,.7]);c=f*c0+i*g
+print("two-coordinate cells",np.round(c,6).tolist())
+k=np.arange(101)
+for f in (.9,.99,.999):plt.plot(k,f**k,label=f'forget={f}')
+plt.xlabel('number of transitions');plt.ylabel('direct retention fraction');plt.ylim(0,1.05);plt.legend();plt.grid(alpha=.3);plt.tight_layout();plt.show()
 ```
 
-## Professional library implementation
-PyTorch LSTM returns both hidden and cell state; GRU returns hidden state only. Tensor layouts are asserted explicitly.
+**Expected output (verified locally):**
 
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+    two-coordinate cells [1.7, -2.0]
 
-```python optional
+The second coordinate retains minus two; a nonzero candidate does not matter if its input gate is zero. The graph quantifies the difference between apparently similar forget gates. The plot is an analytical memory-path demonstration, not a measured recall score on a trained LSTM.
+
+## 4. GRU: merge storage and exposure
+
+A GRU combines candidate content with retained hidden state without a separate cell or output gate. It has reset gate $r_t$ and update/retention gate $z_t$. Two naming conventions occur. In one convention (the original fixture), $z_t$ weights the new candidate:
+
+$$
+h_t=(1-z_t)\odot h_{t-1}+z_t\odot\tilde h_t.
+$$
+
+For old state 2, prescribed candidate minus one and new-content weight 0.25, result is $0.75(2)+0.25(-1)=1.25$. The old state 2 is a deliberately supplied illustrative value, not an assertion that a tanh GRU initialized at zero generates hidden state 2. A candidate computed from finite tanh preactivation is strictly inside the interval minus one to one; minus one here is a limiting fixture.
+
+PyTorch uses $z_t$ for the **retained** old state instead. Its GRU equations (with separate input and recurrent biases) are
+
+$$
+\begin{aligned}r_t&=\sigma(W_{ir}x_t+b_{ir}+W_{hr}h_{t-1}+b_{hr}),\\z_t&=\sigma(W_{iz}x_t+b_{iz}+W_{hz}h_{t-1}+b_{hz}),\\n_t&=\tanh(W_{in}x_t+b_{in}+r_t\odot(W_{hn}h_{t-1}+b_{hn})),\\h_t&=(1-z_t)\odot n_t+z_t\odot h_{t-1}.\end{aligned}
+$$
+
+Here all gates and candidate $n_t$ have hidden width $H$. Input matrices have shape $H\times D$, recurrent matrices $H\times H$, biases length $H$. In this convention reset gates scale recurrent candidate projections; another common formulation computes a projection of the reset-masked old state. In general $U(r\odot h)\ne r\odot(Uh)$ for dense $U$. Do not silently interchange those forms or compare update gates without checking what their values mean. Under the PyTorch retention convention the prescribed fixture uses $z=0.75$ to produce 1.25.
+
+**Parameter comparison:** for input width $D$ and hidden width $H$, one affine gate with a combined bias has $HD+H^2+H$ parameters. LSTM has four such projections; GRU three. PyTorch stores two bias vectors per projection, so a one-layer, one-direction unprojected LSTM has $4(HD+H^2+2H)$ and GRU $3(HD+H^2+2H)$. At $D=3,H=5$, these are $4(15+25+10)=200$ and 150. This counts recurrence, not a task head. Compare models at equal parameter or compute budget where appropriate rather than assuming equal hidden widths imply equal capacity.
+
+## 5. Native PyTorch: verify a complete gate calculation
+
+Requires PyTorch on CPU. We first reproduce native `LSTMCell` and `GRUCell` using their actual weight layout and explicit equations, with a seeded synthetic input. PyTorch LSTM gate chunks follow input, forget, candidate, output order; GRU follows reset, retention, new order. The verification computes all gates and states, not just dimensions. Next a separate shape fixture uses the original $B=2,T=4,D=3,H=5$.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
 import torch
-x=torch.zeros(2,4,3)
-lstm=torch.nn.LSTM(3,5,batch_first=True)
-out,(h,c)=lstm(x)
-assert out.shape==(2,4,5) and h.shape==c.shape==(1,2,5)
-gru=torch.nn.GRU(3,5,batch_first=True)
-gout,gh=gru(x)
-assert gout.shape==(2,4,5) and gh.shape==(1,2,5)
+from torch import nn
+torch.manual_seed(21)
+D,H=3,5;x=torch.randn(2,D,dtype=torch.double)
+h=torch.randn(2,H,dtype=torch.double);c=torch.randn(2,H,dtype=torch.double)
+lstm=nn.LSTMCell(D,H).double();hn,cn=lstm(x,(h,c))
+a=x@lstm.weight_ih.T+lstm.bias_ih+h@lstm.weight_hh.T+lstm.bias_hh
+i,f,g,o=a.chunk(4,dim=-1)
+c_manual=f.sigmoid()*c+i.sigmoid()*g.tanh();h_manual=o.sigmoid()*c_manual.tanh()
+print('LSTM manual match',torch.allclose(cn,c_manual),torch.allclose(hn,h_manual))
+gru=nn.GRUCell(D,H).double();hg=gru(x,h)
+a=x@gru.weight_ih.T+gru.bias_ih;b=h@gru.weight_hh.T+gru.bias_hh
+ar,az,an=a.chunk(3,dim=-1);br,bz,bn=b.chunk(3,dim=-1)
+r=(ar+br).sigmoid();z=(az+bz).sigmoid();n=(an+r*bn).tanh()
+h_manual=(1-z)*n+z*h
+print('GRU manual match',torch.allclose(hg,h_manual))
+xseq=torch.zeros(2,4,3);l=nn.LSTM(3,5,batch_first=True);g=nn.GRU(3,5,batch_first=True)
+y,(last,cell)=l(xseq);yg,lastg=g(xseq)
+print('LSTM',tuple(y.shape),tuple(last.shape),tuple(cell.shape),sum(p.numel() for p in l.parameters()))
+print('GRU',tuple(yg.shape),tuple(lastg.shape),sum(p.numel() for p in g.parameters()))
 ```
 
-## Output interpretation
-The arithmetic shows how an input gate can add a small negative correction while retaining most of the old cell. The repeated-forget calculation shows that even near-one gates can attenuate information over long spans.
+**Expected output (verified locally):**
 
-## Visualization
-```text
-previous cell -> forget multiply -> add gated candidate -> new cell
-                                                  -> tanh + output gate -> hidden
-```
+    LSTM manual match True True
+    GRU manual match True
+    LSTM (2, 4, 5) (1, 2, 5) (1, 2, 5) 200
+    GRU (2, 4, 5) (1, 2, 5) 150
 
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+Matrix multiplication here uses row batches, so native matrices are transposed. `chunk` splits the last axis into gate blocks; it does not split examples. Agreement verifies framework gate convention and matrix shape. `batch_first` affects the sequence output but not the layer/direction axis of final states. The random cells are not trained or evaluated on a dataset.
 
-## Practical implications
-Choose hidden size and sequence length using a compute budget. Compare LSTM and GRU against simpler lag or pooled baselines. Preserve both LSTM states when streaming and reset at actual sequence boundaries.
+## 6. Engineering application
 
-## Assumptions
+For a stream forecasting model, each new sample consumes state keyed by the stream's identity. Preserve both LSTM states across chunks if appropriate; GRU has one. Reset at a new independent sequence. In training, pack or correctly mask variable lengths, use causal features, and split chronologically before fitting normalization and creating overlapping windows; avoid overlapping train and validation windows carrying the same target event. Bidirectional models require future context relative to each position, which is often inappropriate for online forecasts.
+
+LSTM may be useful when cell retention and separate exposed output help; GRU may use fewer parameters and lower state storage. Compare against simpler lag-based features, vanilla RNN and attention under identical splits, measured latency and multiple seeds. A larger model may memorize training windows rather than discover a useful signal. Monitor gradients and actual sequence-length generalization, not just training loss. Gating is no substitute for leakage controls and production drift monitoring.
+
+## 7. Exercises with worked solutions
+
+**1. Compute a scalar LSTM step.** Previous cell $-1$, forget 0.5, input 0.4, candidate 0.5, output 0.6. **Solution:** retained $-0.5$, added $0.2$, cell $-0.3$. Hidden $0.6\tanh(-0.3)\approx-0.174788$. Output gate does not enter the cell update.
+
+**2. Retention.** How many steps does a constant forget gate 0.95 take for direct retention to fall below half? **Solution:** solve $0.95^k<0.5$. Taking logs and dividing by the negative log of 0.95 reverses inequality, $k>\log(0.5)/\log(0.95)\approx13.5134$. The first integer is 14. This is not a full-model memory lifetime.
+
+**3. Gate convention bug.** A developer reads native GRU retention gate 0.9 and says 90 percent of the candidate is added. **Solution:** in PyTorch it weights 90 percent of the old hidden state; candidate gets 0.1. With old 0.5 and candidate minus 0.5, output $0.9(0.5)+0.1(-0.5)=0.4$. Other naming conventions may reverse the weights.
+
+**4. Shape and count.** For $D=8,H=16,B=4,T=20$, calculate output and state shapes, and count a native one-layer LSTM and GRU. **Solution:** both output $(4,20,16)$. LSTM returns two states of shape $(1,4,16)$; GRU returns one. One projection has $16\cdot8+16^2+32=416$ parameters; LSTM 1664, GRU 1248. A downstream linear head of two classes adds 34 to either.
+
+**5. Debugging.** Why is a saved LSTM hidden state alone insufficient to resume a sequence exactly? **Solution:** the next update also uses previous cell. Save both $h,c$ with the model version and stream identity, not a state from an unrelated sample. Test that a full-sequence forward pass agrees with two consecutive chunks in evaluation mode (no dropout and no parameter update).
+
+**6. Experimental design.** Compare architectures on delayed binary cues. **Solution:** generate a random binary cue at first position and identical zero-filled intervening positions; final target is the cue. Keep independent samples and seeds; train on lengths 5–20 and test both held-out in-range lengths and unseen longer lengths. A final-input-only baseline predicts the majority because last input is always zero. Choose comparable budgets, report per-length accuracy and gradients. This is an experiment proposal, not fabricated benchmark results.
+
+**Interview:** Why does LSTM use additive state? It creates a direct multiplicative-retention gradient path independent of repeated tanh of the old cell. Why is the path not the full derivative? Gates and exposed states also depend on prior hidden state. Why may GRU be cheaper? Three projections instead of four and one recurrent state; actual speed depends on backend and shape.
+
+**Revision:** distinguish candidate, gate and state; know cell versus hidden, direct path versus total derivative, native gate order, parameter counts and sequence handling.
+
+## References
+
+- [Original LSTM paper](https://www.bioinf.jku.at/publications/older/2604.pdf)
+- [GRU formulation, Cho et al.](https://arxiv.org/abs/1406.1078)
+- [PyTorch LSTM](https://docs.pytorch.org/docs/stable/generated/torch.nn.LSTM.html)
+- [PyTorch GRU](https://docs.pytorch.org/docs/stable/generated/torch.nn.GRU.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-lstm-and-gru-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Retain f times the previous cell and add i times the candidate; only then expose a gated tanh of the new cell. Holding gates and candidate fixed, the derivative of the cell with respect to its previous value is f. Across several such local retention paths the product of forget gates controls decay. GRU interpolation similarly trades retaining old state against adopting the candidate.
+
+### Guided mathematical steps
+
+**Step 1.** c is cell memory, f forget gate, i input gate and g candidate content in the scalar worked example.
+
+$$c_t=f_tc_{t-1}+i_tg_t$$
+
+**Step 2.** Retain old content and add the gated negative candidate.
+
+$$c_t=0.9(2)+0.2(-0.5)=1.7$$
+
+**Step 3.** o is output gate and h visible hidden state; it differs from stored cell content.
+
+$$h_t=o_t\tanh(c_t)=0.8\tanh(1.7)\approx0.748327$$
+
+**Step 4.** For the independent GRU convention here, z weights the new candidate; match conventions when using a library.
+
+$$h_t^{\mathrm{GRU}}=(1-z)h_{t-1}+z\widetilde h_t=0.75(2)+0.25(-1)=1.25$$
+
+### Solved numerical example
+
+Let previous cell=2, forget=0.9, input=0.2, candidate=-0.5 and output=0.8. The new cell is 1.8-0.1=1.7 and hidden state is 0.8*tanh(1.7), about 0.7483. In the stated GRU convention, previous state 2, candidate -1 and z=0.25 yield 1.25.
+
+### Guided teaching lab
+
+Old cell two, forget 0.9,input gate 0.2,candidate -0.5 give 1.8-0.1=1.7. Output gate 0.8 multiplies tanh(1.7), giving about 0.7483. Under the lesson’s GRU convention, (1-0.25)*2+0.25*(-1)=1.25.
+
+### Assumptions
+
 Gate values lie within the intended range. The hand example treats already-computed gate values as inputs; a trained cell must learn their affine projections.
 
-## Advantages
-Additive memory paths and learned retention often improve recurrent learning over a plain tanh transition. GRU can reduce parameter and state overhead.
+## Retained executable regression lab
 
-## Limitations
-Gating does not remove sequential computation or guarantee reliable long-range recall. Larger recurrent models may overfit small datasets.
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
-## Common mistakes
-Confusing cell and hidden state, assuming all frameworks use the same update-gate convention, and using bidirectional future information in an online forecast cause subtle failures.
+```python
+import math
+c = 0.9 * 2.0 + 0.2 * -0.5
+h = 0.8 * math.tanh(c)
+assert abs(c - 1.7) < 1e-12 and 0.748 < h < 0.749
+gru = (1 - 0.25) * 2.0 + 0.25 * -1.0
+assert gru == 1.25
+```
 
-## Comparison with alternatives
-Plain RNNs are simpler but lack gates. Transformers use attention-based access to earlier positions and have different memory and parallelization tradeoffs.
-
-## Coding exercises
-Set forget=1 and input=0. Answer: the cell value is retained exactly, while the hidden value can still change if the output gate changes. Cell and hidden state are not interchangeable.
-
-## Mathematical exercises
-What is the retention factor after 100 steps with forget gate 0.99? Answer: about 0.366, showing that a gate near one is not equivalent to perfect retention.
-
-## Quiz with answer explanations
-Does an LSTM expose the entire cell state unchanged as its hidden output? A: yes; B: no. Answer B. The output gate multiplies tanh of the cell state.
-
-## Real-world mini-project
-Compare a plain RNN, GRU and LSTM on a synthetic delayed-cue task. Deliver identical splits, parameter counts, sequence-length stress tests and per-seed results. Do not infer universal architecture rankings from one synthetic task.
-
-## Interview questions
-Why can the cell help gradients? Answer: its additive retention path can have derivative near one. Why is this not a guarantee? Answer: gate products, alternate paths, optimization and data all matter.
-
-## Revision summary
-Gates implement learned retention and replacement. Track state definitions and framework conventions before comparing LSTM and GRU implementations.
-
-## Further reading
-- [LSTM paper](https://www.bioinf.jku.at/publications/older/2604.pdf).
-- [PyTorch LSTM](https://docs.pytorch.org/docs/stable/generated/torch.nn.LSTM.html).
-- [PyTorch GRU](https://docs.pytorch.org/docs/stable/generated/torch.nn.GRU.html).
+```python
+import numpy as np
+c0 = np.array([2.0, -2.0])
+f = np.array([0.9, 1.0])
+i = np.array([0.2, 0.0])
+g = np.array([-0.5, 0.7])
+c = f * c0 + i * g
+np.testing.assert_allclose(c, [1.7, -2.0])
+assert 0.99 ** 100 < 0.37
+assert 0.999 ** 100 > 0.9
+```

@@ -1,0 +1,253 @@
+---
+id: specialized-transfer-learning
+title: "Transfer learning"
+status: published
+---
+
+Required lesson IDs: `specialized-cnn-classification`, `evaluation-model-selection`.
+
+# Transfer learning
+
+## 1. Reuse learned features, not just architecture
+
+Suppose a product team has hundreds of labeled target photos, but a source model learned from many related images. Instead of starting all weights randomly, reuse some source features and learn a new task head. Earlier filters might respond to edges and textures useful across tasks; later features may be specialized. Transfer is useful only when source knowledge helps on independent target data. A random model with the same architecture is not a pretrained model. Domain mismatch can cause negative transfer.
+
+You will distinguish frozen feature extraction, partial and full fine-tuning; calculate trainable parameters; handle BatchNorm buffers and dropout; compare a genuinely source-trained toy encoder with random and fine-tuned baselines; and design controlled target evaluation. Recall CNN classification and model selection. The lab trains from generated stripe images, not an externally pretrained large model.
+
+```text
+source images + source labels -> encoder + source head -> trained encoder weights
+                                                    |
+target images -> target preprocessing -> reused encoder -> new target head -> target loss
+                                     frozen or selected layers unfrozen
+```
+
+A **linear probe** freezes the encoder and trains a linear head. Partial fine-tuning permits selected encoder layers to update; full tuning makes all intended parameters trainable. Training from scratch uses random initialization on the target task. Compare these under the same target groups, preprocessing, metric and model-selection budget. Target task may require different input modality or normalization; use the source checkpoint's preprocessing initially and evaluate any deliberate changes. Record source architecture, exact revision, training provenance/license and required transforms. Never call `weights=None` a pretrained checkpoint.
+
+## 2. Math and optimization boundaries
+
+Let $h=f_{\theta_0}(x)\in\mathbb R^d$ be an encoder's representation for image x, source parameters $\theta_0$ frozen. A C-class target head produces
+
+$$z=Wh+b,\quad W\in\mathbb R^{C\times d},\ b\in\mathbb R^C.$$
+
+For target loss $L(z,y)$, define logit gradient $g=\partial L/\partial z$ (a C-vector). Since $z_k=\sum_j W_{kj}h_j+b_k$,
+
+$$\frac{\partial L}{\partial W_{kj}}=g_k h_j,\qquad \frac{\partial L}{\partial b_k}=g_k.$$
+
+If encoder is frozen, do not update $\theta_0$ even though h depends on it. For a trainable encoder, $\partial L/\partial h=W^Tg$ flows into the chain rule for encoder parameters. Head-only training can be cheaper, but stored encoder weights and forward compute remain. Counting W entries and biases gives $Cd+C=C(d+1)$. At d=512,C=3, head count $1539$. With five classes, $2565$. If encoder has 11 million stored weights, trainable head is small but model storage is still dominated by backbone. Separate parameter count, optimizer state, activations and actual peak memory.
+
+Freeze and evaluation mode are different. `requires_grad_(False)` prevents parameter gradient computation/update; `eval()` controls modules' training behavior. BatchNorm running mean/variance are buffers, not gradient parameters, and can change even when parameters are frozen if the module remains in training mode. Dropout still samples masks in training mode. Head-only experiment typically uses frozen encoder in eval mode and head in train mode. Calling parent `.train()` can inadvertently set backbone to training; reset frozen backbone mode afterward. For partial tuning, decide explicitly which BN buffers update and which modules stay in eval. Rebuild optimizer parameter groups when unfreezing, choose appropriate head and encoder learning rates (often lower encoder LR), and document optimizer state policy.
+
+## 3. Execute the mechanics and a real source-to-target toy experiment
+
+### NumPy: head and parameter-count reference
+
+Requires NumPy. Keep original feature fixture with row-major batch representation. Matrix here uses input-by-output orientation (transpose of the column-vector W above). Confirm both shapes and count. No learned model is claimed in this cell.
+
+```python
+import numpy as np
+h=np.array([[1.,0.],[0.,1.],[1.,1.]])
+W=np.array([[1.,-1.],[.5,.5]]);b=np.zeros(2);z=h@W+b
+print('logits',z.tolist(),'shape',z.shape)
+print('head counts 512->3, 512->5',512*3+3,512*5+5)
+np.testing.assert_allclose(z[0],[1.,-1.])
+# one example, chosen upstream logit gradient
+G=np.array([.2,-.2]);print('head dW',np.outer(h[0],G).tolist(),'db',G.tolist())
+```
+
+**Expected output (verified locally):**
+
+    logits [[1.0, -1.0], [0.5, 0.5], [1.5, -0.5]] shape (3, 2)
+    head counts 512->3, 512->5 1539 2565
+    head dW [[0.2, -0.2], [0.0, -0.0]] db [0.2, -0.2]
+
+The outer product yields one gradient for each weight; in this orientation its shape `(d,C)`. The fixed feature is the input to the head, not evidence of learned source semantics.
+
+### Native PyTorch: BatchNorm buffer and gradient boundaries
+
+Requires PyTorch. Create a simple frozen backbone, set training mode deliberately and check buffer changes; then eval mode and verify stability. Train a head on two authored inputs. No model download. The first pass shows why freezing parameters alone is insufficient.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+torch.manual_seed(4)
+backbone=nn.Sequential(nn.Linear(4,8),nn.BatchNorm1d(8),nn.ReLU(),nn.Dropout(.2))
+for p in backbone.parameters():p.requires_grad_(False)
+x=torch.tensor([[1.,2.,3.,4.],[2.,3.,4.,5.]])
+bn=backbone[1];before=bn.running_mean.clone();backbone.train();backbone(x)
+print('frozen parameters but train BN buffer changed',not torch.equal(before,bn.running_mean))
+backbone.eval();before=bn.running_mean.clone();h=backbone(x);h2=backbone(x)
+print('eval BN buffer unchanged',torch.equal(before,bn.running_mean),'repeat features equal',torch.equal(h,h2))
+head=nn.Linear(8,3);opt=torch.optim.SGD(head.parameters(),lr=.1);opt.zero_grad();loss=nn.functional.cross_entropy(head(h),torch.tensor([0,2]));loss.backward();opt.step()
+print('trainable head parameters',sum(p.numel() for p in head.parameters()),'encoder gradients absent',all(p.grad is None for p in backbone.parameters()))
+assert all(p.grad is None for p in backbone.parameters()) and torch.equal(before,bn.running_mean)
+assert sum(p.numel() for p in head.parameters())==27
+```
+
+**Expected output (verified locally):**
+
+    frozen parameters but train BN buffer changed True
+    eval BN buffer unchanged True repeat features equal True
+    trainable head parameters 27 encoder gradients absent True
+
+The buffer is state even without gradients. Evaluation stabilizes BN/dropout behavior. If precomputing frozen representations, evaluate consistently; stochastic augmentation requires careful feature-cache design. `torch.no_grad` can reduce training memory for fixed features if no gradient through them is needed. During fine-tuning do not wrap the trainable backbone in no-grad.
+
+### PyTorch: controlled source-to-target training and comparison
+
+Requires native CPU PyTorch, NumPy, Matplotlib. Source task predicts one of four stripe types: horizontal/vertical crossed with fine/coarse spacing. Target task predicts orientation only, with different contrast, offsets and noise. Source and target generated independently using distinct seeds; target train, validation and test use independently generated images (no duplicate grouping needed for this fixture; real subject groups must be kept disjoint). The source encoder is genuinely optimized first, then copied into target head-only and partial-tuning variants. A randomly initialized frozen encoder and a scratch trainable model are comparison baselines. All use the same target splits and selection rule. Tiny synthetic tasks and one seed do not demonstrate universal transfer gains. Report actual measured outcomes, even if a baseline performs better.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import torch
+from torch import nn
+import matplotlib.pyplot as plt
+torch.manual_seed(17)
+def dataset(n,seed,source):
+    rng=np.random.default_rng(seed);rr,cc=np.indices((16,16));xs=[];ys=[]
+    for i in range(n):
+        orient=i%2;spacing=1+(i//2)%2;phase=rng.integers(0,2*spacing);axis=rr if orient==0 else cc
+        stripe=((axis+phase)//spacing)%2
+        base=rng.uniform(.15,.4);amp=rng.uniform(.45,.65) if source else rng.uniform(.18,.45)
+        img=np.clip(base+amp*stripe+rng.normal(0,.07 if source else .17,(16,16)),0,1)
+        xs.append(img);ys.append(orient*2+(spacing-1) if source else orient)
+    order=rng.permutation(n)
+    return torch.tensor(np.array(xs)[order],dtype=torch.float32)[:,None],torch.tensor(np.array(ys)[order])
+def encoder():return nn.Sequential(nn.Conv2d(1,8,3,padding=1),nn.ReLU(),nn.Conv2d(8,12,3,padding=1),nn.ReLU(),nn.AdaptiveAvgPool2d(1),nn.Flatten())
+S,sy=dataset(200,100,True);E=encoder();H=nn.Linear(12,4);opt=torch.optim.Adam(list(E.parameters())+list(H.parameters()),lr=.02)
+for epoch in range(20):
+    for idx in torch.randperm(len(S)).split(25):
+        opt.zero_grad();loss=nn.functional.cross_entropy(H(E(S[idx])),sy[idx]);loss.backward();opt.step()
+with torch.no_grad():print('source training accuracy',round(float((H(E(S)).argmax(1)==sy).float().mean()),4))
+source_state={k:v.detach().clone() for k,v in E.state_dict().items()}
+X,y=dataset(48,201,False);V,vy=dataset(48,202,False);T,ty=dataset(80,203,False)
+results=[];hist={}
+for mode in ['random frozen','source frozen','source partial','scratch']:
+    torch.manual_seed(9);e=encoder();head=nn.Linear(12,2)
+    if mode.startswith('source'):e.load_state_dict(source_state)
+    for p in e.parameters():p.requires_grad_(mode=='scratch')
+    if mode=='source partial':
+        for p in e[2].parameters():p.requires_grad_(True)
+    frozen={n:p.detach().clone() for n,p in e.named_parameters() if not p.requires_grad}
+    groups=[{'params':head.parameters(),'lr':.03}];ep=[p for p in e.parameters() if p.requires_grad]
+    if ep:groups.append({'params':ep,'lr':.005 if mode=='source partial' else .02})
+    optimizer=torch.optim.Adam(groups);best=float('inf');trace=[];best_state=None
+    for epoch in range(20):
+        e.train();head.train()
+        if mode.endswith('frozen'):e.eval()
+        for idx in torch.randperm(len(X)).split(12):
+            optimizer.zero_grad();loss=nn.functional.cross_entropy(head(e(X[idx])),y[idx]);loss.backward();optimizer.step()
+        e.eval();head.eval()
+        with torch.no_grad():vl=nn.functional.cross_entropy(head(e(V)),vy).item()
+        trace.append(vl)
+        if vl<best:best=vl;best_state=({k:v.detach().clone() for k,v in e.state_dict().items()},{k:v.detach().clone() for k,v in head.state_dict().items()})
+    e.load_state_dict(best_state[0]);head.load_state_dict(best_state[1]);e.eval();head.eval()
+    assert all(torch.equal(p,frozen[n]) for n,p in e.named_parameters() if n in frozen)
+    with torch.no_grad():acc=float((head(e(T)).argmax(1)==ty).float().mean())
+    trainable=sum(p.numel() for p in list(e.parameters())+list(head.parameters()) if p.requires_grad)
+    print(mode,'trainable',trainable,'best val CE',round(best,4),'test acc',round(acc,4));results.append(acc);hist[mode]=trace
+fig,ax=plt.subplots(1,2,figsize=(9,3.5))
+for mode,values in hist.items():ax[0].plot(np.arange(1,21),values,label=mode)
+ax[0].set(xlabel='epoch',ylabel='validation CE');ax[0].legend(fontsize=8)
+ax[1].bar(list(hist),results);ax[1].set_ylim(0,1.05);ax[1].set_ylabel('held-out synthetic accuracy');ax[1].tick_params(axis='x',rotation=25);fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    source training accuracy 1.0
+    random frozen trainable 26 best val CE 0.6913 test acc 0.575
+    source frozen trainable 26 best val CE 0.1157 test acc 0.9875
+    source partial trainable 902 best val CE 0.1106 test acc 1.0
+    scratch trainable 982 best val CE 0.2012 test acc 0.975
+
+`source_state` is a clone of weights learned on the source task, not a reference to mutable tensors. A new target head is initialized each run with matched seed. `source partial` unfreezes only the second convolution; first layer remains unchanged. The frozen snapshot equality asserts actual parameter preservation. Validation CE selects each checkpoint; test accuracy is computed only after selection. The source training accuracy is a training diagnostic, not a held-out source score. Differences reflect this one tiny synthetic task, source/target settings and chosen budgets; no statistical or production guarantee. A fair real study repeats seeds and groups, controls training budget and model choices, includes confidence intervals, and checks negative transfer and domain-specific errors.
+
+## 4. Practical implementation and evaluation
+
+Start with a legally usable pretrained checkpoint and its documented input transforms (e.g., Torchvision weight enum with associated transforms; downloading requires network and disk). Verify feature width and head class mapping. Freeze gradients and state explicitly, ensure optimizer covers exactly intended parameters, train head, compare to scratch/simple baseline, then optionally unfreeze selected layers at validated lower LR. Use target-domain train/val/test splits by subject/scene where needed. Do not use target test for selecting freeze policy or checkpoint. Compare per-class metrics, group-level variability, trainable and total parameters, training cost and inference performance. Save source revision, new head, all tuned weights/buffers, preprocessing, label order, optimizer/config and selection record. Domain shift can make source features inadequate; actual target evidence decides.
+
+## 5. Exercises and worked solutions
+
+**1. Count.** d=512,C=3 -> 1539; C=5 -> 2565. Update head and label mapping. If encoder has 2,000,000 stored params, head-only trainable count 1539 but total 2,001,539.
+
+**2. Gradient.** h=[2,3], upstream g=[.1,-.1] in column-vector convention. dW=$gh^T=\begin{bmatrix}.2&.3\\-.2&-.3\end{bmatrix}$, db=g. Frozen encoder receives no update; fine-tuning propagates W transpose times g into h.
+
+**3. Debug.** `requires_grad=False` on backbone but its output changes between batches. Check BN running buffers and dropout, parent `.train()` calls, random transforms. Set frozen module eval and verify weights/buffers; don't confuse no gradient with unchanged state.
+
+**4. Optimizer.** Unfreeze a block after constructing optimizer containing only head. The block may get gradients but won't update if absent from parameter groups. Rebuild optimizer or add a deliberate group with LR and state policy; test actual parameter change and frozen-layer equality.
+
+**5. Evaluation.** A source-initialized model has worse held-out recall than scratch. Investigate input mismatch and source-target features; compare frozen/partial/full tuning on validation, repeated seeds and error slices, and prefer measured target performance rather than assuming transfer helps. Do not tune on test.
+
+**6. Mini-project.** The executed lab is a complete no-download source-to-target experiment. Extend to more seeds and a predeclared target shift, preserve splits and training budgets, compare trainable count and target confusion matrices. For real images obtain documented licensed checkpoint and dataset; log external acquisition and actual results separately.
+
+**Interview:** Why can a frozen BN still change? Running statistics are buffers updated in training mode. Why smaller encoder LR? Cautious adaptation of useful learned features. What is negative transfer? Reuse harms target generalization relative to appropriate baseline. **Revision:** reuse actual learned weights, control parameters and buffers, align preprocessing, compare target baselines under frozen evaluation.
+
+## References
+
+- [PyTorch transfer learning tutorial](https://docs.pytorch.org/tutorials/beginner/transfer_learning_tutorial.html)
+- [Torchvision pretrained models](https://docs.pytorch.org/vision/stable/models.html)
+- [PyTorch BatchNorm1d](https://docs.pytorch.org/docs/stable/generated/torch.nn.BatchNorm1d.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-transfer-learning-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Run the fixed encoder on target data, obtain a d-coordinate representation and apply a C-output affine head. Count C*d weights and C biases. In fine-tuning, allow selected encoder derivatives and maintain separate learning-rate policies if needed. Evaluate whether those extra degrees of freedom improve held-out target performance.
+
+### Guided mathematical steps
+
+**Step 1.** d is encoder width and k class count; the affine head has d*k weights and k biases.
+
+$$P_{\mathrm{head}}=dk+k$$
+
+**Step 2.** Evaluate the head-only training count, excluding frozen backbone storage.
+
+$$P_{\mathrm{head}}=512(3)+3=1539$$
+
+**Step 3.** Changing to five classes alters both weight and bias counts.
+
+$$512(5)+5=2565$$
+
+### Solved numerical example
+
+A 512-dimensional encoder with a three-class head adds 512*3+3=1539 trainable parameters in a head-only setup. A frozen encoder can still have millions of stored weights; trainable count is not total memory.
+
+### Guided teaching lab
+
+A 512-wide representation and three-class head need 512*3 weights plus three biases=1539 trainable entries. A five-class head at that width needs 2565. The independent no-download optional fixture uses width eight, so its three-class head has 8*3+3=27, not 1539.
+
+### Assumptions
+
+The source representation is plausibly relevant and legally usable. Target splits reflect real deployment. The frozen feature interface has a known stable width.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+width = 512
+classes = 3
+head_parameters = width * classes + classes
+assert head_parameters == 1539
+frozen = ['backbone']
+trainable = ['head']
+assert set(frozen).isdisjoint(trainable)
+```
+
+```python
+import numpy as np
+features = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+W = np.array([[1.0, -1.0], [0.5, 0.5]])
+b = np.zeros(2)
+logits = features @ W + b
+assert logits.shape == (3, 2)
+np.testing.assert_allclose(logits[0], [1.0, -1.0])
+```

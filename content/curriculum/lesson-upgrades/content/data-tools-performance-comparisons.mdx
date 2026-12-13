@@ -1,0 +1,279 @@
+---
+id: data-tools-performance-comparisons
+title: "Performance comparisons"
+status: published
+---
+
+Required lesson IDs: `data-tools-broadcasting-and-vectorization`.
+
+# Performance comparisons
+
+A data processing step may run thousands of times in a training pipeline. Replacing a loop with NumPy often reduces the cost of repeatedly dispatching Python operations, but an array expression can also allocate a large temporary buffer or take longer on a small workload. Performance is a measurement problem, not a property you can infer from a method name.
+
+## Learning objectives
+
+- Compare two implementations only after establishing that they compute the same result.
+- Separate conversion, setup, kernel, allocation and end-to-end timing.
+- Use repeated measurements, normalize by the number of calls and interpret variability.
+- Estimate temporary array memory, and apply chunking when a full output is too large.
+- Explain when vectorization helps and why `np.vectorize` is not a compiled-speed guarantee.
+
+Prerequisites: Python functions, NumPy arrays and broadcasting. NumPy is needed for comparison; `timeit`, `statistics`, and `platform` are standard-library tools. Timings depend on the environment and are deliberately not presented as universal speedups.
+
+## 1. Define the workload and correctness oracle
+
+Suppose an ML pipeline needs the sum of squared residuals from a numerical vector. Let $x_i$ be residual $i$, $n$ the positive number of observations and $S$ the squared sum:
+
+$$
+S=\sum_{i=1}^{n}x_i^2.
+$$
+
+For residuals 1,2,3, the individual squares are 1,4,9. Summing gives $S=14$. If the metric were mean squared error, we would divide by $n$, yielding $14/3$. Do not compare a sum against a mean and call one faster: they answer different questions.
+
+```python
+def squared_sum(values):
+    total = 0.0
+    for value in values:
+        total += value * value
+    return total
+
+print(squared_sum([1., 2., 3.]))
+print(squared_sum([]))
+```
+
+Expected output:
+
+```text
+14.0
+0.0
+```
+
+The accumulator begins at zero, then each loop squares and adds one value. An empty sum has additive identity zero, but an empty mean would be undefined. The loop is a readable reference for small finite inputs; it does not ensure stable accumulation for arbitrarily large or ill-scaled values.
+
+```python
+import numpy as np
+values = np.array([1., 2., 3.], dtype=np.float64)
+squares = values * values
+print(squares.tolist(), float(squares.sum()))
+print(float(values @ values))
+```
+
+Expected output:
+
+```text
+[1.0, 4.0, 9.0] 14.0
+14.0
+```
+
+NumPy performs the elementwise multiplication over an array and reduces the result. A dot product computes the same mathematical sum for a real one-dimensional vector and can avoid an explicit intermediate. Floating-point reduction orders may differ, so use a reasonable tolerance for general data. For complex vectors, this dot product is not a squared magnitude; the example assumes real values.
+
+## 2. What exactly is being timed?
+
+```text
+raw input --> parse / convert --> array --> numerical kernel --> output
+                  setup              |        measured      |
+                  |------------------- end-to-end -----------|
+```
+
+Kernel-only timing answers how quickly the operation runs on already prepared inputs. End-to-end timing includes input construction, conversion or parsing when those are genuinely part of production work. Both are legitimate, but they must be labelled. Imports and first-call initialization may have a substantial one-time cost; include them only when the scenario actually pays that cost.
+
+A Python list stores object references, and an explicit Python loop performs interpreter-level iteration and arithmetic. NumPy's fixed-size dtype allows compiled numerical kernels to traverse regular buffers. Contiguous data can benefit from memory locality and vector instructions. Some matrix operations use optimized linear algebra libraries that may employ multiple threads. None of these properties promises that a particular expression is faster for every size or machine.
+
+## 3. Derive per-call timing and speedup
+
+Suppose a repetition invokes a function $k$ times and records elapsed seconds $T$. The average duration per invocation in that repetition is
+
+$$
+t=T/k.
+$$
+
+If 10 calls take 0.020 seconds, then $t=0.020/10=0.002$ seconds, or 2 ms. If a second implementation averages 0.0005 seconds per call for the same workload, define speedup $q=t_{\mathrm{reference}}/t_{\mathrm{candidate}}$:
+
+$$
+q=0.002/0.0005=4.
+$$
+
+A ratio of 4 means the reference takes four times as long in this illustrative measurement. The elapsed-time reduction is $(1-1/4)\cdot100=75\%$. A ratio below 1 means the candidate is slower. These values are hand-calculated teaching numbers, not measured results from the code below.
+
+For repeated trials, a median summarizes the middle observed duration; the minimum can approximate an uncontended lower bound, but can also be influenced by noise or measurement design. Report the number of trials and variability rather than promising the best observed result.
+
+## 4. Run a fair benchmark
+
+The next example compares equal numerical work on a prepared list and a prepared array, then separately measures list-to-array conversion. It prints actual times on the learner's machine. Timing outputs are variable; the exact numbers are not predetermined.
+
+Runtime boundary: Timing output depends on hardware, process scheduling and warm-up; numerical equivalence passed but exact timings are not portable. The author timing capture is illustrative; this optional benchmark has no certified exact timing output.
+
+```python optional-runtime
+import timeit
+import statistics
+import numpy as np
+values = [float(i) for i in range(10000)]
+arr = np.asarray(values, dtype=np.float64)
+def loop():
+    return sum(v*v for v in values)
+def array_kernel():
+    return float(np.sum(arr*arr))
+print('equivalent:', bool(np.isclose(loop(), array_kernel())))
+for name, operation in [('loop', loop), ('array', array_kernel),
+                        ('conversion', lambda: np.asarray(values, dtype=np.float64))]:
+    samples = [t/20 for t in timeit.repeat(operation, number=20, repeat=5)]
+    print(f'{name}: median={statistics.median(samples)*1e6:.3f} us, '
+          f'min={min(samples)*1e6:.3f} us, max={max(samples)*1e6:.3f} us')
+```
+
+Expected output format: equivalence should be `True`; the following three lines report nonnegative local durations in microseconds. Exact timings vary with hardware, CPU load, package versions and measurement resolution. Do not use one environment's timings as another's expected output.
+
+Input generation and conversion happen before the loop and kernel timings. The list-comprehension fixture creates floats, matching the float64 arithmetic more closely than comparing arbitrary-size Python integers with bounded integer arrays. `timeit.repeat` measures 20 calls five times; each duration is divided by 20 and multiplied by one million to express microseconds. The third measurement answers a separate conversion-cost question, not the kernel cost. To measure a full conversion-plus-calculation workload, time a callable that actually does both; adding separate medians does not necessarily reproduce that combined experiment.
+
+Try sizes 10, 10000 and 100000. Keep the same fixture and comparison, use consistent thread counts and record Python/NumPy versions. Tiny operations may be dominated by function-call and allocation overhead. Large workloads may be dominated by memory bandwidth. Do not alter the input or change dtype between the implementations without documenting it.
+
+## 5. Memory: a fast expression can still fail
+
+Let $n$ be the number of array entries and $b$ the bytes per entry. A data buffer needs $M=nb$ bytes. For 1000 float64 values, $M=1000\cdot8=8000$ bytes. `nbytes` measures array data size, not allocator overhead, Python references or peak process memory. A view can describe bytes already owned elsewhere.
+
+Consider `x[:, None] - y[None, :]` for two length-10000 float64 vectors. The inputs each need $10000\cdot8=80000$ bytes, but the pairwise output contains $10000^2=100000000$ values. Its buffer needs
+
+$$
+M=100000000\cdot8=800000000\text{ bytes}\approx763\text{ MiB}.
+$$
+
+Squaring that output may create another buffer of comparable size. Broadcasting does not allocate repeated input copies, but the output is large. If only a scalar sum is required, process row blocks and discard each block after reduction.
+
+```python
+import numpy as np
+x = np.array([1., 2., 3., 4.])
+y = np.array([1., 3., 5.])
+full = (x[:, None] - y[None, :])**2
+chunked_total = 0.0
+for start in range(0, len(x), 2):
+    block = x[start:start+2, None] - y[None, :]
+    chunked_total += float(np.sum(block*block))
+print(full.shape, full.nbytes)
+print(float(full.sum()), chunked_total)
+```
+
+Expected output:
+
+```text
+(4, 3) 96
+50.0 50.0
+```
+
+There are 12 squared differences. Check by hand: for x=1, differences 0,-2,-4 give 20; x=2 gives 1+1+9=11; x=3 gives 4+0+4=8; x=4 gives 9+1+1=11. The total is 20+11+8+11=50, matching both computations.
+
+The input data illustrate why a chunk can be reduced independently when the final objective is an additive sum. A block of two rows and three columns uses six data entries per temporary rather than twelve. In a real implementation, choose a positive chunk size based on memory budget, account for multiple temporaries, and avoid collecting all block results if you only need their sum. If all pairwise distances must be retained, the output itself remains large.
+
+## 6. Choosing an implementation
+
+| Method | Good fit | Limitation |
+|---|---|---|
+| Plain Python loop | Tiny, irregular or object-heavy data; correctness oracle | Interpreter dispatch for each element |
+| NumPy vectorized operations | Regular homogeneous numeric buffers | Temporary arrays and conversion costs |
+| Matrix or dot product | A contraction already expressed in linear algebra | Dtype, threading and layout affect performance |
+| Chunked arrays | Large intermediates, additive statistics | More loop overhead; only valid when results combine correctly |
+| `np.vectorize` | Convenient broadcasting interface to a scalar function | Generally wraps Python calls, not automatic compilation |
+
+When using `out=`, select an output dtype that can represent the result and check whether aliasing with an input is safe. In-place operations reduce some allocations but mutate shared data; a slice may be a view. Python integers are arbitrary precision, while a fixed NumPy integer dtype can overflow, so a timing comparison that changes the arithmetic contract is misleading.
+
+## 7. Practice and worked solutions
+
+**Conceptual.** A list benchmark includes CSV reading, whereas an array benchmark begins with parsed data. Is the measured ratio fair? Solution: no, unless the two explicitly defined production workflows actually differ that way. Compare like-for-like end-to-end workflows, or measure kernels with prepared equivalent inputs.
+
+**Numerical.** A trial times 50 calls at 0.015 seconds. Another trial takes 0.010 seconds for 20 calls. Which has lower mean per-call time? Solution: first $0.015/50=0.0003$ s (0.3 ms); second $0.010/20=0.0005$ s (0.5 ms). The first is about $0.5/0.3=1.67$ times as fast by this ratio despite a larger total time.
+
+**Coding.** Compare list and array centering on a small fixture before benchmarking. Hint: both should use the same constant. Solution:
+
+```python
+import numpy as np
+values = [10., 12., 14.]
+mean = sum(values)/len(values)
+ref = [v-mean for v in values]
+a = np.asarray(values)
+result = a - mean
+print(ref, result.tolist())
+print(bool(np.allclose(ref, result)))
+```
+
+Expected output:
+
+```text
+[-2.0, 0.0, 2.0] [-2.0, 0.0, 2.0]
+True
+```
+
+Only after this check is it meaningful to time the two subtraction implementations on realistic sizes. Keep mean computation outside both timings for subtraction-only tests, or include it in both for full centering.
+
+**Debugging.** A vectorized expression runs out of memory with pairwise distances. Solution: compute output shape before allocation. If the desired reduction is additive, process blocks and accumulate; if all distances must be retained, consider a different algorithm, sparse representation where justified, or disk-backed storage. Avoid silently replacing pairwise distances with matched residuals: that changes the objective.
+
+**Applied task.** Write a benchmark note for a training feature calculation. Include input shape and dtype, a small reference answer, equivalence tolerance, setup inclusion, trial count, median/min/max durations, hardware and package versions, and estimated buffer sizes. A complete solution can use the code in Section 4 at three input sizes and Section 5's output-size calculation. Interpret any timing reversal at small sizes as evidence about overhead rather than a failure of vectorization.
+
+**Interview.** Why is Big-O complexity not a runtime prediction? Two linear-time methods may have very different constant costs, memory locality, vectorized instructions and allocation behavior. Complexity describes growth under a model of work; benchmarking measures actual elapsed time in a stated environment.
+
+## Revision and references
+
+Correctness comes first. Define the workload, hold representation and setup assumptions constant, repeat measurements, report variability and count output/intermediate memory. Use the simplest correct implementation that meets measured constraints.
+
+- [Python timeit](https://docs.python.org/3/library/timeit.html)
+- [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html)
+- [NumPy ndarray.nbytes](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.nbytes.html)
+- [NumPy vectorize](https://numpy.org/doc/stable/reference/generated/numpy.vectorize.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-performance-comparisons-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+If a repetition times 10 calls in 0.02 seconds, the average for that repetition is 0.002 seconds per call. This is an illustrative calculation, not the observed timing of the supplied code. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+If a repetition times 10 calls in 0.02 seconds, the average for that repetition is 0.002 seconds per call. This is an illustrative calculation, not the observed timing of the supplied code.
+
+### Guided teaching lab
+
+For [1,2,3], squares are [1,4,9] and their sum fourteen in both implementations. The timing exercise runs five calls per repetition and two repetitions: each returned elapsed value covers five calls, not one. The assertions check nonnegative durations, not a guaranteed winner.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+def python_sum_squares(values): return sum(x*x for x in values)
+def array_sum_squares(values): return float(np.sum(values*values))
+small = [1., 2., 3.]
+assert python_sum_squares(small) == 14
+assert array_sum_squares(np.array(small)) == 14
+values = list(range(1000))
+array = np.asarray(values, dtype=np.float64)
+assert python_sum_squares(values) == array_sum_squares(array)
+```
+
+```python
+import timeit, statistics
+import numpy as np
+values = np.arange(1000, dtype=np.float64)
+timings = timeit.repeat(lambda: float(np.sum(values*values)), repeat=3, number=10)
+assert len(timings) == 3 and all(t >= 0 for t in timings)
+median_seconds_per_call = statistics.median(timings)/10
+assert median_seconds_per_call >= 0
+assert values.nbytes == 8000
+```
+
+```python
+import numpy as np, timeit
+x = np.array([1., 2., 3.])
+def operation(): return float(np.sum(x*x))
+assert operation() == 14
+observed = timeit.repeat(operation, repeat=2, number=5)
+assert len(observed) == 2 and min(observed) >= 0
+```

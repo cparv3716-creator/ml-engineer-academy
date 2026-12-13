@@ -1,0 +1,270 @@
+---
+id: mlops-retraining
+title: "Retraining"
+status: published
+---
+
+Required lesson IDs: `mlops-model-monitoring-data-drift-and-concept-drift`.
+
+# Retraining
+
+## Retraining produces a candidate, not a guaranteed repair
+
+An online store predicts whether a shipment will arrive late. A carrier changes its routes, and input distributions shift. Should you immediately retrain? Perhaps the model remains accurate, perhaps the data pipeline is broken, or perhaps the relationship between features and outcomes really changed. Training on new rows with missing outcomes coded as negatives can worsen the model. Retraining means fitting a new model using an explicitly chosen updated training snapshot and configuration. Promotion is a separate decision based on comparable quality and operational evidence.
+
+You will distinguish triggers from approval, construct a label-mature temporal split, fit and compare actual incumbent and candidate models, and explain what to do if improvement is not convincing. The monitoring lesson introduced service/data/concept drift; here we use those signals to design a controlled update. The labs are synthetic and CPU-only.
+
+## Choose the response to the diagnosed problem
+
+| Signal | Possible cause | First response |
+|---|---|---|
+| Schema or missingness suddenly changes | Broken data pipeline | Investigate/repair data; do not fit on corrupted inputs |
+| Input mix changes | Seasonality, population shift | Compare seasonal windows and mature outcomes |
+| Mature task error increases | Concept drift, invalid features, target change | Diagnose slices, consider a reviewed candidate |
+| Probabilities no longer match observed rates | Calibration drift | Evaluate calibration/threshold policy; possibly recalibrate |
+| Release causes failures | Artifact or serving incompatibility | Stop rollout/rollback to compatible approved package |
+
+Scheduled retraining (e.g. monthly) ensures periodic reconsideration; volume-based triggers wait for enough new eligible labels; performance-based triggers use mature outcome evidence; investigation-driven triggers follow diagnosed changes. All can create candidates, none alone justifies deployment. Frequent retraining increases cost, selection opportunities and exposure to noisy/biased feedback. Full retraining fits fresh parameters and preprocessing, incremental updates adapt an estimator that supports them, and warm starts reuse some fitted state; they are not equivalent and need different provenance and test protocols. In scikit-learn, `clone` ordinarily creates an unfitted estimator from configuration, not a copy of learned coefficients.
+
+```text
+monitoring -> investigated trigger -> freeze cutoff + version snapshot
+                                              |
+                                   mature, available labels only
+                                              |
+                         train candidate (retain incumbent unchanged)
+                                              |
+                          common later evaluation + slice checks
+                                              |
+                        quality + compatibility + release gates
+                             /                       \
+                          reject                     approve controlled rollout
+                           |                              |
+                      keep incumbent              observe and retain rollback
+```
+
+A retraining loop must preserve both packages and their data/feature/environment versions. The previous model may be the reference even if an attempted candidate has higher training score. Deploy only under approved gates and monitor actual traffic/outcomes afterward.
+
+## Mathematics: eligibility and paired comparison
+
+Let $t_i$ be the event day of row $i$, $\Delta$ the required outcome horizon in days, $T$ the training snapshot cutoff, and $a_i$ the day the label became available (not merely event day). Require $t_i+\Delta\leq T$, $a_i\leq T$, a genuinely observed label, and no unresolved dispute. Both conditions are necessary: an early-reported outcome may not be final until the horizon ends, and an old event may have a late-arriving label. With cutoff day 100 and horizon 30, event day 60 matures on day 90; if its label becomes available on day 95, it is eligible. Event day 80 matures on day 110 and is not eligible. Event day 60 with availability 105 is also not eligible. At event day 70, maturity is exactly 100, so include only if label is available by 100.
+
+For binary prediction quality on a common evaluation set, let $q_i^{old},q_i^{new}$ be per-case indicators of correct prediction (1 correct, 0 wrong). Define paired difference $d_i=q_i^{new}-q_i^{old}$. Then
+
+$$
+\bar d=\frac{1}{N}\sum_{i=1}^{N}d_i.
+$$
+
+This equals candidate accuracy minus incumbent accuracy because subtraction distributes over the same summation. For differences $[1,0,-1,1]$, sum $=1+0-1+1=1$, and $\bar d=1/4=0.25$, or 25 percentage points. Four cases are far too few for a strong generalization claim. Report the improved and worsened case counts and relevant slices. For an error metric (lower is better), define improvement as incumbent loss minus candidate loss; the sign convention must be explicit. For continuous outcomes use absolute per-case errors or another task-aligned loss. If cases are grouped or temporal, use uncertainty methods respecting dependence; a naive independent bootstrap can be misleading.
+
+## Pure Python: select a snapshot with maturity and availability
+
+The fixture contains five records with synthetic IDs, event and label availability days, target and dispute status. Zero is a valid label; `None` represents missing. The function returns a reason for every excluded row. Real pipelines also enforce source rights, feature availability, schema and immutable revision identity.
+
+```python
+def eligibility(row, cutoff, delay):
+    if row['event'] + delay > cutoff:
+        return 'immature'
+    if row['label'] is None or row['available'] is None or row['available'] > cutoff:
+        return 'unobserved at cutoff'
+    if row['disputed']:
+        return 'disputed'
+    return 'eligible'
+
+rows = [dict(id='a', event=60, available=95, label=0, disputed=False),
+        dict(id='b', event=80, available=85, label=1, disputed=False),
+        dict(id='c', event=60, available=105, label=1, disputed=False),
+        dict(id='d', event=70, available=100, label=1, disputed=False),
+        dict(id='e', event=50, available=80, label=0, disputed=True)]
+for row in rows:
+    print(row['id'], eligibility(row, cutoff=100, delay=30))
+selected = [r['id'] for r in rows if eligibility(r, 100, 30) == 'eligible']
+print('Snapshot IDs:', selected)
+```
+
+**Expected output:**
+
+```text
+a eligible
+b immature
+c unobserved at cutoff
+d eligible
+e disputed
+Snapshot IDs: ['a', 'd']
+```
+
+The first condition checks maturity even when an outcome is reported early. The second checks actual availability, not future knowledge. `is None` distinguishes absence from a valid zero target. The third excludes disputed data. The order establishes one primary exclusion reason per row; a real report may record overlapping causes. Add a row with `label=None` and event day 20: it remains unobserved, not a negative. Validate timestamp units, event/availability consistency and duplicate IDs before applying this narrow teaching helper.
+
+## An actual retraining experiment: changed relationship
+
+Suppose historical training data follow $y=2x+1$. In a recent period the process changes to $y=3x+1$. This is a synthetic concept-change fixture, not evidence from a real system. Both models use a scaler and a linear regressor; fitting a fresh clone preserves configuration while learning new parameters. The older train period contains events on days 20–23. The newer train period contains events on days 60–63. Validation events occur on days 66–67. A 30-day outcome horizon and cutoff day 100 make all specified labels available in this fixture (labels appear on event day plus 30). The validation period is later than both training sets, and its rows are never passed to fit. A separate final test period would be required if choosing among many candidates.
+
+On recent validation feature values 4 and 5, true labels are 13 and 16. The old model predicts 9 and 11, so absolute errors are 4 and 5. Mean absolute error (MAE) is $(4+5)/2=4.5$. The new model predicts 13 and 16, giving MAE zero on this noiseless relation. Improvement is incumbent MAE minus candidate MAE, 4.5 target units. We will compute this from actual fitted estimators rather than prefill the scores.
+
+```python
+import numpy as np
+from sklearn.base import clone
+from sklearn.linear_model import LinearRegression
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.metrics import mean_absolute_error
+
+cutoff, delay = 100, 30
+old_days = np.arange(20, 24)
+new_days = np.arange(60, 64)
+val_days = np.array([66, 67])
+all_days = np.concatenate([old_days, new_days, val_days])
+if not ((all_days + delay <= cutoff).all() and new_days.max() < val_days.min()):
+    raise ValueError('invalid temporal fixture')
+X = np.arange(4, dtype=float).reshape(-1, 1)
+incumbent = make_pipeline(StandardScaler(), LinearRegression()).fit(X, 2 * X[:, 0] + 1)
+candidate = clone(incumbent)
+print('Clone is unfitted:', not hasattr(candidate[-1], 'coef_'))
+candidate.fit(X, 3 * X[:, 0] + 1)
+X_val, y_val = np.array([[4.], [5.]]), np.array([13., 16.])
+old, new = incumbent.predict(X_val), candidate.predict(X_val)
+delta = np.abs(y_val - old) - np.abs(y_val - new)
+print('Incumbent predictions:', np.round(old, 3).tolist())
+print('Candidate predictions:', np.round(new, 3).tolist())
+print(f'Incumbent MAE: {mean_absolute_error(y_val, old):.2f}')
+print(f'Candidate MAE: {mean_absolute_error(y_val, new):.2f}')
+print('Paired improvement:', np.round(delta, 3).tolist())
+print(f'Mean improvement: {delta.mean():.2f}')
+print('Production promotion: not assessed')
+```
+
+**Expected output:**
+
+```text
+Clone is unfitted: True
+Incumbent predictions: [9.0, 11.0]
+Candidate predictions: [13.0, 16.0]
+Incumbent MAE: 4.50
+Candidate MAE: 0.00
+Paired improvement: [4.0, 5.0]
+Mean improvement: 4.50
+Production promotion: not assessed
+```
+
+The day arrays establish a stated maturity and chronology rule; this toy assumes feature/label availability as described. Both training matrices have shape (4,1); targets differ by concept. `clone` keeps hyperparameters but resets fitted state, leaving the incumbent untouched. Each prediction is compared with the same validation row. Positive delta means lower candidate absolute error. The data are intentionally tiny and noiseless, so the result demonstrates mechanics, not robust improvement. Modify the recent target slope to 1; the candidate may lose on the unchanged validation relation, illustrating that freshness does not guarantee improvement.
+
+## Visual experiment: what changed?
+
+Plot the two learned relationships and common validation points. The theoretical lines match the fitted noiseless estimators above; the plot is a calculated visualization, not production data.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+x = np.linspace(0, 5, 80)
+fig, ax = plt.subplots(figsize=(6.2, 4))
+ax.plot(x, 2*x+1, label='Incumbent relation')
+ax.plot(x, 3*x+1, label='Recent relation')
+ax.scatter([4, 5], [13, 16], marker='x', s=70, label='Common recent validation targets')
+ax.vlines([4,5], [9,11], [13,16], linestyles='dashed', label='Incumbent absolute errors')
+ax.set(xlabel='Synthetic feature', ylabel='Synthetic target', title='Illustrative concept change')
+ax.legend()
+plt.tight_layout()
+plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+Both use the same feature scale but the conditional relationship changed. The vertical segments are errors 4 and 5. In real data, a changed marginal input distribution alone would not establish a changed conditional target relation. Label maturity and representative coverage determine whether the comparison is credible.
+
+## Guarded promotion and feedback bias
+
+Design an explicit policy: enough mature labeled cases, meaningful improvement under a prespecified metric, no unacceptable subgroup or cost regression, valid source/schema, reload/serving tests, approved rollout and rollback readiness. Missing evidence blocks promotion. The tiny local experiment fails any sensible minimum-sample gate even though its MAE improves. An incumbent may also be evaluated on a current common time window; historical score from last year is not an appropriate comparator for a new candidate evaluated this month. Retain independent final-test evidence or rolling temporal windows according to your selection design. Repeatedly choosing on one fixed validation set can overfit the selection.
+
+A feedback loop is tricky when the model determines what labels you observe. A fraud model declines risky transactions, so you may never observe whether the declined transactions would have been fraud. Treating missing outcomes as legitimate creates selective-label bias. Intervention may also change outcomes (e.g. outreach prevents churn). Investigate with an approved design, propensity/coverage analysis or carefully justified experiments; do not assume logged decisions reveal counterfactual outcomes. Keep original predictions, action, model version, event and outcome availability times and authorized review labels.
+
+## Exercises with complete solutions
+
+**1. Numerical.** Cutoff 120, horizon 30, event 90, label available 120. It matures on day 120 and is available on day 120, so include if observed/undisputed. Event 91 matures on day 121 and is excluded even if a provisional label exists. This boundary uses inclusive comparisons.
+
+**2. Paired accuracy.** Incumbent correctness [1,1,0,1] and candidate [1,0,1,1]. Differences [0,-1,1,0], sum zero, mean zero. Both achieve 3/4, but one improves a case and harms another. Examine which slices and costs changed; equal average accuracy does not prove equal value.
+
+**3. Coding.** Add an exclusion for corrected labels whose correction became available after cutoff. Solution: add a `revision_available` field and require it no later than cutoff for the label version being used. If a correction arrives after cutoff, either resolve the earlier valid label revision as-of cutoff or exclude if it cannot be reconstructed; do not silently use the later value. Record the exact revision and counts. Test cutoff equality, late correction, and missing revision.
+
+**4. Debug.** A retraining notebook randomly splits rows collected over six months, including future features in training while evaluating earlier events. Solution: define decision-time features, temporal train/validation boundaries and maturity cutoffs. Fit preprocessing only on train, and compare both packages on a later shared set. Group-dependent data may require group-aware temporal splitting as well.
+
+**5. Interview.** Is recalibration the same as retraining? Recalibration adjusts the mapping from scores to probabilities using appropriate calibration data. Threshold tuning changes decision rules. Retraining changes fitted model state, and rollback restores an earlier approved package. Choose a response to the diagnosed failure, then validate it; don't use retraining as a universal repair.
+
+## Mini-project and revision
+
+Create a synthetic time-indexed dataset with event time, availability time, labels, disputed rows and a known relationship change. Freeze a cutoff, record exclusions, fit a fresh candidate and compare with an unchanged incumbent on the same mature later cases. Report per-case loss, slices, counts and improvement; define a minimum-sample policy that rejects the tiny fixture, and preserve both versions. Add an alternative no-improvement case. Include actual execution outputs and a deployment plan labelled unimplemented. Retraining creates candidates; mature labels, paired evaluation, feedback awareness and explicit promotion gates protect the update loop.
+
+- [scikit-learn clone](https://scikit-learn.org/stable/modules/generated/sklearn.base.clone.html)
+- [Google Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
+- [scikit-learn time series splitting](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-retraining-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Freeze a data cutoff and select only eligible mature labels. Version the resulting snapshot and fit a candidate. Evaluate old and new artifacts on the same permitted evaluation period and slices. Check uncertainty, operational compatibility and known regressions. Promote only under policy; retain the incumbent if evidence is missing or unfavorable.
+
+### Guided mathematical steps
+
+**Step 1.** d is the required label-delay window; this time condition is combined with actual label availability.
+
+$$t_{\mathrm{event}}+d\le t_{\mathrm{cutoff}}$$
+
+**Step 2.** The first event meets age eligibility while the second does not.
+
+$$60+30\le100,\quad80+30>100$$
+
+**Step 3.** Delta values are hypothetical paired improvements; their average alone does not quantify uncertainty or justify promotion.
+
+$$\bar\Delta=(1+0-1+1)/4=0.25$$
+
+### Solved numerical example
+
+With cutoff day 100 and required delay thirty days, an event on day 80 is immature and day 60 is eligible if its label exists. Hypothetical per-case improvement [1,0,-1,1] averages 0.25, but four cases are insufficient for a strong generalization claim.
+
+### Guided teaching lab
+
+At cutoff day one hundred with thirty-day label delay, event day sixty is old enough if labeled; day eighty is not. Day sixty without an observed label is also excluded. Hypothetical paired improvements [1,0,-1,1] average 0.25, but four cases support only a limited conclusion.
+
+### Assumptions
+
+Outcome delay and observation coverage are understood. Evaluation cases are independent of candidate selection to the extent required by the protocol.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def mature(event_day,label_observed,cutoff=100,delay=30):
+    return label_observed and event_day+delay<=cutoff
+assert mature(60,True) and not mature(80,True) and not mature(60,False)
+paired=[1.,0.,-1.,1.]
+assert sum(paired)/len(paired)==.25
+```
+
+```python
+import numpy as np
+event = np.array([60, 70, 80])
+observed = np.array([True, True, True])
+eligible = (event + 30 <= 100) & observed
+assert eligible.tolist() == [True, True, False]
+old = np.array([1, 1, 0, 1])
+new = np.array([1, 0, 1, 1])
+assert (new - old).mean() == 0.0
+```
+
+```python
+from sklearn.base import clone
+from sklearn.linear_model import LogisticRegression
+original=LogisticRegression(C=.5,random_state=1)
+new=clone(original)
+assert new is not original and new.C==.5
+assert not hasattr(new,"coef_")
+```

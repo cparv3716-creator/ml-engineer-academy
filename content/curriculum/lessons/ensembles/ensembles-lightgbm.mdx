@@ -1,0 +1,313 @@
+---
+id: ensembles-lightgbm
+title: "LightGBM"
+status: published
+---
+
+# LightGBM
+
+## Introduction
+LightGBM uses histogram-based gradient boosting and commonly grows trees best-first by leaf gain. Histogram aggregation and growth policy are distinct from optional sampling and feature-bundling optimizations.
+
+## Learning objectives
+- `ensembles-lightgbm-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ensembles-gradient-boosting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Histogram subtraction can derive a sibling histogram from parent minus the smaller child.
+
+## Real-world motivation
+Use genuine LightGBM to compare leaf budgets and minimum leaf counts on fixed Iris folds. Separate histogram resolution effects from optional GOSS or feature-bundling choices rather than attributing every difference to one feature.
+
+## Intuitive explanation
+Compress possible thresholds into bins, accumulate derivative statistics once, and spend a limited leaf budget where the next split helps most.
+
+A continuous feature can have thousands of different values. Instead of trying every distinct threshold every time, group values into ordered bins. For each bin store the total loss gradient and curvature of rows inside a node. A candidate split between bins is just a cumulative sum. LightGBM can then choose the best next leaf to split, rather than necessarily expanding all leaves at the same depth. This saves search work and spends a finite leaf budget unevenly.
+
+## Detailed theory
+Histogram subtraction can derive a sibling histogram from parent minus the smaller child. Leaf-wise growth can fit small datasets aggressively, making leaf count and minimum leaf support important. GOSS is an optional gradient-based sampling strategy; exclusive feature bundling addresses sparse near-mutual exclusion, not arbitrary feature mixing.
+
+A histogram is per feature and node. Quantization is learned using allowed training features; validation inputs use the fitted boundaries. Once a parent and one child's histogram exist, the other child's histogram can be obtained by subtraction bin by bin. The gain criterion is the same regularized local quadratic split objective introduced for XGBoost (when L1 is zero and derivative convention matches). Quantization changes the set of candidate partitions, not the validity of exact derivative sums within those bins. `max_bin` controls possible resolution, not tree depth.
+
+Best-first growth maintains a frontier of eligible leaves and expands the leaf with the largest allowable gain. This can produce asymmetric depths; with L leaves there are L−1 binary splits and a single branch can be much deeper than log2(L). `num_leaves` limits total leaves, `max_depth` caps branch length, and `min_child_samples` and minimum Hessian mass prevent tiny children (library constraints may use approximations). Lowering one control is not equivalent to lowering the others. The native lab varies only the leaf budget and holds depth cap, child setting, boosting rounds and bin budget fixed.
+
+GOSS is an optional sampling policy: retain high-absolute-gradient rows and sample a smaller set from the remainder. When a and b are fractions of all N rows, low-group inclusion probability is b/(1−a), so the inverse probability factor is (1−a)/b. This gives unbiased totals for a fixed set under uniform sampling of the low group; a nonlinear ratio such as gain is not thereby unbiased. EFB bundles mostly mutually exclusive sparse features, accounting for conflicts; do not simply add arbitrary dense columns. The histogram derivation does not require GOSS or EFB.
+
+## Mathematical formulation
+$G_b=\sum_{i:bin(x_i)=b}g_i$, $H_b=\sum_{i:bin(x_i)=b}h_i$. Prefix sums yield child statistics for the regularized quadratic split-gain formula.
+
+## Explanation of every symbol
+b bin index, g/h first/second loss derivatives and G/H their sums. A split after bin k uses prefix sums through k and total minus prefix for the other side.
+
+## Step-by-step derivation
+1. Fit quantization on allowed training features.
+
+2. Accumulate gradient and Hessian sums per bin.
+
+3. Scan cumulative sums rather than repartitioning every row for each boundary.
+
+4. Compute candidate gains and split the currently most useful eligible leaf. If using GOSS with a and b fractions of all rows, keep a n large-gradient rows and reweight b n sampled small-gradient rows by (1-a)/b.
+
+### Compute histogram split statistics and GOSS mass correction
+
+**Step 1.** B maps feature values into ordered bins b, g_i and h_i are current loss derivatives. Arrays have one entry per bin.
+
+$$
+G_b=\sum_{i:B(x_i)=b}g_i,\quad H_b=\sum_{i:B(x_i)=b}h_i
+$$
+
+**Step 2.** A boundary after bin k includes all earlier bins in the left child.
+
+$$
+G_L(k)=\sum_{b=0}^{k}G_b,\quad H_L(k)=\sum_{b=0}^{k}H_b
+$$
+
+**Step 3.** Subtract from parent totals for the right side. Histograms of sibling nodes obey the same binwise addition.
+
+$$
+G_R(k)=G-G_L(k),\quad H_R(k)=H-H_L(k)
+$$
+
+**Step 4.** Use positive curvature and legal child support; choose maximum positive allowed gain.
+
+$$
+\Delta(k)=\tfrac12\left(\frac{G_L^2}{H_L+\lambda}+\frac{G_R^2}{H_R+\lambda}-\frac{G^2}{H+\lambda}\right)-\gamma
+$$
+
+**Step 5.** Source has two bins with sums (-4,2), curvature (2,2) and lambda=1, gamma=0.
+
+$$
+\Delta(0)=\tfrac12(16/3+4/3-4/5)=44/15
+$$
+
+**Step 6.** For optional GOSS, a and b here denote full-data fractions, not bin index. A retained low-gradient row represents inverse inclusion probability mass.
+
+$$
+p_{\mathrm{low}}=\frac{bN}{(1-a)N},\quad w_{\mathrm{low}}=1/p_{\mathrm{low}}=(1-a)/b
+$$
+
+**Step 7.** Each low row is included with probability p. This linear expectation restores gradient total for a fixed subset definition; it does not promise an unbiased split-gain ratio.
+
+$$
+\mathbb E\left[\sum_{i\in S_{\mathrm{low}}}w_{\mathrm{low}}g_i\right]=\sum_{i\in D_{\mathrm{low}}}g_i
+$$
+
+## Solved numerical example
+For bin IDs (0,0,1,1), gradients (-2,-2,1,1) and unit Hessians, bin sums are G=(-4,2), H=(2,2). With lambda one and no split penalty, their boundary gain is 44/15, matching raw sufficient-statistic arithmetic.
+
+Three bins have gradient sums (−3,−1,4) and Hessian sums (2,1,3). Parent G=0,H=6. With lambda=1 and gamma=0, split after bin 0 gives left (−3,2), right (3,4): gain .5(9/3+9/5)=2.4. After bin 1, left (−4,3), right (4,3): gain .5(16/4+16/4)=4. The second boundary is better provided both children are legal. For GOSS with N=100, a=.2 and b=.1, retain 20 high rows and sample 10 of 80 low rows. Each sampled low row gets weight 8, recovering expected mass of 80. For a low conditional sampling fraction of .1 instead, the multiplier would be 10, not 8.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+bins = np.array([0,0,1,1])
+g, h = np.array([-2.,-2.,1.,1.]), np.ones(4)
+G = np.bincount(bins,weights=g)
+H = np.bincount(bins,weights=h)
+np.testing.assert_allclose(G,[-4.,2.])
+np.testing.assert_allclose(H,[2.,2.])
+left_G,left_H = np.cumsum(G)[0],np.cumsum(H)[0]
+gain = .5*(left_G**2/(left_H+1)+(G.sum()-left_G)**2/(H.sum()-left_H+1)-G.sum()**2/(H.sum()+1))
+np.testing.assert_allclose(gain,44/15)
+```
+
+**Code walkthrough.** Bincount accumulates the same derivatives a histogram implementation would store. Prefix sums define a boundary without revisiting individual examples. The regularized gain checks numerical equivalence for these bins, while quantization can approximate a richer raw-threshold search on real data.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–7: Build weighted bin accumulators and verify the two derivative arrays.
+- Lines 8–10: Scan the only valid boundary and compare the regularized gain against the source calculation.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+`np.bincount` adds weights by nonnegative integer bin ID. Set `minlength` to the known number of bins when a node might have empty bins, otherwise parent and child arrays can misalign. `np.cumsum` gives all left statistics at once; exclude the final prefix because it has no right child. Gain uses parent total, not a sum of individual leaf gains. In the guided lab two histogram gains match explicit raw-row partitions.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+Runtime boundary: Optional native/framework environment: lightgbm. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+from sklearn.datasets import load_iris
+from lightgbm import LGBMClassifier
+X, y = load_iris(return_X_y=True)
+model = LGBMClassifier(n_estimators=12,num_leaves=7,max_depth=3,min_child_samples=5,learning_rate=.1,verbosity=-1,random_state=7,n_jobs=1).fit(X,y)
+np.testing.assert_allclose(model.predict_proba(X[:10]).sum(axis=1),1.)
+```
+
+**Runtime.** lightgbm, numpy, scikit-learn. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Load actual LightGBM and bundled Iris.
+- Lines 5–6: Fit bounded multiclass model; test only row-normalized probabilities, not independent performance.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Scan histogram gains and compare leaf budgets
+
+Compute both candidate splits from individual rows and histogram prefix sums; fit three native models using fixed train/development indices and inspect actual first-tree leaf counts.
+
+**Runtime.** lightgbm, matplotlib, numpy, pandas, scikit-learn. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+Runtime boundary: Optional native/framework environment: lightgbm. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import log_loss
+from lightgbm import LGBMClassifier
+import pandas as pd
+b=np.array([0,0,1,2,2,2]);g=np.array([-1.,-2.,-1.,2.,1.,1.]);h=np.ones(6)
+G=np.bincount(b,weights=g,minlength=3);H=np.bincount(b,weights=h,minlength=3)
+def gain(gl,hl,gr,hr): return .5*(gl**2/(hl+1)+gr**2/(hr+1)-(gl+gr)**2/(hl+hr+1))
+L=np.cumsum(G)[:-1];C=np.cumsum(H)[:-1];vals=gain(L,C,G.sum()-L,H.sum()-C)
+raw=np.array([gain(g[b<=k].sum(),h[b<=k].sum(),g[b>k].sum(),h[b>k].sum()) for k in [0,1]])
+np.testing.assert_allclose(vals,raw);np.testing.assert_allclose(vals,[2.4,4.]);assert (1-.2)/.1==8.
+print('Histogram gains:',vals.round(3).tolist())
+X,y=load_iris(return_X_y=True);X=pd.DataFrame(X,columns=['f0','f1','f2','f3'])
+a,v=train_test_split(np.arange(len(y)),test_size=.3,stratify=y,random_state=7)
+leaves=[3,7,15];scores=[];actual=[]
+for budget in leaves:
+    m=LGBMClassifier(n_estimators=20,num_leaves=budget,max_depth=4,min_child_samples=5,max_bin=31,learning_rate=.1,verbosity=-1,random_state=7,n_jobs=1).fit(X.iloc[a],y[a])
+    p=m.predict_proba(X.iloc[v]);np.testing.assert_allclose(p.sum(axis=1),1.)
+    first=m.booster_.dump_model()['tree_info'][0]['num_leaves'];assert first<=budget
+    actual.append(first);scores.append(log_loss(y[v],p));print(f'Budget={budget:2d}; first tree leaves={first}; development log loss={scores[-1]:.4f}')
+fig,ax=plt.subplots(1,2,figsize=(9,3.8));ax[0].bar(['After bin 0','After bin 1'],vals);ax[0].set(ylabel='Toy split gain',title='Same gains as raw partitions');ax[1].plot(leaves,scores,'o-');ax[1].set(xlabel='Maximum leaves',ylabel='Development log loss',title='Native LightGBM comparison');fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–7: Load native LightGBM, metrics, plotting and dataframe with stable feature names.
+- Lines 8–14: Construct histogram sums, compute both gains, independently repartition rows, verify and display.
+- Lines 15–17: Freeze stratified split and leaf budgets.
+- Lines 18–22: Train each model, inspect real tree metadata and measure the same development loss.
+- Lines 23–23: Show toy split benefit separately from real-model loss.
+
+**Observed output in the recorded environment.**
+
+```text
+Histogram gains: [2.4, 4.0]
+Budget= 3; first tree leaves=3; development log loss=0.2680
+Budget= 7; first tree leaves=3; development log loss=0.2572
+Budget=15; first tree leaves=3; development log loss=0.2574
+```
+
+The first-tree count need not equal its configured maximum: data, depth, minimum support and gain may stop growth early. A leaf-budget setting is not a guarantee of increasing or decreasing development loss. Here all models use ordinary boosting, not an experiment measuring GOSS or EFB speed. The chart separates two independent quantities rather than implying the toy gain predicts held-out log loss.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Use genuine LightGBM to compare leaf budgets and minimum leaf counts on fixed Iris folds. Separate histogram resolution effects from optional GOSS or feature-bundling choices rather than attributing every difference to one feature.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Bins and derivative sums must preserve the intended objective and fit boundaries. The stated GOSS weighting uses fractions of the full row count; a conditional small-group fraction uses a different denominator.
+
+## Advantages
+Histograms reduce repeated threshold work and leaf-wise growth can use capacity efficiently.
+
+## Limitations
+Histograms reduce repeated threshold work and leaf-wise growth can use capacity efficiently; small-data overfitting and approximate quantization need validation. No universal speed or accuracy advantage is assumed.
+
+## Common mistakes
+Do not use a missing bin as an array alignment shortcut, compare a raw threshold not represented by the bins as if exactly equivalent, confuse conditional sampling rate with fraction of all rows, assume best-first produces balanced trees, or infer speed from a small single dataset.
+
+## Comparison with alternatives
+Histograms reduce repeated threshold work and leaf-wise growth can use capacity efficiently; small-data overfitting and approximate quantization need validation. No universal speed or accuracy advantage is assumed. **Computational cost:** Histogram construction is linear in participating nonzero features; boundary scans scale with bin count, and leaf-wise expansion depends on the leaf budget.
+
+## Coding exercises
+Compute the sibling histogram by subtraction. Hint: Use total minus left-child sums. Answer: For the example, totals are G=-2,H=4 and left is -4,2, yielding sibling 2,2.
+
+## Mathematical exercises
+For GOSS a=0.2 and b=0.1 as fractions of all rows, state the small-gradient multiplier. Hint: Represent the omitted small-gradient mass. Answer: It is (1-0.2)/0.1=8 under this sampling definition.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: empty histogram bins
+
+**Hint 1.** Known bins 0,1,2,3; current node has only IDs 0 and 2.
+
+**Hint 2.** Use minlength=4.
+
+**Worked solution.** For unit Hessian and IDs (0,2,2), histogram H=(1,0,2,0). Retain zeros so parent/child arrays align; a split leaving one child empty is not eligible.
+
+### 2. Calculation: histogram subtraction
+
+**Hint 1.** Parent gradients (−4,2,3), left (−2,1,0).
+
+**Hint 2.** Subtract arrays elementwise.
+
+**Worked solution.** Right=(−2,1,3). Totals parent=1, left=−1, right=2; the sums agree. With N=200, a=.1,b=.2 as full-data fractions, low inclusion is 40/180 and weight 4.5.
+
+### 3. Engineering: deep narrow branches
+
+**Hint 1.** A budget of 16 leaves is not a depth-4 guarantee.
+
+**Hint 2.** Best-first can repeatedly split one branch.
+
+**Worked solution.** A binary tree with 16 leaves can have depth up to 15. Limit both depth and total leaves, add minimum support, and choose settings within development folds. Compare training and validation loss, not simply model size.
+
+## Quiz with answer explanations
+Does every LightGBM model necessarily use GOSS?
+
+A: Yes
+
+B: No
+
+Answer: B. It is an optional strategy, separate from histogram construction and the chosen growth policy.
+
+## Real-world mini-project
+Use genuine LightGBM to compare leaf budgets and minimum leaf counts on fixed Iris folds. Separate histogram resolution effects from optional GOSS or feature-bundling choices rather than attributing every difference to one feature. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does every LightGBM model necessarily use GOSS? Answer: It is an optional strategy, separate from histogram construction and the chosen growth policy. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+LightGBM uses histogram-based gradient boosting and commonly grows trees best-first by leaf gain. Histogram aggregation and growth policy are distinct from optional sampling and feature-bundling optimizations. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Quantize features, accumulate derivatives, scan prefix and complement, split the most useful legal leaf, repeat within capacity limits. GOSS/EFB are separate optional optimizations.
+
+## Further reading
+- [Primary documentation](https://lightgbm.readthedocs.io/en/stable/Features.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Runtime boundary: Optional native/framework environment: lightgbm. Retained as a labelled optional demonstration, not a portable core execution claim.
+
+```python optional-runtime
+import numpy as np
+from sklearn.datasets import load_iris
+from lightgbm import LGBMClassifier
+X, y = load_iris(return_X_y=True)
+model = LGBMClassifier(n_estimators=12,num_leaves=7,max_depth=3,min_child_samples=5,learning_rate=.1,verbosity=-1,random_state=7,n_jobs=1).fit(X,y)
+np.testing.assert_allclose(model.predict_proba(X[:10]).sum(axis=1),1.)
+```

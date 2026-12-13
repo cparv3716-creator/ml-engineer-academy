@@ -2,13 +2,21 @@
 
 This directory is the educational content owned by Agent C. It contains a complete master taxonomy, an 18-week accelerated first-pass roadmap and published educational units. Publication means the stated unit is authored and checked; it does not mean a learner has mastered a specialization or deployed its optional systems.
 
-Current catalog: **18 tracks, 54 modules, 285 lesson entries: 226 published and 59 planned**.
+Current catalog: **18 tracks, 54 modules, 285 lesson entries: 285 published and zero planned**.
+
+The final 285-lesson inventory is [references/final-285-inventory.json](references/final-285-inventory.json). ChatGPT 3 adds its 63 accepted lessons, including the 26 final publications. All 222 previously accepted author lesson files and sidecars remain byte-identical. The full corpus has 1,582 source-bound core checks; 348 were independently replayed for the final author. See [the final-author workflow](../../docs/curriculum/CHATGPT3_INTEGRATION_WORKFLOW.md).
+
+The historical four-author staging ledger is [references/four-author-acceptance.json](references/four-author-acceptance.json); it records 222 source decisions and explicit optional-runtime boundaries. Isolated execution evidence covers 1,234 core checks; it does not certify optional frameworks, GPU examples or independent teaching approval. See [the staging workflow](../../docs/curriculum/FOUR_AUTHOR_IMPORT_WORKFLOW.md).
+
+Current all-285 integration states are recorded in [quality-integration-tracker.json](quality-integration-tracker.json): 285 specialist-integrated lessons, source-bound core execution, and source-specific browser evidence. Independent teaching approval is explicitly pending. The older quality tracker is retained as a historical checkpoint.
+
+Interactive teaching upgrades are tracked separately in [quality-tracker.json](quality-tracker.json) and [LESSON_UPGRADE_STATUS.md](LESSON_UPGRADE_STATUS.md). Static v1 sidecars live in `interactions/`; their existence does not certify frontend rendering or browser interaction. Reviewed source overlays and exact example checks survive regeneration. See [authoring guidance](../../docs/curriculum/INTERACTION_AUTHORING.md) and the [unsupported-capability backlog](interactions-backlog.json).
 
 - Python/Data: 65 new lessons. See [publication evidence](../../docs/curriculum/PYTHON_DATA_PUBLICATION.md).
 - Mathematics/ML: 46 new lessons. See [publication evidence](../../docs/curriculum/math-ml/PUBLICATION.md).
 - Advanced AI: 91 new lessons. See [publication evidence](ADVANCED_PUBLICATION_STATUS.md) and [capstone results](references/portfolio-results.json).
 
-All original published lessons are preserved. Optional framework, GPU and external-service execution limitations remain documented in the individual publication reports.
+All original lesson IDs and publications are preserved; their earlier source versions remain in Git. Four-author staging reconciles 222 author lessons with retained worked reasoning, assessment objectives and regression labs. Optional framework, GPU and external-service execution limitations remain documented in the individual publication reports.
 
 
 ## Start learning
@@ -41,7 +49,7 @@ tests/                         validator rejection cases and project tests
 DEVELOPMENT_STATUS.md          milestone evidence, gaps and decisions
 ```
 
-IDs and slugs are stable within the catalog. All stored content paths are relative to this directory. The schema requires `planned`, `draft` or `published`; draft/published entries require real files, and published lessons require all 29 section headings plus their title. A published status means this educational unit is authored and passes the declared checks. It does not certify a platform integration, production system or teaching-outcome study.
+IDs and slugs are stable within the catalog. All stored content paths are relative to this directory. The schema requires `planned`, `draft` or `published`; draft/published entries require real files, and published lessons require consistent identity/title, explicit stable objective IDs, synchronized visible prerequisites and registered examples (or a source-bound reviewed conceptual exception). Natural topic-specific section names and ordering are supported; the legacy 29-heading structure remains compatible. A published status means this educational unit is authored and passes the declared checks. It does not certify a platform integration, production system or teaching-outcome study.
 
 ## Install and run checks
 
@@ -114,3 +122,11 @@ No frontend/backend files, root configuration or shared architecture are modifie
 ## Execution environment for the published expansion
 
 Run examples from this curriculum directory using local CPython 3.12+ and `requirements-validation.txt`. Some blocks use native subprocesses, Git, temporary files, virtual environments or optional scientific/I/O libraries; they are not all compatible with browser Pyodide. Browser package availability and native runtime support are separate from safe lesson rendering. The Git lesson requires an installed Git executable and creates temporary local repositories only. API/HTML lessons use offline fixtures, not live services. GUI/hosted notebook steps are learner activities, not claimed automated UI checks. The exact observed dependency versions are in `requirements-tested.txt`.
+
+Final interactive-content evidence: [validation snapshot](references/lesson-upgrade-validation.json), [source-hashed execution receipts](references/lesson-upgrade-execution.json), and [observed validation environment](references/lesson-upgrade-environment.json). Every currently published lesson is reviewed; the 59 planned units and all browser interaction checks remain pending.
+
+## Specialist integration and natural structures
+
+Use the [reviewed specialist import workflow](../../docs/curriculum/SPECIALIST_IMPORT.md); never run uploaded code through the trusted repository example runner. See [validator migration](../../docs/curriculum/NATURAL_LESSON_VALIDATION.md). Existing lessons are preserved, not regenerated by this migration.
+
+Current integration provenance is recorded in [quality-integration-tracker.json](quality-integration-tracker.json), separately from the historical authoring tracker. See [actual browser acceptance and screenshots](../../docs/curriculum/QUALITY_INTEGRATION_ACCEPTANCE.md) and [current validation receipt](references/quality-integration-validation.json). Seven lessons were browser-tested; production and visual acceptance remain blocked by documented renderer issues.

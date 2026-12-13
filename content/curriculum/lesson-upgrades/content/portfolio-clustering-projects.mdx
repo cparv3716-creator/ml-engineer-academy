@@ -1,0 +1,304 @@
+---
+id: portfolio-clustering-projects
+title: "Clustering projects"
+status: published
+---
+
+Required lesson IDs: `unsupervised-elbow-method-and-silhouette-score`.
+
+# Clustering projects
+
+## Project brief: investigate structure without labels
+Clustering is useful when you want to summarize patterns but do not have a target label for fitting. A portfolio project must demonstrate a defensible representation, a suitable clustering assumption, diagnostics and stability, not just a scatter plot with colorful points. In this capstone, generate three synthetic Gaussian blobs in two dimensions, fit K-Means, compare candidate cluster counts, evaluate agreement and inspect sensitivity to feature units. The data are a controlled geometry experiment, not real customer segments.
+
+The reference `content/curriculum/projects/code/portfolio_lab.py` defines `clustering_project`. From the curriculum directory run `python projects/code/portfolio_lab.py clustering`. It generates 120 points from three blobs with standard deviation 0.7 and seed 31, fits KMeans with three centers and ten initializations, and reports silhouette and adjusted Rand index against known generated labels. The following standalone extensions retain that recipe. The elbow/silhouette prerequisite may not yet be published, so this lesson explains the objective and diagnostics directly.
+
+## Feature representation and problem contract
+Each row $x_i=(x_{i1},x_{i2})$ is a point in a synthetic two-coordinate space. K-Means will use squared Euclidean distance, so coordinate scale matters. Its geometry tends to favor compact, roughly convex groups and a specified number of centers. Do not assume all data have that structure: elongated, nonconvex, varying-density or outlier-heavy data can be poorly represented. Before a real segmentation, define what a row represents, which features are available, units and scaling, missing values, privacy and allowed use. Meaningful groups require downstream validation; arbitrary numeric cluster IDs do not represent identities or demographic categories.
+
+## Mathematical foundations: assignment and center update
+Let $n$ be the number of points, $d$ their dimension, $k$ the number of clusters, $c_i$ the cluster assignment of point $i$ and $\mu_j$ the center of cluster $j$. K-Means minimizes within-cluster sum of squared distances (inertia):
+
+$$
+J=\sum_{i=1}^n\|x_i-\mu_{c_i}\|_2^2.
+$$
+
+With fixed centers, assigning each point to its nearest center minimizes its contribution to $J$. With fixed assignments, each nonempty cluster's optimal center is its arithmetic mean. To derive this, for one coordinate of a cluster of $m$ points minimize
+
+$$
+J_j(u)=\sum_{i=1}^m (x_i-u)^2.
+$$
+
+Differentiate with respect to scalar coordinate $u$:
+
+$$
+\frac{dJ_j}{du}=-2\sum_i (x_i-u)=2mu-2\sum_i x_i.
+$$
+
+Set to zero, $2mu=2\sum_i x_i$, giving $u=\sum_i x_i/m$. The second derivative is $2m>0$ for a nonempty cluster, so this is a minimum. Apply it coordinate by coordinate to get the vector mean. The two steps do not increase the objective, but alternating local updates need not find a global optimum. Initial centers matter; repeated initializations help, and an empty cluster needs an explicit reinitialization policy. Convergence criteria and maximum iterations bound work.
+
+For scalar points `[0,2]`, center 1 gives objective $(0-1)^2+(2-1)^2=2$. Center 0 gives 4, so updating to mean improves the objective. With points `(0,0),(2,0),(10,0),(12,0)` and starting centers `(0,0),(10,0)`, nearest-center assignment groups the first two and last two. Updated centers `(1,0),(11,0)` reduce objective from $0+4+0+4=8$ to $1+1+1+1=4$. The following labs trace these steps.
+
+```text
+Start:  C0---x---                     C1---x---
+        0    2                        10   12
+Update: x--C0--x                      x--C1--x
+        0   1  2                      10  11 12
+        nearest assignments unchanged; centers become means
+        squared-distance objective 8 -> 4
+```
+
+```python
+points=[0.,2.,10.,12.]
+centers=[0.,10.]
+def assign(xs,mus):
+    return [min(range(len(mus)),key=lambda j:(x-mus[j])**2) for x in xs]
+def objective(xs,mus,labels):
+    return sum((x-mus[j])**2 for x,j in zip(xs,labels))
+labels=assign(points,centers)
+print('Assignments:',labels)
+print('Before:',objective(points,centers,labels))
+new=[]
+for j in range(len(centers)):
+    group=[x for x,c in zip(points,labels) if c==j]
+    if not group:
+        raise ValueError('empty cluster: define reinitialization')
+    new.append(sum(group)/len(group))
+print('Centers:',new)
+print('After:',objective(points,new,assign(points,new)))
+```
+
+**Expected output:**
+
+```text
+Assignments: [0, 0, 1, 1]
+Before: 8.0
+Centers: [1.0, 11.0]
+After: 4.0
+```
+
+`min` returns the index of the nearest center; a tie selects the first index in this fixture. The objective adds squared distances for the aligned assignments. The update loops over clusters, collects members and computes a mean only for nonempty groups. This is one complete Lloyd update, not a full robust implementation; a general loop needs stopping, empty-cluster handling, initialization and validated input. The output matches the hand calculation.
+
+```python
+import numpy as np
+X=np.array([[0.,0.],[2.,0.],[10.,0.],[12.,0.]])
+mu=np.array([[0.,0.],[10.,0.]])
+delta=X[:,None,:]-mu[None,:,:]
+d2=(delta**2).sum(axis=2)
+labels=d2.argmin(axis=1)
+new=np.stack([X[labels==j].mean(axis=0) for j in range(len(mu))])
+print('Distance matrix:',d2.tolist())
+print('Labels:',labels.tolist())
+print('Centers:',new.tolist())
+print('Objective:',float(((X-new[labels])**2).sum()))
+```
+
+**Expected output:**
+
+```text
+Distance matrix: [[0.0, 100.0], [4.0, 64.0], [100.0, 0.0], [144.0, 4.0]]
+Labels: [0, 0, 1, 1]
+Centers: [[1.0, 0.0], [11.0, 0.0]]
+Objective: 4.0
+```
+
+Broadcasting expands the point/center axes to shape (4,2,2), then sum over coordinates gives squared distance matrix shape (4,2). The minimum over centers gives one label per point. Select points assigned to each center and compute their coordinate-wise mean; the fixture guarantees nonempty clusters. The final expression indexes the assigned center for each row and sums squared residuals. For large n and k, the full broadcast tensor can be costly; efficient implementations chunk distance work and handle numerical and empty-cluster cases.
+
+## Choosing k and evaluating structure
+Inertia measures compactness under the selected geometry and decreases or stays unchanged as the globally optimal model uses more centers; independently initialized local fits can violate monotonicity. Inertia alone favors ever more centers, including one per distinct point. An elbow plot is a heuristic for diminishing returns, not a theorem selecting a true number. The silhouette coefficient contrasts a point's mean distance to other members of its own cluster, $a_i$, with the smallest mean distance to members of another cluster, $b_i$:
+
+$$
+s_i=\frac{b_i-a_i}{\max(a_i,b_i)}.
+$$
+
+Use ordinary distances here, not necessarily the squared distances of the K-Means objective. Values near one suggest separation, near zero a boundary, negative possible misassignment. Silhouette requires at least two clusters and fewer clusters than samples; scikit-learn assigns singleton points silhouette zero. Degenerate zero-denominator cases need a convention. For $a_i=1,b_i=4$, $s_i=(4-1)/4=0.75$. For $a_i=4,b_i=1$, $s_i=-3/4$. The mean across samples summarizes geometry, which depends on representation and metric. It does not measure downstream value.
+
+Cluster labels are arbitrary. If a second fit swaps label 0 and 1 but assigns the same points together, it has not changed the partition. Adjusted Rand index (ARI) compares pair co-membership with correction for chance under its reference model. For two partitions on the same points, let $n_{ij}$ be overlap counts, $a_i,b_j$ their row/column marginals and $M={n\choose2}$ total unordered pairs. Define $A=\sum_{ij}{n_{ij}\choose2}$, $B=\sum_i{a_i\choose2}$ and $C=\sum_j{b_j\choose2}$. Then, when the denominator is nonzero,
+
+$$
+ARI=\frac{A-BC/M}{(B+C)/2-BC/M}.
+$$
+
+This adjusts shared same-cluster pairs by expected chance agreement. For two clusters of two points each, identical partitions with swapped IDs have $M=6$, $A=B=C=2$, chance $4/6$, numerator $2-4/6$ equal to denominator, so ARI=1. The library defines edge cases; near zero often indicates chance-level agreement and negative can indicate less agreement than expected. On synthetic data, compare to generating labels as a mechanics check; do not use them to fit an unsupervised model or tune k while pretending they are unavailable in the real problem.
+
+## Lab 2 — full synthetic capstone, candidate k and stability
+The known generator is used to create a clean test fixture, not a business discovery. `make_blobs` generates 120 points with the specified seed. Fit three centers with ten initializations, then inspect candidate k=2,3,4,5 using the same data for descriptive internal diagnostics. Repeat fits on the same points with several seeds and compare partitions using ARI. The numerical outputs below are from the fixed local run; exact decimals can depend on library version. The selected k=3 matches the documented generator for demonstration; real k selection must be justified without access to hidden ground truth.
+
+```python
+import numpy as np
+from sklearn.cluster import KMeans
+from sklearn.datasets import make_blobs
+from sklearn.metrics import adjusted_rand_score,silhouette_score
+X,truth=make_blobs(n_samples=120,centers=3,cluster_std=.7,random_state=31)
+model=KMeans(n_clusters=3,n_init=10,random_state=31).fit(X)
+print('Shape:',X.shape)
+print('Cluster sizes (sorted):',sorted(np.bincount(model.labels_).tolist()))
+print(f'Inertia: {model.inertia_:.3f}; silhouette: {silhouette_score(X,model.labels_):.4f}')
+print(f'Synthetic truth ARI: {adjusted_rand_score(truth,model.labels_):.4f}')
+for k in [2,3,4,5]:
+    candidate=KMeans(n_clusters=k,n_init=10,random_state=31).fit(X)
+    print(f'k={k}: inertia={candidate.inertia_:.3f}, silhouette={silhouette_score(X,candidate.labels_):.4f}')
+for seed in [32,33,34]:
+    other=KMeans(n_clusters=3,n_init=10,random_state=seed).fit(X)
+    print(f'Seed {seed}: agreement ARI={adjusted_rand_score(model.labels_,other.labels_):.4f}')
+```
+
+**Expected output:**
+
+```text
+Shape: (120, 2)
+Cluster sizes (sorted): [40, 40, 40]
+Inertia: 113.004; silhouette: 0.8894
+Synthetic truth ARI: 1.0000
+k=2: inertia=1939.077, silhouette=0.7745
+k=3: inertia=113.004, silhouette=0.8894
+k=4: inertia=96.248, silhouette=0.7488
+k=5: inertia=82.012, silhouette=0.5497
+Seed 32: agreement ARI=1.0000
+Seed 33: agreement ARI=1.0000
+Seed 34: agreement ARI=1.0000
+```
+
+The fit consumes only X, not truth. Sorted cluster sizes avoid depending on arbitrary label IDs. The three-cluster fit finds the generating partition for this easy fixture, and the largest observed silhouette among the four candidates occurs at k=3. Increasing k reduces inertia here but worsens silhouette beyond three. Seed agreement is perfect for these three alternatives on these same points; that does not prove stability under population shifts or resampling. If evaluating out-of-sample assignment, reserve a suitable holdout and fit scaling/centers only on training points. Do not reinterpret a high score as a customer or causal finding.
+
+## Lab 3 — feature units and visualization
+If the second coordinate is expressed in a unit 100 times smaller, its numeric magnitude grows by 100 and its contribution to squared Euclidean distance by 10,000. This can change the partition even though the underlying physical points have not changed. Standardization gives each nonconstant coordinate unit training variance; it is appropriate only if equalized variance is a meaningful weighting. Sometimes units intentionally encode importance. For this descriptive fixture compare the original fit with a fit on rescaled coordinates and one after standardization.
+
+```python
+import numpy as np
+from sklearn.cluster import KMeans
+from sklearn.datasets import make_blobs
+from sklearn.metrics import adjusted_rand_score,silhouette_score
+X,truth=make_blobs(n_samples=120,centers=3,cluster_std=.7,random_state=31)
+model=KMeans(n_clusters=3,n_init=10,random_state=31).fit(X)
+from sklearn.preprocessing import StandardScaler
+rescaled=X*np.array([1.,100.])
+raw=KMeans(n_clusters=3,n_init=10,random_state=31).fit(rescaled)
+z=StandardScaler().fit_transform(rescaled)
+standard=KMeans(n_clusters=3,n_init=10,random_state=31).fit(z)
+print(f'Raw rescaled agreement: {adjusted_rand_score(model.labels_,raw.labels_):.4f}')
+print(f'Standardized agreement: {adjusted_rand_score(model.labels_,standard.labels_):.4f}')
+```
+
+**Expected output:**
+
+```text
+Raw rescaled agreement: 0.6188
+Standardized agreement: 1.0000
+```
+
+The unscaled fit changes because the enlarged coordinate dominates distances. In this particular fixture standardization restores agreement with the original partition; in other data it can change useful geometry. Fit preprocessing only on training data if designing a later out-of-sample assignment system. Never treat scaling as an automatic cure for feature relevance, outliers or nonconvex geometry.
+
+```python
+import numpy as np
+from sklearn.cluster import KMeans
+from sklearn.datasets import make_blobs
+from sklearn.metrics import adjusted_rand_score,silhouette_score
+X,truth=make_blobs(n_samples=120,centers=3,cluster_std=.7,random_state=31)
+model=KMeans(n_clusters=3,n_init=10,random_state=31).fit(X)
+import matplotlib.pyplot as plt
+ks=[2,3,4,5]; inertia=[]; silhouettes=[]
+for k in ks:
+    m=KMeans(n_clusters=k,n_init=10,random_state=31).fit(X)
+    inertia.append(m.inertia_);silhouettes.append(silhouette_score(X,m.labels_))
+fig,axes=plt.subplots(1,3,figsize=(11,3.9))
+for j in range(3):
+    axes[0].scatter(*X[model.labels_==j].T,s=18,label=f'Cluster {j}')
+axes[0].scatter(*model.cluster_centers_.T,marker='X',s=80,c='black',label='Centers')
+axes[0].set(xlabel='Coordinate 1',ylabel='Coordinate 2',title='Synthetic fit',aspect='equal');axes[0].legend(fontsize=8)
+axes[1].plot(ks,inertia,marker='o');axes[1].set(xlabel='k',ylabel='Inertia',xticks=ks,title='Within-cluster error')
+axes[2].plot(ks,silhouettes,marker='o');axes[2].set(xlabel='k',ylabel='Silhouette',xticks=ks,title='Separation')
+fig.tight_layout();plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+The scatter shows compact separated synthetic groups, with crosses for the learned means. Inertia has a large decrease from 2 to 3 centers; silhouette peaks at 3 among the tested values. The axes describe synthetic coordinates, not income or behavior. Compare both diagnostics and cluster sizes; a visually appealing plot is not proof of business usefulness. In two dimensions the entire feature space is visible; a projection of high-dimensional data would require extra interpretation.
+
+## Practice with solutions and portfolio decisions
+
+**1. Derivation.** Find the center of one scalar cluster with `[1,3,8]`. Solution: mean $12/3=4$. Squared objective $9+1+16=26$. A center of 3 has objective $4+0+25=29$. The derivative of the quadratic vanishes at 4 and positive second derivative confirms the minimum.
+
+**2. Numerical.** A point has own-cluster mean distance 3 and nearest-other mean distance 2. Solution: silhouette $(2-3)/3=-1/3$, indicating it is closer on average to another group under that metric; investigate rather than automatically relabeling it.
+
+**3. Debugging.** Two fits produce labels `[0,0,1,1]` and `[1,1,0,0]`. Solution: the partitions are identical up to permutation. Exact label equality is false for all rows, but pair co-memberships agree and ARI=1. Use invariant metrics and a documented center/cluster alignment only when semantic tracking is necessary.
+
+**4. Coding.** Why can't a learner select k merely by minimizing inertia? Solution: a cluster for every distinct point can attain zero inertia, so the metric alone rewards complexity. Use the candidate loop, inspect silhouette, stability, sizes and the real use case, and specify selection criteria before evaluating independent usefulness. If k=1, silhouette is undefined. Do not force a fixed k from the known synthetic truth in a real task.
+
+**5. Interview/application.** When would DBSCAN or a Gaussian mixture be preferable? Solution: DBSCAN can find density-connected nonconvex groups and explicitly designate noise, but depends on neighborhood scale/density assumptions; mixtures provide probabilistic component membership and model covariance under distribution assumptions. Hierarchical clustering represents multiple levels. Select based on geometry, noise, scalability and decision usefulness, compare with appropriate diagnostics and domain review. A group name is not automatically a customer persona.
+
+Deliver the exact generator, parameter choices, feature-unit policy, fit and diagnostics, candidate comparison, seed agreement and scale-sensitivity results, plus the plot and limitations. Extend by fitting on a training sample and comparing assignments on a fixed reference set under resampled training sets; align point IDs and use ARI on common assignments. For real data, first obtain permitted features, evaluate stability and downstream decision benefit, and avoid sensitive or misleading interpretations. A high silhouette is a geometry result, not a validation of an action.
+
+## Further reading
+- [Scikit-learn clustering](https://scikit-learn.org/stable/modules/clustering.html).
+- [Silhouette score](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.silhouette_score.html).
+- [Adjusted Rand score](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.adjusted_rand_score.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `portfolio-clustering-projects-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Initialize centers, assign each point to its nearest center and recompute each center as its assigned mean. Repeat to a stopping criterion. Measure the resulting geometry and repeat under controlled perturbations. Compare clusterings through label-permutation-invariant metrics rather than exact numeric-ID equality.
+
+### Guided mathematical steps
+
+**Step 1.** mu is the squared-distance-minimizing center of the two scalar observations.
+
+$$\mu=(0+2)/2=1$$
+
+**Step 2.** J sums within-cluster squared distances.
+
+$$J=(0-1)^2+(2-1)^2=2$$
+
+**Step 3.** a is average within-cluster distance and b the nearest-other-cluster average for the stated silhouette illustration.
+
+$$s=(b-a)/\max(a,b)=(4-1)/4=0.75$$
+
+### Solved numerical example
+
+For points [0,2] assigned to one scalar cluster, their squared-error-minimizing center is one and total squared distance is two. A silhouette with a=1 and b=4 is 0.75.
+
+### Guided teaching lab
+
+Two scalar points zero/two have mean center one and total squared distance two. A point with within-cluster mean distance a=1 and nearest-other mean b=4 has silhouette (4-1)/4=0.75. These are hand fixtures, separate from complete capstone diagnostics.
+
+### Assumptions
+
+The synthetic blobs are compatible with Euclidean center-based grouping. Real clusters may have different shape, density and meaning.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+points = [0.0, 2.0]
+center = sum(points) / len(points)
+objective = sum(((x - center) ** 2 for x in points))
+assert center == 1.0 and objective == 2.0
+a, b = (1.0, 4.0)
+assert (b - a) / max(a, b) == 0.75
+```
+
+```python
+import numpy as np
+X=np.array([[0.,0.],[2.,0.],[10.,0.]])
+centers=np.array([[1.,0.],[10.,0.]])
+dist=((X[:,None,:]-centers[None,:,:])**2).sum(axis=2)
+assert dist.argmin(axis=1).tolist()==[0,0,1]
+```
+
+```python
+from sklearn.cluster import KMeans
+m=KMeans(n_clusters=2,n_init=10,random_state=1).fit([[0.],[.1],[10.],[10.1]])
+assert len(set(m.labels_))==2
+assert m.labels_[0]==m.labels_[1] and m.labels_[2]==m.labels_[3]
+assert m.labels_[0]!=m.labels_[2]
+```

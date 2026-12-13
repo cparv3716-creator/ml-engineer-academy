@@ -57,7 +57,22 @@ def test_unassigned_track_metadata_matches_common_baseline():
 
 def test_optional_framework_blocks_are_labeled_and_syntactically_valid():
     record=json.loads((ROOT/'references'/'advanced-publication.json').read_text(encoding='utf-8'))
+    acceptance=ROOT/'references/four-author-acceptance.json'
+    staged={r['lessonId']:r for r in json.loads(acceptance.read_text(encoding='utf-8'))['lessons']} if acceptance.exists() else {}
     for lesson in record['lessons']:
+        if lesson['id'] in staged:
+            import hashlib
+            from lesson_upgrade_tools import fences
+            source=(ROOT/lesson['path']).read_text(encoding='utf-8')
+            parsed=fences(source)
+            optional=staged[lesson['id']]['optionalExamples']
+            assert {i for i,(language,code) in enumerate(parsed) if language.startswith('python ')}=={r['fenceIndex'] for r in optional}
+            for row in optional:
+                language,code=parsed[row['fenceIndex']]
+                assert 'optional' in language and row['independentlyExecuted'] is False
+                assert hashlib.sha256(code.encode()).hexdigest()==row['codeSha256']
+                ast.parse(code)
+            continue
         source=(ROOT/lesson['path']).read_text(encoding='utf-8')
         optional=re.findall(r'```python optional\n(.*?)\n```',source,re.S)
         assert len(optional)==lesson['optionalFrameworkBlocks']

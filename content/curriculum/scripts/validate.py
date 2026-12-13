@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 from prerequisite_policy import requirements
 from assessment_utils import check_question
+from lesson_structure import check_lesson_structure, code_not_applicable
 
 from jsonschema import Draft202012Validator
 
@@ -47,7 +48,12 @@ class ExampleRunner:
         assert line is not None, f"{item['id']}: execution worker terminated unexpectedly"
         result = json.loads(line)
         assert result['id'] == item['id'], 'worker response mismatch'
-        assert result['success'], f"{item['id']}: {result.get('error')}"
+        expected = item.get('expectedError')
+        if expected is None:
+            assert result['success'], f"{item['id']}: {result.get('error')}"
+        else:
+            assert isinstance(expected,dict) and set(expected)=={'type','message'}, 'intentional-error contract'
+            assert not result['success'] and result.get('raised')==expected, f"{item['id']}: intentional error mismatch; expected {expected!r}, got {result.get('raised')!r}"
         return result
 
     def __exit__(self,*args):
@@ -90,13 +96,8 @@ def check_manifest(manifest, root=ROOT):
                     assert path.is_file(), f"missing authored file {l['id']}"
                 if l['status'] == 'published':
                     text = path.read_text(encoding='utf-8')
-                    assert not re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', text), f'control character in {l["id"]}'
-                    assert f"id: {l['id']}" in text and 'status: published' in text, 'frontmatter mismatch'
-                    assert text.startswith('---\n') and '\n# ' in text, 'missing title'
-                    headings = re.findall(r'^## (.+)$', text, flags=re.M)
-                    assert headings == SECTIONS, f"lesson structure {l['id']}"
-                    assert len(text.split()) >= 650, f"short published lesson {l['id']}"
-                    assert '```python\n' in text, f"no executable example {l['id']}"
+                    check_lesson_structure(text, l, check_prerequisites=False)
+                    assert '```python\n' in text or code_not_applicable(root, l, text), f"no executable example or reviewed conceptual exception {l['id']}"
     visiting, visited = set(), set()
     def visit(lid):
         assert lid in nodes, f'unknown prerequisite {lid}'
@@ -113,6 +114,11 @@ def check_manifest(manifest, root=ROOT):
 
 
 def validate(execute=False, example_timeout=60):
+    from validate_interactions import validate as validate_interaction_data
+    interaction_report=validate_interaction_data()
+    from validate_four_author_receipts import validate as validate_isolated_receipts
+    validate_isolated_receipts()
+    validate_isolated_receipts(prefix="chatgpt3", expected_count=63)
     manifest = json.loads((ROOT/'manifest.json').read_text(encoding='utf-8'))
     nodes = check_manifest(manifest)
     assert {lid:l['prerequisites'] for lid,l in nodes.items()} == requirements(manifest['tracks']), 'prerequisite policy drift'
@@ -151,6 +157,11 @@ def validate(execute=False, example_timeout=60):
             assert item['id'] not in ids, f"duplicate assessment/example ID {item['id']}"
             ids.add(item['id']); assert item['lesson'] in nodes, 'unknown related lesson'
             if 'code' in item:
+                if item.get('expectedError') is not None:
+                    expected = item['expectedError']
+                    assert isinstance(expected,dict) and set(expected)=={'type','message'}, 'intentional-error contract'
+                    assert isinstance(expected['type'],str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',expected['type']), 'intentional-error type'
+                    assert isinstance(expected['message'],str) and expected['message'], 'intentional-error message'
                 lesson_text = (ROOT/nodes[item['lesson']]['path']).read_text(encoding='utf-8')
                 assert item['code'] in lesson_text, 'example drift from lesson'
                 example_lessons.add(item['lesson'])
@@ -165,7 +176,7 @@ def validate(execute=False, example_timeout=60):
                 else:
                     questions += 1
     published = [l for l in nodes.values() if l['status']=='published']
-    assert {l['id'] for l in published} <= example_lessons, 'published lesson missing execution check'
+    assert {l['id'] for l in published if not code_not_applicable(ROOT,l,(ROOT/l['path']).read_text(encoding='utf-8'))} <= example_lessons, 'published lesson missing execution check'
     for lesson in published:
         source = (ROOT/lesson['path']).read_text(encoding='utf-8')
         assert Counter(re.findall(r'```python\n(.*?)\n```',source,re.S)) == Counter(e['code'] for e in pending_examples if e['lesson']==lesson['id']), 'unregistered Python block'
@@ -201,6 +212,7 @@ def validate(execute=False, example_timeout=60):
     draft_examples, draft_questions, draft_count = check_drafts(nodes)
     pending_examples.extend(draft_examples)
     if execute:
+        assert not (ROOT/'references/four-author-staging.json').exists(), 'Specialist staging forbids host execution. Rerun execute_four_author_candidates.py in the isolated Docker environment; validate.py checks source-bound receipts separately.'
         with ExampleRunner(example_timeout) as runner:
             for item in pending_examples:
                 result = runner.run(item)
@@ -228,9 +240,7 @@ def check_drafts(nodes):
         assert draft['prerequisites']==nodes[draft['id']]['prerequisites'], 'draft prerequisite drift'
         source = (ROOT/draft['path']).read_text(encoding='utf-8')
         source_by_id[draft['id']] = source
-        assert source.startswith(f"---\nid: {draft['id']}\n") and '\nstatus: draft\n' in source, 'draft frontmatter mismatch'
-        assert re.findall(r'^## (.+)$',source,re.M)==SECTIONS, 'draft lesson structure'
-        assert len(source.split())>=650, 'short draft lesson'
+        check_lesson_structure(source, nodes[draft['id']], status='draft')
         assert f"`{draft['learningObjective']}`" in source, 'missing draft objective'
         blocks = re.findall(r'```python\n(.*?)\n```',source,re.S)
         assert blocks and Counter(blocks)==Counter(e['code'] for e in examples if e['lesson']==draft['id']), 'draft execution coverage'

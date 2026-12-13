@@ -1,0 +1,274 @@
+---
+id: python-decorators
+title: "Decorators"
+status: published
+---
+
+Required lesson IDs: `python-functions`.
+
+# Decorators
+
+## Introduction and objectives
+
+Several feature functions may need the same input check, logging policy or bounded cache. Repeating the surrounding code makes it easy to miss one function. A decorator transforms a function object, often by returning a wrapper that adds behavior before or after a call while preserving its core result.
+
+You know functions, scope and exceptions. Learn decorator syntax, closures, call forwarding, metadata, stacking, bounded caching and failure semantics. We use deterministic feature arithmetic, not network retries or real training services.
+
+## Definition-time transformation versus call-time work
+
+A function is a value. `decorated = decorator(original)` passes that value into another function and binds the returned object. Writing `@decorator` immediately above a definition is approximately the same rebinding. Decoration happens when the definition executes; wrapper code runs on later calls. A decorator may return the original object or another callable; a typical wrapper closes over the original function.
+
+```text
+definition: original -> decorator(original) -> wrapper bound to original name
+call:       arguments -> wrapper -> original -> result -> wrapper -> caller
+```
+
+A transparent wrapper should forward positional and keyword arguments and return the original result, unless a changed contract is intentional. `functools.wraps` copies useful metadata, including name/docstring, and provides `__wrapped__` for introspection. It does not automatically preserve every runtime behavior. A decorator with arguments is a factory that returns the actual decorator. Stacked decorators apply from nearest the definition outward: `@outer` above `@inner` means `f=outer(inner(f))`; invocation enters outer, then inner, then original. A synchronous wrapper around an async function may only create a coroutine rather than await its work; use an async-aware wrapper when required.
+
+## Validate a simple feature transformation
+
+The following unary transformation accepts ordinary finite nonnegative numeric values. The decorator enforces that input policy, then delegates to the function. The result is the square of the input. This decorator intentionally supports one parameter; a universal decorator would need an explicit way to determine which argument to validate.
+
+### Implement a validation decorator
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from functools import wraps
+import math
+
+def require_nonnegative(function):
+    @wraps(function)
+    def wrapper(value):
+        if type(value) not in (int, float) or not 0 <= value <= 1e6 or not math.isfinite(value):
+            raise ValueError("bounded nonnegative value required")
+        return function(value)
+    return wrapper
+
+@require_nonnegative
+def squared(value):
+    """Square one value."""
+    return value * value
+
+print(squared(3), squared(value=0), squared.__name__)
+try:
+    squared(-1)
+except ValueError as error:
+    print(error)
+```
+
+**Expected stdout:**
+
+```text
+9 0 squared
+bounded nonnegative value required
+```
+
+The decorator receives squared and returns a closure referencing it. The wrapper validates the supplied value before delegating and returns the result. wraps preserves the public name. The negative input raises before the original function runs. This bounded teaching domain excludes enormous integers, nonfinite numbers, text and bool.
+
+## Stack order and shared state
+
+Decorators are useful for cross-cutting behavior but can hide order-dependent effects. A cache outside validation might return a cached result before checking a new policy; a logger outside a retry wrapper might count one user request rather than individual attempts. Define the intended boundary. Counting calls should distinguish attempted calls from successful calls. Avoid automatic retries for non-idempotent writes; repeating a side effect can duplicate it. Do not suppress exceptions merely to keep a decorated pipeline running.
+
+### Observe stacked wrapper order
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from functools import wraps
+
+def trace(name):
+    def decorate(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            print("enter", name)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                print("exit", name)
+        return wrapper
+    return decorate
+
+@trace("outer")
+@trace("inner")
+def add(a, b=1):
+    return a + b
+
+print("result", add(2, b=3))
+```
+
+**Expected stdout:**
+
+```text
+enter outer
+enter inner
+exit inner
+exit outer
+result 5
+```
+
+The trace factory captures each label. *args and **kwargs pass the call through unchanged. finally prints on ordinary return or exception, but does not suppress it. The decorator nearest add is applied first; calling add enters the outer wrapper first and exits in reverse order.
+
+## Professional example: bounded caching
+
+A deterministic function of immutable/hashable inputs can sometimes reuse prior results. `functools.lru_cache(maxsize=...)` maintains cached results for recent argument patterns. For two requests to square(4), the first misses and computes 16, the second hits and returns 16. The cache has one entry. Its maximum size is an upper bound on entries, not an exact byte limit or a preallocated number. Evictions and concurrent duplicate computations are possible. Caching is inappropriate when results depend on changing model state, time, random choices, or mutable external files without a deliberate version/invalidation policy. A stale cached prediction can be worse than a slow correct one.
+
+### Inspect cache hits and invalidation
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from functools import lru_cache
+
+calls = []
+@lru_cache(maxsize=8)
+def square(value):
+    calls.append(value)
+    return value * value
+
+print(square(4), square(4))
+info = square.cache_info()
+print(info.hits, info.misses, info.currsize)
+print(calls)
+square.cache_clear()
+print(square.cache_info().currsize)
+```
+
+**Expected stdout:**
+
+```text
+16 16
+1 1 1
+[4]
+0
+```
+
+Only the first call executes the function body. The second returns a cached value. cache_info exposes counts and current entries; cache_clear removes stored results and resets statistics. The calls list is just a teaching probe; real functions intended for caching should generally be free of meaningful side effects. Do not cache mutable result objects that callers may change without a policy.
+
+## Practice and full solutions
+
+1. If a wrapper calls fn but omits `return`, what does the decorated function return? Solution: None even when fn returns a number. Return `fn(*args, **kwargs)` for a transparent synchronous wrapper.
+2. Numerical: a cache receives keys 2,2,3,2 with maxsize 8 and no eviction. Solution: first 2 miss, second 2 hit, 3 miss, last 2 hit: two hits, two misses, two entries. Cache statistics depend on the exact keys/call pattern.
+3. Debug `@cached` on a function that reads a new model version from a global on every call. Solution: include an immutable artifact/version in the key and make the function's result depend on that key, or clear/replace the cache when the artifact changes. Do not use caching when deterministic reuse cannot be justified. Never store confidential inputs/results casually in an unreviewed cache.
+4. **ML mini-project:** instrument attempted calls to pure feature functions while preserving keyword arguments, results and exceptions. Hint: increment before delegation. The solution records attempts, including failures; it is single-threaded teaching code.
+
+### Worked call-count decorator
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from functools import wraps
+
+def counted(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        wrapper.calls += 1
+        return fn(*args, **kwargs)
+    wrapper.calls = 0
+    return wrapper
+
+@counted
+def ratio(numerator, denominator=1):
+    return numerator / denominator
+
+print(ratio(6, denominator=2))
+print(ratio(0))
+try:
+    ratio(1, denominator=0)
+except ZeroDivisionError:
+    print("division failed")
+print("attempts:", ratio.calls)
+```
+
+**Expected stdout:**
+
+```text
+3.0
+0.0
+division failed
+attempts: 3
+```
+
+The counter is state on this wrapper. It increments before calling fn, so failures count as attempts. The original ZeroDivisionError propagates to the caller. For concurrent calls, synchronize shared counters or use thread-safe metrics; wraps does not solve races.
+
+5. **Interview:** when is a decorator a poor choice? Solution: if behavior is local and one-off, a direct function call is clearer. Hidden mutable state, changed retry semantics, async mismatches or unclear argument validation can make wrappers hard to reason about. Prefer a decorator when one explicit policy truly applies across callables and is tested.
+
+## Revision and references
+
+Decorators transform functions at definition time; wrappers act at call time. Forward arguments and results, preserve useful metadata, document wrapper order and failure behavior, and cache only stable reproducible computations with explicit invalidation.
+
+- [Function definitions and decorators](https://docs.python.org/3/reference/compound_stmts.html#function-definitions)
+- [functools.wraps and lru_cache](https://docs.python.org/3/library/functools.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-decorators-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Two requests for the same key produce one computation and one cache hit. The cache has one entry until cleared; the maximum size 8 is a limit, not a preallocated count. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+Two requests for the same key produce one computation and one cache hit. The cache has one entry until cleared; the maximum size 8 is a limit, not a preallocated count.
+
+### Guided teaching lab
+
+squared(3) enters wrapper, passes the nonnegative check, and calls the original function to return nine. squared(-1) raises before the original multiplication. In counted, add(2,b=3) increments calls from zero to one and forwards the keyword to produce five.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+from functools import wraps
+def require_nonnegative(function):
+    @wraps(function)
+    def wrapper(value):
+        if value < 0: raise ValueError("nonnegative value required")
+        return function(value)
+    return wrapper
+@require_nonnegative
+def squared(value):
+    """Square one value."""
+    return value*value
+assert squared(3) == 9 and squared.__name__ == "squared"
+try: squared(-1)
+except ValueError: pass
+else: raise AssertionError("negative value accepted")
+```
+
+```python
+from functools import lru_cache
+calls = []
+@lru_cache(maxsize=8)
+def square(value):
+    calls.append(value)
+    return value*value
+assert square(4) == square(4) == 16
+assert calls == [4]
+square.cache_clear()
+assert square.cache_info().currsize == 0
+```
+
+```python
+from functools import wraps
+def counted(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        wrapper.calls += 1
+        return fn(*args, **kwargs)
+    wrapper.calls = 0
+    return wrapper
+@counted
+def add(a, b=1): return a+b
+assert add(2, b=3) == 5 and add.calls == 1
+```

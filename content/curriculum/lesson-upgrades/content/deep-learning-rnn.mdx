@@ -1,0 +1,287 @@
+---
+id: deep-learning-rnn
+title: "RNN"
+status: published
+---
+
+Required lesson IDs: `deep-learning-backpropagation-and-chain-rule`.
+
+# RNN
+
+## 1. Why ordered data needs memory
+
+Imagine a sensor that emits the same three readings in two different orders. A mean or histogram cannot distinguish them. In an ordered sequence, however, a high reading followed by silence may mean something different from silence followed by a high reading. A recurrent neural network (RNN) updates a compact state after each observation. The same transition is reused at every time, so the number of trainable parameters does not increase with sequence length.
+
+A hidden state is not a recording of all observations; it is a learned summary. The design must trade memory capacity, sequential computation and ease of training. We first isolate the memory mechanism in a linear example, then derive the nonlinear recurrence and its gradients. The prerequisite is backpropagation and the chain rule.
+
+## 2. A scalar recurrence you can calculate by hand
+
+Let $x_t$ be an input at time $t$, $h_t$ a scalar hidden state, $h_0$ an initial state and $a$ a fixed recurrent multiplier. Consider the simplified recurrence
+
+$$
+h_t=ah_{t-1}+x_t.
+$$
+
+This linear teaching model omits the nonlinearity and input/output projections of an actual RNN. For $a=0.5$, $h_0=0$ and inputs $(2,0,0)$, the states are
+
+$$
+\begin{aligned}h_1&=0.5(0)+2=2,\\h_2&=0.5(2)+0=1,\\h_3&=0.5(1)+0=0.5.\end{aligned}
+$$
+
+Reverse the inputs: states $(0,0,2)$ end at two instead. Order matters even though both sequences have the same sum. Expanding the recurrence shows how much each input contributes:
+
+$$
+\begin{aligned}h_2&=a(ah_0+x_1)+x_2=a^2h_0+ax_1+x_2,\\h_3&=a^3h_0+a^2x_1+ax_2+x_3,\\h_T&=a^Th_0+\sum_{t=1}^Ta^{T-t}x_t.\end{aligned}
+$$
+
+Here $T$ is sequence length. The sensitivity to the initial state is $\partial h_T/\partial h_0=a^T$. At $a=0.5,T=3$, this is 0.125. For $|a|<1$, earlier effects decay; $a=1$ keeps a running sum, and $|a|>1$ can amplify effects. With negative $a$ the sign alternates. In nonlinear models, sensitivity changes with state and input, so this scalar demonstration is not a universal recurrence theorem.
+
+### Pure Python: inspect the order and memory
+
+No packages are required. Start a new hidden state for each independent input sequence. Keep all states to inspect how the summary changes.
+
+```python
+def linear_states(xs,a=.5,h=0.):
+    history=[]
+    for x in xs:
+        h=a*h+x
+        history.append(h)
+    return history
+for xs in ([2,0,0],[0,0,2]):
+    print(xs,"->",linear_states(xs))
+for a in (.5,1.,2.):
+    print("a",a,"initial-state sensitivity after five steps",a**5)
+```
+
+**Expected output (verified locally):**
+
+    [2, 0, 0] -> [2.0, 1.0, 0.5]
+    [0, 0, 2] -> [0.0, 0.0, 2.0]
+    a 0.5 initial-state sensitivity after five steps 0.03125
+    a 1.0 initial-state sensitivity after five steps 1.0
+    a 2.0 initial-state sensitivity after five steps 32.0
+
+The two sequences end differently at 0.5 and 2. The derivative at multiplier two grows to 32 even if initial state is zero. Derivative size is not the same quantity as state size.
+
+## 3. From scalar memory to a nonlinear RNN layer
+
+Use column-vector notation for the mathematics. Let input $x_t\in\mathbb R^D$, hidden state $h_t\in\mathbb R^H$ and output logits $z_t\in\mathbb R^C$. Here $D,H,C$ denote input width, hidden width and output width. Define trainable matrices $W_x\in\mathbb R^{H\times D}$, $W_h\in\mathbb R^{H\times H}$ and $W_o\in\mathbb R^{C\times H}$, and biases $b\in\mathbb R^H,c\in\mathbb R^C$. One vanilla tanh transition is
+
+$$
+u_t=W_xx_t+W_hh_{t-1}+b,\qquad h_t=\tanh(u_t),\qquad z_t=W_oh_t+c.
+$$
+
+Tanh is elementwise, bounding each hidden coordinate between minus one and one for finite inputs. It does not bound all gradients: recurrent weights also enter the derivative. The same matrices and biases are used at every time. Parameter count of this recurrence is $HD+H^2+H$ with one combined bias; a dense output head adds $CH+C$. PyTorch's RNN stores separate input and recurrent biases, whose sum plays the role of $b$, so its recurrence has $HD+H^2+2H$ parameters.
+
+```text
+h0 ------> [same transition] --> h1 --> [same transition] --> h2 --> [same transition] --> h3
+                 ^                          ^                           ^
+                 x1                         x2                          x3
+                 |                          |                           |
+                z1                         z2                          z3
+```
+
+Each output is computed from the corresponding hidden state. You can predict at every step (tagging), at the final valid step (sequence classification) or at a future step (forecasting); the appropriate target and loss differ. A bidirectional RNN combines forward and backward summaries. It may use future observations relative to a position and is unsuitable for causal prediction if those observations will not be available.
+
+### Worked nonlinear example
+
+For one hidden unit with input weight one, recurrent weight 0.5, zero bias, $h_0=0$ and sequence $(1,0,-1)$,
+
+$$
+\begin{aligned}u_1&=1, &h_1&=\tanh(1)\approx0.761594,\\u_2&=0.5h_1\approx0.380797,&h_2&\approx0.363399,\\u_3&=-1+0.5h_2\approx-0.818301,&h_3&\approx-0.674144.\end{aligned}
+$$
+
+The last values are rounded, so use full precision internally. A learned output head can map these states to task-specific scores. Do not apply a hard threshold inside the recurrent computation if ordinary differentiable training is intended.
+
+## 4. Backpropagation through time (BPTT)
+
+Unrolling creates a chain of operations with shared parameters. Let $L=\sum_{t=1}^T\ell_t(z_t)$ be a scalar sum of per-time losses; define $e_t=\nabla_{z_t}\ell_t$ and $\delta_t=\nabla_{u_t}L$ as column gradients. If only the final step is supervised, set earlier $e_t=0$. Let $\odot$ denote elementwise product. Starting from $\delta_{T+1}=0$, work backwards:
+
+$$
+\delta_t=(W_o^Te_t+W_h^T\delta_{t+1})\odot(1-h_t^2).
+$$
+
+Why two terms? State $h_t$ affects both the current output and next recurrent transition. Sum those paths first, then multiply by the local tanh slope. Weight derivatives are outer products summed across time:
+
+$$
+\nabla_{W_x}L=\sum_t\delta_tx_t^T,\quad\nabla_{W_h}L=\sum_t\delta_th_{t-1}^T,\quad\nabla_bL=\sum_t\delta_t.
+$$
+
+The head has $\nabla_{W_o}L=\sum_te_th_t^T$ and $\nabla_cL=\sum_te_t$. A mean reduction adds the appropriate denominator to the loss or its initial derivatives. For a batch, also sum across examples and normalize according to the reduction.
+
+The local hidden-to-hidden Jacobian (matrix of partial derivatives) is
+
+$$
+J_t=\frac{\partial h_t}{\partial h_{t-1}}=\operatorname{diag}(1-h_t^2)W_h.
+$$
+
+`diag` places the listed slopes on a diagonal matrix. The derivative from $h_k$ to $h_T$ is ordered product $J_TJ_{T-1}\cdots J_{k+1}$. Using a submultiplicative matrix norm, its norm is at most the product of the factor norms. Repeated factors smaller than one yield an exponentially small bound; repeated amplification can yield exploding gradients, but a norm upper bound greater than one does not itself prove explosion. Singular directions and nonlinear saturation matter. Gradient clipping limits the total update-driving gradient norm, not the information lost by vanishing derivatives.
+
+### NumPy: independent manual BPTT check and memory plot
+
+For one hidden unit, use the same nonlinear fixture and final target 0.3. Let $L=(h_3-0.3)^2/2$, with the output identity. We compute the derivative with respect to scalar recurrent weight $a$. Starting with $dL/dh_3=h_3-0.3$, multiply each tanh slope, add $\delta_th_{t-1}$ to the shared gradient, and send $a\delta_t$ backward. Compare with a central finite difference. Plot the simpler linear model's absolute sensitivity versus lag. Requires NumPy and Matplotlib.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+x=np.array([1.,0.,-1.]);a=.5;target=.3
+def forward(a):
+    h=[0.]
+    for v in x:h.append(np.tanh(v+a*h[-1]))
+    return np.array(h)
+def loss(a):return .5*(forward(a)[-1]-target)**2
+h=forward(a);dh=h[-1]-target;da=0.
+for t in range(len(x),0,-1):
+    delta=dh*(1-h[t]**2)
+    da+=delta*h[t-1]
+    dh=a*delta
+num=(loss(a+1e-5)-loss(a-1e-5))/(2e-5)
+print("states",np.round(h[1:],6).tolist())
+print(f"manual recurrent gradient {da:.8f}; numerical {num:.8f}")
+assert np.isclose(da,num,atol=1e-8)
+k=np.arange(21)
+for a in [.5,.9,1.,1.2]:plt.semilogy(k,a**k,label=f'a={a}')
+plt.xlabel('number of transitions');plt.ylabel('absolute initial-state sensitivity');plt.legend();plt.grid(alpha=.3);plt.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    states [0.761594, 0.363399, -0.674144]
+    manual recurrent gradient -0.36876042; numerical -0.36876042
+
+`h[0]` is the initial state and is not a model output. The reverse loop accesses time indices in the correct order. Finite differences perturb a single shared weight used at every time, not just its use in one transition. The semilog plot compares sensitivities rather than trained model accuracy. In a nonlinear RNN, tanh slopes and matrices vary across time; use the plot only to build intuition.
+
+## 5. Native PyTorch: match manual calculation and inspect layout
+
+PyTorch's `RNN` with `batch_first=True` expects $(B,T,D)$ and returns all outputs $(B,T,H)$ and final hidden state $(L_{dir},B,H)$, where $L_{dir}$ is layers times directions. `batch_first` does not reorder the final state. For a one-layer, one-direction RNN, the last output equals the final hidden state for an unpadded sequence. Requires PyTorch CPU. We set one unit's weights to match our hand example, then inspect a separate three-unit model.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+rnn=nn.RNN(1,1,batch_first=True).double()
+with torch.no_grad():
+    rnn.weight_ih_l0.fill_(1.)
+    rnn.weight_hh_l0.fill_(.5)
+    rnn.bias_ih_l0.zero_();rnn.bias_hh_l0.zero_()
+x=torch.tensor([[[1.],[0.],[-1.]]],dtype=torch.double)
+out,last=rnn(x);loss=.5*(out[0,-1,0]-.3)**2;loss.backward()
+print("states",[round(v,6) for v in out.flatten().tolist()])
+print(f"autograd recurrent gradient {rnn.weight_hh_l0.grad.item():.8f}")
+rnn3=nn.RNN(1,3,batch_first=True)
+y,h=rnn3(x.float());print(tuple(y.shape),tuple(h.shape))
+print("last output equals final hidden",torch.allclose(y[:,-1,:],h[0]))
+print("parameter count",sum(p.numel() for p in rnn3.parameters()))
+```
+
+**Expected output (verified locally):**
+
+    states [0.761594, 0.363399, -0.674144]
+    autograd recurrent gradient -0.36876042
+    (1, 3, 3) (1, 1, 3)
+    last output equals final hidden True
+    parameter count 18
+
+The native derivative agrees with the manual and numerical derivatives. Output shape $(1,3,3)$ means one sequence, three positions, three features. For the three-unit model, the recurrent parameter count is $3+9+6=18$ (two bias vectors). Random weights in that last model are only used for a shape check.
+
+## 6. Variable-length data and state lifetime
+
+For a batch padded to a common length, the final array slot may be padding rather than a real observation. Mask padded loss positions and, for a unidirectional model, gather the final valid output using lengths minus one (assuming every sequence is nonempty). Alternatively use packed sequences. In a bidirectional model, padding may influence reverse states unless properly packed/masked. Do not assume masking the loss alone prevents state contamination. Always reset hidden state at independent sequence boundaries; streaming applications must key state to a stream identity and handle resets.
+
+Truncated BPTT divides long sequences into chunks. It passes numerical hidden state forward, but detaches it from the graph at chunk boundaries. Thus credit assignment cannot cross the detached boundary. This is different from resetting state to zero. An optimizer update between chunks can make state computed with earlier parameters stale; design the training procedure deliberately. Manage chronological validation, entity separation, training-only preprocessing and inference available features before tuning recurrence.
+
+## 7. Exercises and solutions
+
+**1. Sensitivity.** At $a=-0.8$ and lag three, find derivative of final state with respect to initial state. **Solution:** $(-0.8)^3=-0.512$. Magnitude shrinks while sign alternates. At lag four it is 0.4096.
+
+**2. Matrix dimensions.** For $D=4,H=6,C=2$, find single-bias recurrent and output-head parameter counts. **Solution:** $6\cdot4+6^2+6=66$; head $2\cdot6+2=14$; total 80. PyTorch recurrence with two biases adds six, total 86. Sequence length does not enter the count.
+
+**3. One gradient step.** Consider the linear recurrence with $h_0=0$, inputs $(2,0)$, $a=0.5$ and final target 0. With half squared error, derive $dL/da$. **Solution:** $h_1=2,h_2=2a=1$; $L=(2a)^2/2=2a^2$; derivative $4a=2$. With learning rate 0.1, new $a=0.3$, final state 0.6, loss 0.18 versus initial 0.5. The shared first-step contribution is zero because $h_0=0$.
+
+**4. Padding bug.** Two lengths 2 and 4 are batched to four positions. A classifier uses the last output from both. **Solution:** gather time indices 1 and 3 respectively for a unidirectional model, or use packing to obtain correct final hidden state. Check that the padded version and independent unpadded inference agree.
+
+**5. Engineering experiment.** Classify ordered pairs $(1,0)$ versus $(0,1)$. **Solution design:** a sum baseline outputs the same feature 1 for both classes, hence cannot separate them. A linear recurrence with $a=0.5$ gives final states 0.5 versus 1; threshold 0.75 separates the two ideal pairs. Implement the supplied `linear_states` function with perturbations generated independently for train and evaluation, and report held-out confusion matrix before claiming generalization. This constructed solution is not a measured benchmark.
+
+**Interview:** Why does BPTT add parameter gradients across time? Each use is a path from the same parameter to the loss. What does detaching do? Preserves numerical state while cutting earlier gradient paths. Why can clipping help exploding but not vanishing gradients? It bounds large norms and cannot recreate missing sensitivities.
+
+**Revision:** track time separately from batch and feature axes; remember nonlinear local Jacobians, shared-gradient sums, correct final valid outputs and state resets. Gated models address some retention problems, not every long-context problem.
+
+## References
+
+- [Deep Learning, sequence modeling](https://www.deeplearningbook.org/contents/rnn.html)
+- [PyTorch RNN](https://docs.pytorch.org/docs/stable/generated/torch.nn.RNN.html)
+- [PyTorch packed sequences](https://docs.pytorch.org/docs/stable/generated/torch.nn.utils.rnn.pack_padded_sequence.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-rnn-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Substitute the recurrence backward: $h_2=a(ah_0+x_1)+x_2=a^2h_0+ax_1+x_2$. Repeating substitution yields the a-to-the-T sensitivity. In a nonlinear RNN each step contributes a matrix Jacobian and an activation derivative, so long products can become poorly scaled.
+
+### Guided mathematical steps
+
+**Step 1.** This is a scalar linear teaching recurrence: a retention coefficient, x_t next input and h_t hidden state.
+
+$$h_t=ah_{t-1}+x_t,\quad h_0=0$$
+
+**Step 2.** Process the first two inputs in order.
+
+$$h_1=0.5(0)+2=2,\quad h_2=0.5(2)+0=1$$
+
+**Step 3.** The early input is repeatedly attenuated.
+
+$$h_3=0.5(1)+0=0.5$$
+
+**Step 4.** Multiply local state sensitivities along the three recurrent edges; real nonlinear RNN Jacobians add further factors.
+
+$$\partial h_3/\partial h_0=a\cdot a\cdot a=0.125$$
+
+### Solved numerical example
+
+For h0=0, a=0.5 and inputs [2,0,0], hidden states are [2,1,0.5] in the linearized illustration. Initial-state sensitivity after three steps is 0.125. Reversing the input order to [0,0,2] gives final state 2, proving order matters.
+
+### Guided teaching lab
+
+With retention 0.5, initial state zero and inputs [2,0,0], states are two,one,0.5. Reversing inputs gives zero,zero,two. Initial-state sensitivity after three steps is 0.5 cubed=0.125. These values illustrate the linear recurrence, not the randomly initialized tanh framework layer.
+
+### Assumptions
+
+Sequence order and boundaries are known. The fixed hidden width is sufficient for the intended signal. The scalar gradient illustration omits tanh specifically to isolate repeated multiplication.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def states(input_sequence, retention=0.5):
+    hidden_state = 0.0
+    history = []
+    for input_value in input_sequence:
+        hidden_state = retention * hidden_state + input_value
+        history.append(hidden_state)
+    return history
+assert states([2.0, 0.0, 0.0]) == [2.0, 1.0, 0.5]
+assert states([0.0, 0.0, 2.0])[-1] == 2.0
+assert 0.5 ** 3 == 0.125
+```
+
+```python
+import numpy as np
+X = np.array([[1.0], [0.0], [-1.0]])
+Wx = np.array([[1.0]])
+Wh = np.array([[0.5]])
+h = np.zeros(1)
+out = []
+for x in X:
+    h = np.tanh(x @ Wx + h @ Wh)
+    out.append(h.copy())
+assert np.array(out).shape == (3, 1)
+assert np.isfinite(out).all() and abs(out[0][0] - np.tanh(1)) < 1e-12
+```

@@ -1,0 +1,329 @@
+---
+id: ensembles-catboost
+title: "CatBoost"
+status: published
+---
+
+# CatBoost
+
+## Introduction
+CatBoost combines boosted trees with categorical-feature processing and ordered-learning techniques. Ordered target statistics and ordered boosting address different self-information paths; neither excuses external data leakage.
+
+## Learning objectives
+- `ensembles-catboost-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ensembles-gradient-boosting`, `preprocessing-target-encoding`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+A permutation prefix can estimate category statistics from earlier examples with a prior.
+
+## Real-world motivation
+Fit genuine CatBoost with a clearly constructed Iris measurement category, comparing native handling with an external one-hot baseline on shared folds. Keep all target-derived processing inside training and report feature-generation provenance.
+
+## Intuitive explanation
+When encoding a training category or forming an ordered residual, do not let the current example’s own answer help predict itself.
+
+A category such as a product code can contain useful information even if its string has no numeric meaning. If a training row's target helps encode that same row, the model can learn an unrealistically informative representation, especially for rare categories. An ordered statistic gives each row the information that was available before that row in a permutation; the model never reads that row's own answer through its own prefix feature. At inference, statistics can be formed from allowed training history, never unseen test labels.
+
+## Detailed theory
+A permutation prefix can estimate category statistics from earlier examples with a prior. Ordered boosting also changes how prediction histories used for gradient estimation are formed. Symmetric trees share a split at each level, making leaf lookup efficient; other growth policies exist. Native category handling still needs train/test separation and valid feature availability.
+
+Target encoding maps category to a smoothed estimate of target tendency. In the teaching formula, the prior is fixed independently of current row labels. A full-data category average includes the row being encoded; for singleton categories it can nearly equal its label. Prefix encoding estimates the value before observing that row. Earlier rows may affect later rows, so ordering and multiple permutations influence variance. For a validation or future row, use only fitted training history and the allowed prior. Cross-fitted target encoding is a different valid strategy: fit maps on complementary folds, transform held-out rows; do not conflate it with permutation prefixes.
+
+Ordered boosting addresses another prediction-shift pathway: the gradient used for a row may be biased when its previous-stage prediction was learned from that same row. Ordered prediction histories use appropriate prefix-trained approximations; the encoding demonstration alone does not implement these boosting histories. Native CatBoost category statistics (CTR variants), priors and permutations are richer than the simple scalar example. Its common symmetric tree policy chooses a shared split across the level, enabling bit-index routing. A depth d symmetric binary tree has up to 2^d leaf slots; some slots can be empty. Other growth policies exist.
+
+In the original Iris example, `size_bin` is a deterministic function of allowed sepal length, not of species labels. Native categories still need stable strings, sensible missing handling, group/time split if necessary, and valid inference feature availability. The lab demonstrates a held-out native-versus-one-hot baseline with the same constructed features, split and nominal tree budget; this comparison also changes categorical-processing policy, so cannot attribute all differences to one mechanism. Its explicit unseen category is a smoke test of interface support, not proof of quality on unseen groups.
+
+## Mathematical formulation
+$e_i=(\sum_{j\prec i,C_j=C_i}y_j+a\mu)/(n_{i,cat}+a)$ for a teaching prefix statistic. A symmetric depth-d tree can encode leaf index as $\sum_{k=0}^{d-1}2^k\mathbf1[split_k(x)]$.
+
+## Explanation of every symbol
+j precedes i in a fixed permutation, C category, a prior strength, mu fixed allowed prior, n prefix category count and d tree depth. This statistic illustrates the ordered principle, not every CatBoost CTR variant.
+
+## Step-by-step derivation
+1. Fix a permutation using allowed training information.
+
+2. Before observing row i’s label, compute its category summary from only preceding matching rows plus an allowed prior.
+
+3. Then update the prefix statistics with that row’s label for later rows.
+
+4. For symmetric routing, evaluate the shared split at each level and combine its bits into one leaf index. Ordered boosting is an additional prediction-history mechanism, not identical to this encoding.
+
+### Derive smoothed ordered category values and leaf-bit routing
+
+**Step 1.** In a fixed training permutation, j precedes i. C_j is row j category; y_j is its scalar target. Prefix sums/counts do not include row i.
+
+$$
+S_{i,c}=\sum_{j\prec i,C_j=c}y_j,\quad n_{i,c}=\sum_{j\prec i}\mathbf1[C_j=c]
+$$
+
+**Step 2.** a>0 is smoothing strength in pseudo-observations, mu a fixed allowed prior mean. With no history, encoding equals mu.
+
+$$
+e_i=\frac{S_{i,C_i}+a\mu}{n_{i,C_i}+a}
+$$
+
+**Step 3.** Update only after appending row i encoding, for subsequent rows in the chosen order.
+
+$$
+S_{i+1,C_i}=S_{i,C_i}+y_i,\quad n_{i+1,C_i}=n_{i,C_i}+1
+$$
+
+**Step 4.** Source categories a,a,b,a, labels 0,1,1,1, prior .5, strength 1. Third row b has no prior b; final row a sees first two a labels.
+
+$$
+(e_1,e_2,e_3,e_4)=(0.5,0.5/2,0.5,1.5/3)=(0.5,0.25,0.5,0.5)
+$$
+
+**Step 5.** For unseen rows use frozen allowed training totals, no new target. The category a has sum 2,count 3 and value 2.5/4=.625; unknown category falls back to .5.
+
+$$
+e_{\mathrm{new},c}=\frac{S_{\mathrm{train},c}+a\mu}{n_{\mathrm{train},c}+a}
+$$
+
+**Step 6.** A symmetric tree uses one split s_k for all nodes at level k. Binary outcomes determine a leaf slot; with d=2 and bits (1,0) index is 1, (0,1) gives 2.
+
+$$
+q(x)=\sum_{k=0}^{d-1}2^k\mathbf1[s_k(x)]
+$$
+
+## Solved numerical example
+Categories (a,a,b,a), targets (0,1,1,1), prior mean 0.5 and strength one yield prefix encodings (0.5,0.25,0.5,0.5). The second a sees only the first a’s zero label; its own label is added afterward.
+
+For category a, a naive full-training smoothed encoding is (0+1+1+.5)/(3+1)=.625 for all three a rows. For the single b row it is (1+.5)/(1+1)=.75, partially revealing that row's own answer. Prefix values instead are .5,.25,.5,.5. If the second a target changes from one to zero, the second row stays .25; final a becomes .5/3≈.1667 because its history changed. With a fixed prior, changing the final label cannot change any displayed prefix. A new b after training can legitimately use .75 because the old training b target is now historical. This distinction between training encodings and inference mapping is essential.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+C = np.array(['a','a','b','a'])
+y = np.array([0.,1.,1.,1.])
+def prefix(labels):
+    sums, counts, encoded = {}, {}, []
+    for category, target in zip(C,labels):
+        encoded.append((sums.get(category,0.)+.5)/(counts.get(category,0)+1))
+        sums[category] = sums.get(category,0.)+target
+        counts[category] = counts.get(category,0)+1
+    return np.array(encoded)
+np.testing.assert_allclose(prefix(y),[.5,.25,.5,.5])
+changed = y.copy()
+changed[1] = 0.
+assert prefix(changed)[1] == prefix(y)[1]
+X = np.array([[0.,-1.],[2.,-1.],[0.,1.],[2.,1.]])
+np.testing.assert_array_equal((X[:,0]>1).astype(int)+2*(X[:,1]>0),[0,1,2,3])
+```
+
+**Code walkthrough.** Dictionaries hold prefix sums and counts. The encoding is appended before the current label updates either dictionary, which is audited by changing that row’s label. A separate routing example combines two shared split bits into four leaf indices without pretending to implement the full boosting engine.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Set category/target arrays and create the prefix function.
+- Lines 5–10: Append statistic before updating sums/counts; return row-aligned encodings.
+- Lines 11–14: Check exact prefix fixture and invariance to changing the current target.
+- Lines 15–16: Compute symmetric depth-two bit indices for all four combinations.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+String array C and numeric array y both index rows, not category IDs. The ordered loop is deliberately sequential: a vectorized full-group mean would read future and current labels. Keep separate sums and counts, preserve the permutation index if mapping values back to original rows, and never calculate a data-dependent prior across prohibited rows. Symmetric routing combines Boolean arrays with integer powers of two; each row gets one integer index.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+Runtime boundary: Optional native/framework environment: catboost. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import pandas as pd
+from sklearn.datasets import load_iris
+from catboost import CatBoostClassifier
+X, y = load_iris(return_X_y=True)
+frame = pd.DataFrame(X,columns=['f0','f1','f2','f3'])
+frame['size_bin'] = np.where(X[:,0]>5.5,'long','short')
+model = CatBoostClassifier(iterations=12,depth=3,learning_rate=.1,loss_function='MultiClass',boosting_type='Ordered',grow_policy='SymmetricTree',one_hot_max_size=1,random_seed=7,thread_count=1,verbose=False,allow_writing_files=False)
+model.fit(frame,y,cat_features=['size_bin'])
+np.testing.assert_allclose(model.predict_proba(frame.iloc[:10]).sum(axis=1),1.)
+```
+
+**Runtime.** catboost, numpy, pandas, scikit-learn. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Load native CatBoost and dataframe; acquire bundled Iris.
+- Lines 6–7: Construct named numeric fields and a category from a measured input.
+- Lines 8–10: Use native ordered symmetric-tree configuration, suppress file writing, and test probability normalization.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Expose self-information and run a categorical held-out comparison
+
+Show exact prefix values versus full-data self-inclusive encodings, then compare a native CatBoost configuration to a one-hot encoded baseline on a fixed stratified split.
+
+**Runtime.** catboost, matplotlib, numpy, pandas, scikit-learn. Native CPU Python; browser not verified (non-core package or native requirement). Each cell starts with fresh variables.
+
+Runtime boundary: Optional native/framework environment: catboost. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.metrics import log_loss
+# Preprocessor is fitted explicitly to avoid estimator-tag compatibility issues.
+from catboost import CatBoostClassifier
+C=np.array(['a','a','b','a']);y=np.array([0.,1.,1.,1.]);prefix=[];full=[];sums={};counts={}
+for c,t in zip(C,y):
+    prefix.append((sums.get(c,0)+.5)/(counts.get(c,0)+1));sums[c]=sums.get(c,0)+t;counts[c]=counts.get(c,0)+1
+    full.append((y[C==c].sum()+.5)/((C==c).sum()+1))
+np.testing.assert_allclose(prefix,[.5,.25,.5,.5]);assert (sums['a']+.5)/(counts['a']+1)==.625
+print('Prefix:',np.asarray(prefix).tolist(),'; self-inclusive:',np.asarray(full).tolist())
+X,y=load_iris(return_X_y=True);df=pd.DataFrame(X,columns=['f0','f1','f2','f3']);df['size_bin']=np.where(X[:,0]>5.5,'long','short')
+a,v=train_test_split(np.arange(len(y)),test_size=.3,stratify=y,random_state=7)
+params=dict(iterations=20,depth=3,learning_rate=.1,loss_function='MultiClass',boosting_type='Ordered',grow_policy='SymmetricTree',random_seed=7,thread_count=1,verbose=False,allow_writing_files=False)
+native=CatBoostClassifier(one_hot_max_size=1,**params).fit(df.iloc[a],y[a],cat_features=['size_bin'])
+encode=ColumnTransformer([('category',OneHotEncoder(handle_unknown='ignore',sparse_output=False),['size_bin'])],remainder='passthrough')
+external=CatBoostClassifier(**params).fit(encode.fit_transform(df.iloc[a]),y[a])
+for name,m in [('Native',native),('External one-hot',external)]:
+    p=m.predict_proba(df.iloc[v] if name=='Native' else encode.transform(df.iloc[v]));np.testing.assert_allclose(p.sum(axis=1),1.);print(f'{name}: development log loss={log_loss(y[v],p):.4f}')
+unknown=df.iloc[[v[0]]].copy();unknown['size_bin']='unseen-category'
+for p in [native.predict_proba(unknown),external.predict_proba(encode.transform(unknown))]: np.testing.assert_allclose(p.sum(axis=1),1.)
+print('Both paths accept a held-out unknown category; no accuracy claim for it.')
+fig,ax=plt.subplots(figsize=(7,4));rows=np.arange(1,5);ax.bar(rows-.18,prefix,.36,label='Prefix only');ax.bar(rows+.18,full,.36,label='Includes own label');ax.set(xticks=rows,xticklabels=[f'{c}, row {i}' for i,c in zip(rows,C)],ylabel='Smoothed statistic',ylim=(0,1),title='Same rows, different information boundaries');ax.legend();fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–10: Load real native estimator and all evaluation/preprocessing dependencies.
+- Lines 11–16: Form ordered versus self-inclusive statistics, compare exact expected prefix and frozen inference value.
+- Lines 17–22: Derive category from measured input; fit native category and explicit train-only one-hot transform under same split and nominal capacity.
+- Lines 23–27: Compute development log loss and verify both predict_proba interfaces accept an unseen category.
+- Lines 28–28: Plot the original fixture showing leakage-prone versus prefix values.
+
+**Observed output in the recorded environment.**
+
+```text
+Prefix: [0.5, 0.25, 0.5, 0.5] ; self-inclusive: [0.625, 0.625, 0.75, 0.625]
+Native: development log loss=0.3133
+External one-hot: development log loss=0.3221
+Both paths accept a held-out unknown category; no accuracy claim for it.
+```
+
+The plot shows training encoding values, not predictions or observed predictive gains. The held-out losses are genuine measurements from two different valid categorical policies under a tiny fixture. In this environment CatBoost lacks the estimator tags expected by the installed scikit-learn pipeline at prediction time; use an explicitly fitted preprocessing step and a separate CatBoost estimator rather than relying on that wrapper. Native CTR handling and ordered boosting are different mechanisms; this lab does not isolate every CatBoost internal. The unknown-category test checks only normalized output from an intentionally constructed input.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Fit genuine CatBoost with a clearly constructed Iris measurement category, comparing native handling with an external one-hot baseline on shared folds. Keep all target-derived processing inside training and report feature-generation provenance.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Category strings and numerical columns must keep stable semantics. A prior used in a prefix example must not secretly include the current label. External future-data leakage remains possible.
+
+## Advantages
+Native categorical processing and symmetric trees can be convenient.
+
+## Limitations
+Native categorical processing and symmetric trees can be convenient; ordering, priors, cardinality and tuning still matter. Native handling is not proof of bias removal or universal superiority.
+
+## Common mistakes
+Avoid full-data target means for training rows, using label-dependent priors without allowed provenance, treating permutation order as permission to use future observations, conflating CTRs with ordered boosting, and claiming a smoke test of unknown categories proves their predictive quality.
+
+## Comparison with alternatives
+Native categorical processing and symmetric trees can be convenient; ordering, priors, cardinality and tuning still matter. Native handling is not proof of bias removal or universal superiority. **Computational cost:** A symmetric depth-d tree has up to two-to-the-d leaves and O(d) split decisions per query; training cost depends on permutations, statistics and tree count.
+
+## Coding exercises
+Change the final row label in the prefix example. Hint: It has no later rows to influence. Answer: All displayed encodings stay unchanged; future examples after it could change if the sequence were extended.
+
+## Mathematical exercises
+How many leaf indices can a depth-three symmetric tree represent? Hint: Three binary split results. Answer: At most eight, with bit codes zero through seven.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: unseen category
+
+**Hint 1.** Prefix count is zero, prior=.3, strength=2.
+
+**Hint 2.** Sum is also zero.
+
+**Worked solution.** Encoding=(0+2×.3)/(0+2)=.3. Unknown category inference with no training history uses that allowed prior.
+
+### 2. Calculation: changing a target
+
+**Hint 1.** Use source labels 0,1,1,1 and change second a label to 0.
+
+**Hint 2.** Row 2 encoding is computed before its update.
+
+**Worked solution.** Encodings become .5,.25,.5,1/6. Row 2 is unaffected by its own label; final a changes because its prefix changed.
+
+### 3. Engineering: temporal data
+
+**Hint 1.** Suppose a raw category is assigned after the predicted outcome.
+
+**Hint 2.** Ordered target statistics cannot change feature availability.
+
+**Worked solution.** Exclude post-outcome category or reconstruct its as-of-time value. Use time-respecting splits and train-only maps. Compare native and one-hot pipelines under identical allowed features; evaluate unknown categories and drift separately.
+
+## Quiz with answer explanations
+Does ordered category handling automatically prevent future timestamps from leaking into raw features?
+
+A: Yes
+
+B: No
+
+Answer: B. It addresses particular within-training self-information paths, not arbitrary feature provenance or invalid splitting.
+
+## Real-world mini-project
+Fit genuine CatBoost with a clearly constructed Iris measurement category, comparing native handling with an external one-hot baseline on shared folds. Keep all target-derived processing inside training and report feature-generation provenance. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does ordered category handling automatically prevent future timestamps from leaking into raw features? Answer: It addresses particular within-training self-information paths, not arbitrary feature provenance or invalid splitting. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+CatBoost combines boosted trees with categorical-feature processing and ordered-learning techniques. Ordered target statistics and ordered boosting address different self-information paths; neither excuses external data leakage. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Compute training prefix from preceding allowed labels, update afterward, freeze maps for unseen rows, distinguish ordered gradient history from encoding, and validate native handling with honest splits.
+
+## Further reading
+- [Primary documentation](https://catboost.ai/docs/en/concepts/algorithm-main-stages)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Runtime boundary: Optional native/framework environment: catboost. Retained as a labelled optional demonstration, not a portable core execution claim.
+
+```python optional-runtime
+import numpy as np
+import pandas as pd
+from sklearn.datasets import load_iris
+from catboost import CatBoostClassifier
+X, y = load_iris(return_X_y=True)
+frame = pd.DataFrame(X,columns=['f0','f1','f2','f3'])
+frame['size_bin'] = np.where(X[:,0]>5.5,'long','short')
+model = CatBoostClassifier(iterations=12,depth=3,learning_rate=.1,loss_function='MultiClass',boosting_type='Ordered',grow_policy='SymmetricTree',one_hot_max_size=1,random_seed=7,thread_count=1,verbose=False,allow_writing_files=False)
+model.fit(frame,y,cat_features=['size_bin'])
+np.testing.assert_allclose(model.predict_proba(frame.iloc[:10]).sum(axis=1),1.)
+```

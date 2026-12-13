@@ -4,151 +4,317 @@ title: "Logging"
 status: published
 ---
 
-# Logging
-
-## Introduction
-Logging records operational events with severity and context. It allows a caller to choose destinations and verbosity without replacing every diagnostic statement in library code.
-
-## Learning objectives
-- `python-logging-apply`: apply logging to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `python-modules-and-packages`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Logging
 
-## Why the concept exists
-Record row counts, schema validation failures and experiment identifiers without exposing dataset contents. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+## Why logging matters
 
-## Real-world motivation
-Record row counts, schema validation failures and experiment identifiers without exposing dataset contents.
+Your feature pipeline ran overnight. It returned a model but you have no idea whether the training rows were rejected, the checkpoint was saved, or the validation phase ran. A print statement can show an answer while you work locally. Logging creates a stream of events that can be filtered, routed, formatted, and reviewed later. It is part of designing observable software, not a replacement for testing or for numerical metrics.
 
-## Intuitive explanation
-A logger emits an event, a level gate decides whether it matters, and a handler sends it to a destination.
+By the end of this lesson you can choose severity levels, understand logger and handler filters, configure logging at an application entry point, preserve exception context, and capture events in tests without exposing private data. You need the basics of modules and exceptions.
 
-## Detailed theory
-Get a named logger with logging.getLogger(__name__) in reusable modules. DEBUG, INFO, WARNING, ERROR and CRITICAL indicate increasing severity, not success percentages. A logger and its handlers can each filter records by level. Records may propagate to ancestor loggers, so installing duplicate handlers at multiple levels can duplicate output. Configure handlers at the application entry point rather than on import in each module. Parameterized messages such as logger.info("rows=%s", count) defer formatting until needed; avoid constructing expensive diagnostic values unless enabled. logger.exception inside an except block includes traceback information and should describe a failure that matters. Never log credentials, private rows or access tokens merely to aid debugging. Structured fields require a chosen formatter or logging system; an arbitrary dictionary message is not automatically a stable JSON event schema.
-
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: With an INFO threshold, one DEBUG event and one INFO event produce one emitted record. Raising a handler threshold can suppress a record even if the logger allowed it.
-
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
-
-## Step-by-step derivation
-With an INFO threshold, one DEBUG event and one INFO event produce one emitted record. Raising a handler threshold can suppress a record even if the logger allowed it. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Solved numerical example
-With an INFO threshold, one DEBUG event and one INFO event produce one emitted record. Raising a handler threshold can suppress a record even if the logger allowed it.
-
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
-
-```python
-import io, logging
-stream = io.StringIO()
-logger = logging.getLogger("lesson.pipeline")
-logger.handlers.clear(); logger.propagate = False
-logger.setLevel(logging.INFO)
-handler = logging.StreamHandler(stream)
-handler.setFormatter(logging.Formatter("%(levelname)s:%(message)s"))
-logger.addHandler(handler)
-logger.debug("hidden")
-logger.info("rows=%s", 3)
-assert stream.getvalue() == "INFO:rows=3\n"
-logger.removeHandler(handler); handler.close()
-```
-
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-print is suitable for an intentional CLI result. Logging is appropriate for configurable diagnostics; metrics summarize repeated events numerically. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
-```python
-import io, logging
-stream = io.StringIO()
-logger = logging.getLogger("lesson.error")
-logger.handlers.clear(); logger.propagate = False
-logger.setLevel(logging.ERROR)
-handler = logging.StreamHandler(stream); logger.addHandler(handler)
-try: int("invalid")
-except ValueError: logger.exception("configuration failed")
-assert "configuration failed" in stream.getvalue()
-assert "ValueError" in stream.getvalue()
-logger.removeHandler(handler); handler.close()
-```
-
-## Output interpretation
-INFO:rows=3 is captured with one newline; DEBUG is filtered. The second block captures a traceback containing ValueError without relying on an exact platform-dependent filename.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
+## Mental model: one event travels through a pipeline
 
 ```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
+code -> named logger -> severity / filter check -> LogRecord
+                              | rejected                 |
+                              v                          v
+                           nothing                eligible handlers
+                                                /         |        \
+                                             console    file   collector
 ```
+
+A `LogRecord` carries a message template, arguments, severity, logger name, timestamp, and other context. A formatter turns a record into text for a handler. A handler sends the result somewhere, for example a console stream or a managed file. Logger and handler thresholds are distinct: a record may pass the logger but be rejected by a particular handler. In the common hierarchy, `training.features` propagates to handlers attached to its ancestors unless propagation is disabled. Ancestor logger thresholds are not reapplied during propagation; the ancestor handlers' thresholds still matter. Attach one suitable handler per destination, rather than adding one every time a function runs.
+
+| Severity | Typical meaning in an ML application |
+|---|---|
+| DEBUG | Detailed diagnostic information, e.g. a non-sensitive shape |
+| INFO | Ordinary lifecycle event, e.g. training started |
+| WARNING | Recoverable concern, e.g. optional column unavailable |
+| ERROR | An operation failed; investigation or handling required |
+| CRITICAL | Severe failure threatening continued operation |
+
+Severity is not a measure of model accuracy or a replacement for explicit failure handling. A warning does not necessarily mean training should stop; an error log does not automatically raise an exception.
+
+## Follow a record through a controlled stream
+
+This exercise uses an in-memory stream so you can see precisely which messages were emitted. It does not write to your terminal's normal error stream or create a persistent log file. A real `StreamHandler()` uses standard error by default.
+
+### Filter events at two levels
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import io
+import logging
+
+stream = io.StringIO()
+logger = logging.getLogger("academy.training")
+logger.setLevel(logging.INFO)
+logger.propagate = False
+handler = logging.StreamHandler(stream)
+handler.setLevel(logging.INFO)
+handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+logger.addHandler(handler)
+try:
+    logger.debug("feature detail")
+    logger.info("rows=%s", 3)
+    handler.setLevel(logging.WARNING)
+    logger.info("this is filtered by handler")
+    logger.warning("missing=%s", 1)
+    print(stream.getvalue(), end="")
+finally:
+    logger.removeHandler(handler)
+    handler.close()
+```
+
+**Expected stdout:**
+
+```text
+INFO:academy.training:rows=3
+WARNING:academy.training:missing=1
+```
+
+StringIO stores the output for inspection. At first DEBUG fails the logger threshold; INFO passes both. After the handler changes to WARNING, the logger still accepts INFO but its handler rejects it. The last warning passes both. The percent-s formatting is deferred until a handler formats the record, unlike an already-evaluated f-string. The finally block avoids accumulating handlers in a long-lived process.
+
+### Configure once, not inside every library function
+
+A reusable module should typically use `logger = logging.getLogger(__name__)` and issue events without calling `basicConfig` or adding handlers. The application owns the policy. At an application entry point, `logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")` configures the root logger if it does not already have handlers. An interactive notebook may have configured logging already; a repeated basic configuration may then have no effect. Do not force-reset somebody else's handlers in shared code.
+
+The hierarchy uses dot-separated names: `pipeline.ingest` can propagate to `pipeline` and the root. If two handlers on that path both write to the console, duplicate messages are possible. To route an isolated logger to a dedicated handler, disable propagation intentionally; otherwise let the application root handle it.
+
+## Diagnose errors without hiding them
+
+Use `logger.exception` inside the handler of an exception to include its traceback. Decide whether to re-raise, translate, or recover based on the operation's contract, not on the presence of a log. The following controlled lab prints only stable facts about the captured traceback; filenames and line numbers differ across runtimes.
+
+### Capture an exception and preserve the failure
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import io
+import logging
+
+stream = io.StringIO()
+log = logging.getLogger("academy.parse")
+log.setLevel(logging.ERROR)
+log.propagate = False
+handler = logging.StreamHandler(stream)
+log.addHandler(handler)
+
+def parse_count(text):
+    try:
+        return int(text)
+    except ValueError:
+        log.exception("count conversion failed")
+        raise
+
+try:
+    try:
+        parse_count("invalid")
+    except ValueError:
+        print("caller received ValueError")
+    output = stream.getvalue()
+    print("message present:", "count conversion failed" in output)
+    print("traceback present:", "ValueError" in output)
+finally:
+    log.removeHandler(handler)
+    handler.close()
+```
+
+**Expected stdout:**
+
+```text
+caller received ValueError
+message present: True
+traceback present: True
+```
+
+The conversion is deliberately invalid. The error is handled only for the purpose of logging, then re-raised. The calling boundary receives it and can decide what to do. The test looks for the error category and message rather than an environment-specific traceback path. In a real pipeline, avoid recording raw user values in an exception or log message if they might be sensitive.
+
+## Design useful, safe events
+
+A stable event should answer what happened, where, and to which permitted run identifier. Prefer fields such as run ID, stage, non-sensitive row count, error class, duration, and version. Use a documented scheme for UTC timestamps and correlation identifiers; never place credentials, access tokens, private examples, or personal information in diagnostic logs. If a traceback can expose raw data through exception messages, configure an appropriate redaction and review policy.
+
+A log line containing `rows=400` is an event, whereas a metric is an aggregated numerical observation that can be plotted over time. Traces describe linked operations and their timing. Use them together where appropriate. The following is an offline example of a structured JSON log payload, not an integration with a cloud collector.
+
+### Emit an explicit JSON event
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import json
+import logging
+import io
+
+stream = io.StringIO()
+log = logging.getLogger("academy.event")
+log.setLevel(logging.INFO)
+log.propagate = False
+handler = logging.StreamHandler(stream)
+log.addHandler(handler)
+try:
+    event = {"event": "ingest_complete", "run_id": "demo-01", "rows": 120}
+    log.info("%s", json.dumps(event, sort_keys=True))
+    decoded = json.loads(stream.getvalue())
+    print(decoded["event"], decoded["rows"])
+finally:
+    log.removeHandler(handler)
+    handler.close()
+```
+
+**Expected stdout:**
+
+```text
+ingest_complete 120
+```
+
+We choose an explicit JSON encoding and a formatter that emits only the message. The decoder demonstrates that the event has the agreed fields. Merely logging a Python dictionary with its default representation is not a reliable JSON contract. A real structured formatter may add timestamp and severity fields.
+
+## Practice with complete solutions
+
+### 1. Predict the visible records
+
+A logger is set to DEBUG, its console handler to WARNING, and its file handler to INFO. It receives DEBUG, INFO, WARNING, and ERROR. Which destinations receive each record?
+
+**Solution.** All four pass the logger. DEBUG reaches neither handler; INFO reaches only the file handler; WARNING and ERROR reach both. The console has two records and the file has three. This assumes no additional filters, propagation, or disabled logger.
+
+### 2. Stop duplicate logging
+
+A function creates a new `StreamHandler` each time it is called. After three calls, messages appear three times. Explain the problem and fix it.
+
+**Solution.** Named loggers are reused within the process. The function accumulated handlers. Configure the handler once at the application entry point. Keep the function's `getLogger(__name__)` and message calls; do not add handlers there. If creating temporary test handlers, remove and close only the handlers your test owns.
+
+### 3. Validate a warning-only event stream
+
+Modify the first lab to capture exactly a WARNING record about a missing schema field. Include INFO and DEBUG calls that must not appear. Do not include the field's private value.
+
+### Worked warning-only solution
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import io
+import logging
+
+output = io.StringIO()
+log = logging.getLogger("academy.warning_test")
+log.setLevel(logging.WARNING)
+log.propagate = False
+handler = logging.StreamHandler(output)
+log.addHandler(handler)
+try:
+    log.debug("scan")
+    log.info("rows=2")
+    log.warning("check schema")
+    print(output.getvalue().strip())
+finally:
+    log.removeHandler(handler)
+    handler.close()
+```
+
+**Expected stdout:**
+
+```text
+check schema
+```
+
+The warning is the only allowed record, so the buffer contains exactly the message plus its terminating newline. A unit test could assert this string. No real external service or dataset is needed.
+
+### 4. ML design challenge: instrument a training job
+
+Plan events for a three-stage ingestion, fit, and evaluation job. Include one recoverable and one fatal condition.
+
+**Worked design.** Emit INFO when ingestion starts and completes with counts; WARNING for a documented optional-feature fallback; INFO for fit start and artifact version on completion; INFO for evaluation completion with split and metric names; ERROR with safe exception context if a required schema is invalid, then fail the run rather than returning a fake score. Store numerical metrics separately, and ensure a run cannot report success after a fatal error. Tests should check normal path, fallback, failure propagation, and absence of sensitive values.
+
+## Interview and revision
+
+- Why can a logger allow a record but a destination omit it? The handler can impose a higher threshold or its own filters.
+- Why is `logger.info("rows=%s", count)` preferable to eagerly formatting expensive messages? Formatting can be deferred when the event is filtered. Argument expressions themselves still evaluate normally.
+- Does logging an exception fix it? No. Recovery and propagation are separate decisions.
+- What do you configure in a reusable library? Usually only its named logger and events; the application owns destination and formatting policy.
+
+**Review checklist:** one configuration boundary, useful event names, intentional severity, no sensitive fields, no accidental duplicate handlers, and an explicit exception policy.
+
+References: [Python logging tutorial](https://docs.python.org/3/howto/logging.html), [Logging cookbook](https://docs.python.org/3/howto/logging-cookbook.html), [logging API](https://docs.python.org/3/library/logging.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-logging-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
 
 With an INFO threshold, one DEBUG event and one INFO event produce one emitted record. Raising a handler threshold can suppress a record even if the logger allowed it. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Practical implications
-Record row counts, schema validation failures and experiment identifiers without exposing dataset contents. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
+### Solved numerical example
 
-## Assumptions
+With an INFO threshold, one DEBUG event and one INFO event produce one emitted record. Raising a handler threshold can suppress a record even if the logger allowed it.
+
+### Guided teaching lab
+
+At level INFO, the DEBUG message hidden is excluded. The INFO call supplies rows=%s and argument three; the formatter produces INFO:rows=3 followed by a newline. Removing and closing the handler releases this example’s configured destination.
+
+### Assumptions
+
 The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
 
-## Advantages
-A logger emits an event, a level gate decides whether it matters, and a handler sends it to a destination. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
+## Retained executable regression lab
 
-## Limitations
-Logging can block or consume storage. A log line does not guarantee durable delivery, and operational traces do not replace tests.
-
-## Common mistakes
-Do not attach a new handler on every call. Avoid logging secret data, swallowing exceptions after logging, or asserting exact traceback paths across machines.
-
-## Comparison with alternatives
-print is suitable for an intentional CLI result. Logging is appropriate for configurable diagnostics; metrics summarize repeated events numerically.
-
-## Coding exercises
-Create an isolated warning logger and verify that an info event is excluded.
-
-Answer: Set the logger threshold, disable propagation and clean up the handler after the assertion.
-
-Run this worked solution and then change one boundary input:
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import io, logging
-s = io.StringIO(); log = logging.getLogger("lesson.warning")
-log.handlers.clear(); log.propagate = False; log.setLevel(logging.WARNING)
-h = logging.StreamHandler(s); log.addHandler(h)
-log.info("skip"); log.warning("check schema")
-assert s.getvalue().strip() == "check schema"
-log.removeHandler(h); h.close()
+stream = io.StringIO()
+logger = logging.getLogger('lesson.pipeline')
+logger.handlers.clear()
+logger.propagate = False
+logger.setLevel(logging.INFO)
+handler = logging.StreamHandler(stream)
+handler.setFormatter(logging.Formatter('%(levelname)s:%(message)s'))
+logger.addHandler(handler)
+logger.debug('hidden')
+logger.info('rows=%s', 3)
+assert stream.getvalue() == 'INFO:rows=3\n'
+logger.removeHandler(handler)
+handler.close()
 ```
 
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: With an INFO threshold, one DEBUG event and one INFO event produce one emitted record. Raising a handler threshold can suppress a record even if the logger allowed it.
+```python
+import io, logging
+stream = io.StringIO()
+logger = logging.getLogger('lesson.error')
+logger.handlers.clear()
+logger.propagate = False
+logger.setLevel(logging.ERROR)
+handler = logging.StreamHandler(stream)
+logger.addHandler(handler)
+try:
+    int('invalid')
+except ValueError:
+    logger.exception('configuration failed')
+assert 'configuration failed' in stream.getvalue()
+assert 'ValueError' in stream.getvalue()
+logger.removeHandler(handler)
+handler.close()
+```
 
-Answer: With an INFO threshold, one DEBUG event and one INFO event produce one emitted record. Raising a handler threshold can suppress a record even if the logger allowed it. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Where should a reusable library normally configure application-wide handlers? A: on every import; B: in the calling applicationâ€™s configuration.
-
-Answer B. Library-level global configuration can override the host application and duplicate records.
-
-## Real-world mini-project
-Record row counts, schema validation failures and experiment identifiers without exposing dataset contents. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not attach a new handler on every call. Avoid logging secret data, swallowing exceptions after logging, or asserting exact traceback paths across machines. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Logging records operational events with severity and context. It allows a caller to choose destinations and verbosity without replacing every diagnostic statement in library code. Remember the checked outcome: INFO:rows=3 is captured with one newline; DEBUG is filtered. The second block captures a traceback containing ValueError without relying on an exact platform-dependent filename. The main caution is: Logging can block or consume storage. A log line does not guarantee durable delivery, and operational traces do not replace tests.
-
-## Further reading
-- [Python logging HOWTO](https://docs.python.org/3.12/howto/logging.html).
+```python
+import io, logging
+s = io.StringIO()
+log = logging.getLogger('lesson.warning')
+log.handlers.clear()
+log.propagate = False
+log.setLevel(logging.WARNING)
+h = logging.StreamHandler(s)
+log.addHandler(h)
+log.info('skip')
+log.warning('check schema')
+assert s.getvalue().strip() == 'check schema'
+log.removeHandler(h)
+h.close()
+```

@@ -4,57 +4,314 @@ title: "Features, labels, parameters and hyperparameters"
 status: published
 ---
 
-# Features, labels, parameters and hyperparameters
-
-## Introduction
-
-Features are information supplied for prediction, labels define desired outputs, parameters are learned during fitting, and hyperparameters configure the fitting procedure or model family. Their roles depend on the level of optimization being discussed.
-
-## Learning objectives
-
-- `ml-foundations-features-labels-parameters-and-hyperparameters-apply`: separate data roles from fitted quantities and derive a one-feature least-squares parameter
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `ml-foundations-supervised-learning`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Features, labels, parameters and hyperparameters
 
-## Why the concept exists
+## 1. Know which part of the system each number belongs to
 
-Confusing these categories leads to leakage, invalid tuning and poorly reproducible models. Every data-dependent choice belongs somewhere in the training and evaluation process.
+A model predicts petal width from three other flower measurements. The input columns are features, the width is a label, the fitted weights are parameters, and a specified regularization strength is a hyperparameter. A scaler fitted before regression also learns means and scale factors. If we confuse these roles, we may accidentally put target information into an input or use held-out examples to choose a model configuration.
 
-## Real-world motivation
+**Learning objectives:** identify input, target, fitted state and fitting configuration; derive an ordinary and ridge-regularized scalar coefficient; explain the nested fitting/selection loops; inspect a professional pipeline and detect feature-order, scaling and target-timing bugs.
 
-A ridge model learns coefficients and possibly an intercept, while a regularization strength is selected through validation. A scaler learns means and scales as fitted state even though it is not the final predictor.
+## 2. Data roles and model state
 
-## Intuitive explanation
+Let $X\in\mathbb R^{n\times d}$ be a feature matrix with $n$ rows and $d$ input features per row. In a single-output supervised task, $y\in\mathbb R^n$ for a numerical target or a sequence of $n$ categorical labels. The model consumes row $x_i$ and aims to predict $y_i$. At inference, the true label is generally unknown. The prediction timestamp determines which features can be used. For forecasting, a field written after the forecast time cannot be a legitimate input even if it exists in historical records.
 
-Features and labels are the examples; parameters are what fitting writes into the model; hyperparameters describe the fitting recipe. Validation can choose the recipe but is then part of development.
+| Object | Role | Example |
+| --- | --- | --- |
+| Feature | Information provided at prediction time | Petal length (cm) |
+| Label / target | What the model should predict | Petal width (cm) |
+| Fitted parameter/state | Quantity determined by the inner fitting process | Weight, intercept, tree split, scaler mean, learned vocabulary |
+| Hyperparameter | Configuration of a fitting procedure or model family | Ridge strength, tree maximum depth, learning rate |
+| Metadata / schema | Meaning and structure of data | Column name, unit, valid range, class order |
 
-## Detailed theory
+The distinction is relative to a particular fitting process. If an outer search algorithm selects a regularization value, it is a hyperparameter of the inner model and a variable of the outer selection problem. Some models store training examples rather than a compact weight vector. Preprocessing learned from data is still fitted state, even if the user does not call it a model. Metadata may be specified rather than learned, but is essential for correct inference.
 
-A parameter is not necessarily a user-facing setting. Preprocessing statistics, selected vocabulary and learned components are also fitted quantities. Hyperparameters may themselves be optimized by a search algorithm, but remain outside the inner estimator’s fitting objective. Test data must not configure either level. A label becomes leakage if copied into a feature unavailable at prediction time.
+## 3. Derive a learned coefficient
 
-## Mathematical formulation
+Consider a deliberately simple regression with one numeric feature and no intercept. A prediction is $\hat y=wx$, with fitted scalar coefficient $w$. For aligned pairs $(x_i,y_i)$, $i=1,\ldots,n$, use the sum of squared errors (SSE):
 
-For no-intercept regression, $\hat w=\arg\min_w\sum_i(y_i-wx_i)^2=\sum_ix_iy_i/\sum_ix_i^2$ when the denominator is positive. Ridge adds $\alpha w^2$, giving denominator $\sum_ix_i^2+\alpha$.
+$$
+J(w)=\sum_i(y_i-wx_i)^2.
+$$
 
-## Explanation of every symbol
+Expand:
 
-$x_i$ is a scalar feature, $y_i$ a target, w a fitted coefficient, n the number of pairs, the hat an estimated value and $\alpha$ a nonnegative regularization hyperparameter. The formula intentionally excludes an intercept.
+$$
+J(w)=\sum_i y_i^2-2w\sum_i x_iy_i+w^2\sum_i x_i^2.
+$$
 
-## Step-by-step derivation
+Differentiate with respect to the parameter $w$:
+
+$$
+J'(w)=-2\sum_i x_iy_i+2w\sum_i x_i^2.
+$$
+
+Set to zero and rearrange:
+
+$$
+w\sum_i x_i^2=\sum_i x_iy_i.
+$$
+
+If $\sum_i x_i^2>0$, divide and obtain
+
+$$
+\boxed{\hat w=\frac{\sum_i x_iy_i}{\sum_i x_i^2}.}
+$$
+
+The second derivative is $2\sum_i x_i^2>0$, giving a unique minimum. If every $x_i=0$, the loss is constant in $w$ and the unregularized slope is unidentified. This no-intercept model is not general linear regression; an intercept changes the equations and can represent offsets.
+
+### 3.1 Ridge changes the objective, not the input data
+
+Ridge regularization penalizes squared coefficient magnitude. With a nonnegative hyperparameter $\alpha$, define the SSE-convention objective
+
+$$
+J_\alpha(w)=\sum_i(y_i-wx_i)^2+\alpha w^2.
+$$
+
+The extra derivative is $2\alpha w$. Thus
+
+$$
+-2\sum_i x_iy_i+2w\sum_i x_i^2+2\alpha w=0,
+$$
+
+$$
+w(\sum_i x_i^2+\alpha)=\sum_i x_iy_i,
+$$
+
+$$
+\boxed{\hat w_\alpha=\frac{\sum_i x_iy_i}{\sum_i x_i^2+\alpha}.}
+$$
+
+The denominator must be positive. For positive $\alpha$ it is positive even if all inputs are zero, then the solution is uniquely zero. For fixed data and nonzero numerator, increasing $\alpha$ reduces coefficient magnitude. If the loss were *mean* squared error plus $\lambda w^2$, the corresponding SSE penalty would be $\alpha=n\lambda$; regularization values are not directly comparable across conventions. Feature units also affect how a coefficient penalty behaves, motivating appropriate scaling. The formula uses no intercept and cannot be blindly reused for an unpenalized intercept without centering.
+
+For features $(1,2)$ and labels $(2,4)$, numerator is $1(2)+2(4)=10$, denominator $1^2+2^2=5$. Without ridge, $\hat w=10/5=2$. At $\alpha=5$, $\hat w_5=10/(5+5)=1$; predictions become 1 and 2. Their SSE is $(2-1)^2+(4-2)^2=5$, and penalty is $5(1)^2=5$, total 10. Keeping $w=2$ would give SSE zero but penalty $5(4)=20$. So ridge intentionally accepts training error to favor a smaller weight under its chosen objective. Whether that improves test predictions must be evaluated.
+
+**Purpose and requirements.** Native Python; calculate scalar ridge coefficients and intentionally test an unidentified slope.
+
+```python
+def fit_slope(x,y,alpha=0.):
+    if not x or len(x)!=len(y) or alpha<0:
+        raise ValueError("Need aligned pairs and nonnegative alpha")
+    numerator=sum(a*b for a,b in zip(x,y))
+    denominator=sum(a*a for a in x)+alpha
+    if denominator==0:
+        raise ValueError("Slope is not identified")
+    return numerator/denominator
+for alpha in (0,1,5):
+    print(f"alpha={alpha}: weight={fit_slope([1,2],[2,4],alpha):.6f}")
+try:
+    fit_slope([0,0],[2,4])
+except ValueError:
+    print("Unidentified slope rejected")
+print("Penalized zero-feature slope:",fit_slope([0,0],[2,4],5))
+```
+
+**Expected printed output**
+
+```text
+alpha=0: weight=2.000000
+alpha=1: weight=1.666667
+alpha=5: weight=1.000000
+Unidentified slope rejected
+Penalized zero-feature slope: 0.0
+```
+
+The denominator combines the feature-square sum and configured penalty. Reject zero denominator rather than returning an arbitrary fit. The function assumes finite numeric values and an intercept fixed at zero.
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; show the exact coefficient path and unpenalized training error across alpha settings.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+x=np.array([1.,2.]); y=np.array([2.,4.])
+a=np.linspace(0,20,201)
+w=(x@y)/(x@x+a)
+sse=((y[None,:]-w[:,None]*x[None,:])**2).sum(axis=1)
+fig,ax=plt.subplots(1,2,figsize=(8,3.5))
+ax[0].plot(a,w); ax[0].set(xlabel="alpha",ylabel="Fitted slope",title="Parameter shrinkage")
+ax[1].plot(a,sse); ax[1].set(xlabel="alpha",ylabel="Training SSE",title="Training fit trade-off")
+fig.tight_layout()
+print(f"At alpha 5: slope={w[50]:.1f}, SSE={sse[50]:.1f}")
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+At alpha 5: slope=1.0, SSE=5.0
+```
+
+The grid has spacing 0.1, so index 50 is alpha 5. Each slope represents a different fitted model on identical training data. The right panel shows training SSE only, not the penalized objective or test error.
+
+## 4. Inner fitting and outer selection
+
+```text
+Configuration alpha = candidate value
+             |
+Training X,y |----> fit scaler and model ----> fitted means, weights, intercept
+             |                                      |
+             +------------------ validation X,y ---> score
+                                                     |
+Repeat for candidates <------------------------------+
+Choose configuration using validation, freeze or refit on allowed development data
+                                  |
+                                  v
+                    final untouched test evaluation
+```
+
+At the inner level, training features and targets determine parameters conditional on the configuration. At the outer level, validation scores compare configurations. A grid search or automated optimization makes the outer process systematic, but still consumes validation information. Extensive searches may overfit validation noise. A final test set must not configure either level. Cross-validation can help choose configurations within development data; transformations must be fitted separately inside each training fold.
+
+## 5. Professional pipeline: inspect learned versus configured quantities
+
+**Purpose and requirements.** Optional scikit-learn; demonstrate inner fit and validation-only outer selection for a measured-data regression.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import Ridge
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import mean_squared_error
+X,classes=load_iris(return_X_y=True)
+dev,test=train_test_split(np.arange(len(X)),test_size=.2,random_state=7,stratify=classes)
+tr,val=train_test_split(dev,test_size=.25,random_state=8,stratify=classes[dev])
+results=[]
+for alpha in (.1,2.,20.):
+    pipe=make_pipeline(StandardScaler(),Ridge(alpha=alpha)).fit(X[tr,:3],X[tr,3])
+    loss=mean_squared_error(X[val,3],pipe.predict(X[val,:3]))
+    results.append((loss,alpha,pipe))
+    print(f"alpha={alpha:g}: validation MSE={loss:.4f}")
+_,chosen,model=min(results,key=lambda r:(r[0],r[1]))
+print("Chosen alpha:",chosen)
+print("Coefficient shape:",model[-1].coef_.shape)
+print("Scaler means match training:",bool(np.allclose(model[0].mean_,X[tr,:3].mean(axis=0))))
+print("Untouched test rows:",len(test))
+```
+
+**Expected printed output**
+
+```text
+alpha=0.1: validation MSE=0.0318
+alpha=2: validation MSE=0.0345
+alpha=20: validation MSE=0.0554
+Chosen alpha: 0.1
+Coefficient shape: (3,)
+Scaler means match training: True
+Untouched test rows: 30
+```
+
+Stratification by species is an illustrative way to preserve flower composition in this split; species is not an input or target for the regression. Each candidate pipeline fits a new scaler on training rows. The test indices are created but never scored. The selected model is still fitted only on the training subset.
+
+The input schema is three flower measurements in their original order, output petal width in cm. The pipeline fits a `StandardScaler` on training rows, followed by ridge with an intercept. The learned scaler means and regression coefficients are fitted state, while alpha is a configured value. The code tests three alphas using only validation data; it does not score the untouched test set. A separate lesson covers a complete final test protocol. It retains the validation-selected candidate, with a predefined tie break favoring the smaller alpha. Actual performance and selected settings depend on the split and objective.
+
+To deploy this pipeline, store the fitted scaler and estimator together, feature names/order, units, target semantics, package versions, training-data and split identifiers, configuration, and an artifact hash. A fitted coefficient vector applies to a specific feature ordering and transform. If column order changes but shape is unchanged, numerical code can succeed while predictions are wrong. Avoid fitting a fresh scaler on inference data or using statistics from the entire dataset before splitting.
+
+## 6. Model features are not arbitrary convenient columns
+
+A feature can be raw, derived or learned. Derivation must respect prediction time and evaluation boundaries. For example, an order's past 30-day customer purchase total could be legitimate if computed only using events before order time; the customer's total including future transactions is leakage. One-hot vocabularies and imputation statistics are fitted from training, then frozen for validation and inference. Labels can be noisy or proxy the real objective, which affects what a fitted model learns. Hyperparameter choice does not fix an invalid label or unavailable feature.
+
+## 7. Exercises with solutions
+
+### A. Identify roles
+
+A random forest has 100 trees; splits and leaf predictions are fitted; a column is delivery distance; target is delivery time. **Solution:** number of trees is a configuration hyperparameter, fitted splits/leaves are parameters/state, distance is a feature, time is the label. A seed is part of reproducibility configuration, not necessarily a useful parameter to optimize against scores.
+
+### B. Calculate a ridge weight
+
+Use original features $(1,2)$, labels $(2,4)$ and alpha 1. **Solution:** numerator 10; denominator $5+1=6$; weight $10/6=5/3\approx1.666667$. Larger alpha shrinks magnitude under this objective. Do not infer that this must improve holdout error.
+
+### C. Zero feature column
+
+Features are $(0,0)$ and targets $(2,4)$. **Solution:** numerator and feature-square sum are both zero. Without ridge, any slope yields predictions 0 and SSE 20, so the slope is unidentified. With alpha 5, the unique minimizer is 0 because only the penalty changes with the slope. Adding an intercept could learn a mean of 3 but is a different model.
+
+### D. Debug feature-order mismatch
+
+A model trained with weights $(2,5)$ expects features `(distance, traffic)`. A sample has values `(3,1)`. **Solution:** correct dot product $2(3)+5(1)=11$. If the values arrive as `(1,3)`, result becomes $2+15=17$. Shape checks alone cannot detect a column permutation. Enforce named schema/order and unit conversions in the serving pipeline.
+
+**Purpose and requirements.** Native Python; demonstrate why feature names and order must be enforced.
+
+```python
+weights=[2,5]
+row={"traffic":1,"distance":3}
+order=["distance","traffic"]
+correct=sum(w*row[name] for w,name in zip(weights,order))
+wrong=sum(w*v for w,v in zip(weights,row.values()))
+print("Named order prediction:",correct)
+print("Insertion order prediction:",wrong)
+```
+
+**Expected printed output**
+
+```text
+Named order prediction: 11
+Insertion order prediction: 17
+```
+
+The dictionary is deliberately inserted in the reverse of training order. Construct the vector by stored schema names rather than arbitrary insertion order. A production validator should also reject missing, duplicate or unexpected fields according to the contract.
+
+### E. Detect leakage
+
+A pipeline standardizes all 150 observations, then splits 120 train and 30 test. **Solution:** the scaler's means and scales contain information from test inputs. Split first and fit the entire pipeline inside training. A nominally unsupervised transform can still contaminate inductive evaluation.
+
+### F. Interview question
+
+Can a hyperparameter be learned? **Solution:** yes in the sense of an outer optimization procedure choosing a setting from validation or other allowed development information. Within the inner training objective, it configures that procedure. Its role is relative, and the outer choice still requires independent evaluation. Do not repeatedly tune using the final test set.
+
+## 8. Revision and references
+
+Features are available inputs; labels define target semantics; parameters are learned inside a fitting procedure; hyperparameters configure it. Ridge adds a coefficient penalty and changes the fitted optimum without changing the data. Keep preprocessing fitted state and schema with the model. All fitting and selection must respect evaluation boundaries.
+
+- [scikit-learn Ridge API](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.Ridge.html)
+- [scikit-learn pipelines and composite estimators](https://scikit-learn.org/stable/modules/compose.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `ml-foundations-features-labels-parameters-and-hyperparameters-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
 
 Expand the objective into $\sum_i y_i^2-2w\sum_i x_iy_i+w^2\sum_i x_i^2$. Differentiating gives $-2\sum_i x_iy_i+2w\sum_i x_i^2$. Set it to zero and divide by the positive feature-square sum. Adding the ridge penalty adds $2\alpha w$ to the derivative, increasing the denominator. The data fit w; an external validation procedure chooses alpha. Including an intercept changes the equations and centering treatment.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** The objective sums squared residuals and adds ridge penalty alpha times squared slope; no intercept is fitted.
+
+$$J(w)=\sum_i(y_i-wx_i)^2+\alpha w^2$$
+
+**Step 2.** Differentiate data-fit and penalty terms with respect to w.
+
+$$J\prime(w)=-2\sum_i x_iy_i+2w\sum_i x_i^2+2\alpha w$$
+
+**Step 3.** Set the derivative to zero with a positive denominator.
+
+$$w=\frac{\sum_i x_iy_i}{\sum_i x_i^2+\alpha}=\frac{10}{5+\alpha}$$
+
+**Step 4.** The chosen hyperparameter changes the fitted parameter under this precise sum-loss convention.
+
+$$w_{\alpha=0}=2,\quad w_{\alpha=5}=1$$
+
+### Solved numerical example
 
 For features $(1,2)$ and labels $(2,4)$, the numerator is $2+8=10$ and denominator is $1+4=5$, so w is 2. With ridge alpha 5, w becomes 1. The labels and features have not changed; the training objective has.
 
-## Python implementation from scratch
+### Guided teaching lab
 
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+For x=[1,2], y=[2,4], x@y=10 and x@x=5. Unpenalized slope is two. Ridge alpha five adds five to the denominator, giving one. The observations stay the same; the fitted tradeoff changes.
+
+### Assumptions
+
+The scratch fit has a nonzero scalar feature-square sum and no intercept. Features and targets are paired correctly; the real pipeline’s statistical validity still depends on its data collection.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -66,14 +323,6 @@ ridge_w = numerator/(denominator+5.)
 assert w == 2. and ridge_w == 1.
 np.testing.assert_allclose(w*x, y)
 ```
-
-## NumPy implementation
-
-The NumPy scratch block makes the objective or update explicit. Check shapes before reducing across observations, preserve a separate feature axis, and compare a small hand-computed result before using a larger dataset. Vectorization is an implementation technique, not a different learning principle.
-
-## Professional library implementation
-
-The professional example uses the bundled, measured Iris dataset with fixed choices and no network download. It checks an implementation property rather than promising a predictive score. Dataset availability and deterministic computation do not establish representativeness or causal validity.
 
 ```python
 import numpy as np
@@ -87,69 +336,3 @@ assert model[-1].alpha == 2.
 assert model[-1].coef_.shape == (3,)
 np.testing.assert_allclose(model[0].mean_, X[:, :3].mean(axis=0))
 ```
-
-## Output interpretation
-
-The scratch parameters follow exact arithmetic. The library exposes alpha as configured state and coefficients and scaler means as fitted state. This example fits descriptively and does not perform or claim hyperparameter selection.
-
-## Visualization
-
-Draw an inner loop fitting parameters from training data and an outer loop selecting hyperparameters from validation scores. Keep the final test box outside both loops.
-
-## Practical implications
-
-Store feature names/order, transformation state, estimator parameters and hyperparameters with the artifact. Record units and which values are available when predictions are made. Treat preprocessing as part of the fitted model.
-
-## Assumptions
-
-The scratch fit has a nonzero scalar feature-square sum and no intercept. Features and targets are paired correctly; the real pipeline’s statistical validity still depends on its data collection.
-
-## Advantages
-
-Clear role separation makes experiments reproducible and catches target leakage. The scalar coefficient requires $O(n)$ work; general fitting complexity depends on estimator and feature count.
-
-## Limitations
-
-The parameter/hyperparameter distinction is relative to a procedure, not an immutable property of a number. Automated model selection can overfit validation data just as coefficients can overfit training data.
-
-## Common mistakes
-
-Do not assume preprocessing statistics are harmless constants. Do not repeatedly tune using final test scores. Do not allow target availability after the prediction time to redefine a valid feature.
-
-## Comparison with alternatives
-
-Model parameters are estimated within a fit; hyperparameters configure that fit. Metadata such as a feature’s unit is neither a learned coefficient nor a tuning setting, but is equally essential for correct use.
-
-## Coding exercises
-
-Add a zero-valued feature vector to the scratch solver. Answer: without ridge, the denominator is zero and the slope is unidentifiable; reject or specify a convention. With positive alpha, the unique penalized slope is zero.
-
-## Mathematical exercises
-
-Compute the ridge coefficient for the worked data at alpha 1. Answer: $10/(5+1)=5/3$. Larger alpha shrinks magnitude under this objective convention.
-
-## Quiz with answer explanations
-
-Are fitted scaler means learned state?
-
-A: Yes
-
-B: No, only final-model coefficients are learned
-
-Answer: A. They depend on training rows and must be frozen for evaluation and inference.
-
-## Real-world mini-project
-
-Audit an Iris pipeline artifact by listing raw feature schema, fitted scaler arrays, model coefficients and configured alpha. Specify how each item is reproduced without using held-out targets.
-
-## Interview questions
-
-Can a hyperparameter be learned? Answer: an outer procedure can select it, but that selection consumes validation information. Why preserve feature order? Answer: a correct coefficient vector applied to permuted columns produces wrong predictions.
-
-## Revision summary
-
-Track examples, fitted state and fitting configuration separately. All data-dependent choices must respect the evaluation boundary.
-
-## Further reading
-
-- [Scikit-learn user guide](https://scikit-learn.org/stable/user_guide.html)

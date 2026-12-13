@@ -1,0 +1,262 @@
+---
+id: eda-outliers-and-distribution-analysis
+title: "Outliers and distribution analysis"
+status: published
+---
+
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+
+# Outliers and distribution analysis
+
+An outlier is an observation that is unusual relative to some reference distribution or rule. It is not automatically a mistake. An extreme value may be a measurement error, a unit mismatch, a valid rare event or the very signal a model must detect. EDA should describe the distribution and investigate extremes before choosing a treatment.
+
+## Learning objectives
+
+- Compare center, spread and tail shape using mean, median, quantiles and robust scale.
+- Derive and apply the IQR fence and interpret z-scores and median absolute deviation.
+- Visualize extreme observations without hiding them and distinguish flags from validity rules.
+- Explain when log scales or train-only thresholds are appropriate and how to handle zero spread.
+
+Prerequisites: pandas, arrays and basic arithmetic. Examples use NumPy, pandas, SciPy and Matplotlib. Small synthetic fixtures illustrate exact calculations, not population inferences.
+
+## 1. Start with the raw distribution
+
+Consider sorted values [1,2,3,4,100]. The mean is $(1+2+3+4+100)/5=22$, whereas the median is the middle value, 3. The mean responds strongly to magnitude; the median responds to order. A single extreme observation moves the mean from 2.5 (if the first four are considered alone) to 22. The outlier may be a valid large measurement; removing it changes the analytical question.
+
+```text
+value:     1  2  3  4                            100
+           *  *  *  *                             *
+median:          3       mean: 22 (not drawn to scale)
+```
+
+Use histogram/ECDF, box plot and actual sample values. Report counts, missing values, minimum, median, quartiles and maximum. A histogram can hide clustered small values when a large observation stretches the scale. A log scale may make orders of magnitude visible for positive quantities, but it changes distances and interpretation.
+
+## 2. Interquartile range and conventional fences
+
+Let Q1 be the 25th percentile and Q3 the 75th percentile. The interquartile range $IQR=Q3-Q1$ measures the span between the quartiles. A conventional Tukey-style flagging rule is
+
+$$L=Q1-1.5 IQR,\qquad U=Q3+1.5 IQR.$$
+
+Flag values strictly below L or above U. With NumPy's linear quantile definition, the position for quantile q in sorted n values is $(n-1)q$ using zero-based indexing; interpolate between adjacent positions. Here n=5, Q1 position 1 gives 2, Q3 position 3 gives 4. IQR=2, L=-1 and U=7. Only 100 is flagged. Quartile conventions differ, especially for small samples; name the method. Fences are not the whisker endpoint itself: common boxplots extend whiskers to the most extreme observed nonflagged points.
+
+```python
+import numpy as np
+x = np.array([1.,2.,3.,4.,100.])
+q1,q3 = np.quantile(x,[.25,.75],method='linear')
+iqr = q3-q1
+low,high = q1-1.5*iqr,q3+1.5*iqr
+flag = (x<low)|(x>high)
+print('Quartiles:',[float(q1),float(q3)])
+print('IQR:',float(iqr),'fences:',[float(low),float(high)])
+print('Flagged:',x[flag].tolist())
+print('Mean:',float(x.mean()),'median:',float(np.median(x)))
+```
+
+Expected output:
+
+```text
+Quartiles: [2.0, 4.0]
+IQR: 2.0 fences: [-1.0, 7.0]
+Flagged: [100.0]
+Mean: 22.0 median: 3.0
+```
+
+A quantile rule assumes a reference distribution and convention; an extreme value is not automatically invalid. With a constant or highly discrete sample, IQR may be zero. A zero-width fence can flag every value differing from the quartiles. Treat it as a diagnostic condition and review the feature rather than applying a universal deletion rule.
+
+## 3. Z-scores and robust alternatives
+
+For values with reference mean $\mu$ and nonzero standard deviation $\sigma$, $z_i=(x_i-\mu)/\sigma$. In this fixture, population squared deviations are 441,400,361,324,6084, summing to 7610; variance $7610/5=1522$ and standard deviation about 39.013. The z-score of 100 is $(100-22)/\sqrt{1522}\approx1.999$. A |z|>3 threshold would not flag it. The extreme value inflates the mean and standard deviation, making its standardized distance less impressive. This is one reason robust methods matter.
+
+The median absolute deviation is $MAD=\mathrm{median}_i|x_i-\mathrm{median}(x)|$. Deviations from median 3 are [2,1,0,1,97]; sorted deviations [0,1,1,2,97] give MAD=1. For a normal reference distribution, the factor 0.67448975 (the 75th percentile of a standard normal) is used in a modified z-score $z_i^*=0.67448975(x_i-m)/MAD$ when MAD>0. For 100, it is about 65.4255. This is a robust relative distance, not a probability. If MAD=0, the formula is undefined; report zero spread and use domain rules or another justified scale.
+
+```python
+import numpy as np
+from scipy.stats import median_abs_deviation
+x = np.array([1.,2.,3.,4.,100.])
+median = np.median(x)
+mad = median_abs_deviation(x,scale=1)
+z = (x-x.mean())/x.std(ddof=0)
+robust = .67448975*(x-median)/mad
+print(f'Population SD: {x.std():.3f}')
+print(f'Extreme z: {z[-1]:.3f}')
+print('MAD:',float(mad))
+print(f'Extreme modified z: {robust[-1]:.3f}')
+print('Constant MAD:',float(median_abs_deviation(np.ones(4),scale=1)))
+```
+
+Expected output:
+
+```text
+Population SD: 39.013
+Extreme z: 1.999
+MAD: 1.0
+Extreme modified z: 65.426
+Constant MAD: 0.0
+```
+
+The example uses population SD, not the sample convention. For skewed or heavy-tailed data, a symmetric z-score threshold may be poorly calibrated. Thresholds such as 3 or modified 3.5 are heuristics unless justified by a model or domain, not universal probabilities.
+
+## 4. Visualize before deciding
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import matplotlib.pyplot as plt
+x = np.array([1.,2.,3.,4.,100.])
+fig, ax = plt.subplots(1,2,figsize=(9,3))
+ax[0].boxplot(x,vert=False,whis=1.5)
+ax[0].scatter(x,np.ones(len(x)),marker='x',label='Observed values')
+ax[0].set(xlabel='Raw units',title='Box plot and actual points',yticks=[])
+ax[0].legend()
+ax[1].scatter(np.log1p(x),np.ones(len(x)))
+ax[1].set(xlabel='log(1 + value)',title='Transformed scale',yticks=[])
+print('All five values retained:',len(x)==5)
+print('Finite transformed:',bool(np.isfinite(np.log1p(x)).all()))
+plt.tight_layout()
+plt.show()
+```
+
+Expected output:
+
+```text
+All five values retained: True
+Finite transformed: True
+```
+
+The two panels preserve all observations but change the horizontal geometry. `log1p(x)` is the natural log of 1+x and is defined over real x>-1; it is common for nonnegative quantities including zero. Justify the shift and units, especially if negative values are possible. A display transformation is not the same as a model preprocessing step, and it does not fix recording errors. Use actual units in source reporting and label transformed axes.
+
+## 5. Keep flags and examine provenance
+
+```python
+import pandas as pd
+f = pd.DataFrame({'id':['a','b','c','d','e'],'value':[1,2,3,4,100]})
+f['review'] = f.value.gt(7)
+print(f.to_string(index=False))
+print('Rows retained:',len(f))
+```
+
+Expected output:
+
+```text
+id  value  review
+ a      1   False
+ b      2   False
+ c      3   False
+ d      4   False
+ e    100    True
+Rows retained: 5
+```
+
+Investigate source units, instruments, duplicates, timestamps and known domain ranges. A negative duration may be impossible under a contract; a high duration may be rare but valid. If the model's goal is detecting high-risk rare events, dropping extremes can remove exactly the cases it needs. Options include correcting a verified source error with provenance, keeping valid values, using robust models/transforms, adding flags, or clipping/winsorizing under a documented rule. If fitting thresholds or transformation parameters for ML, use training data only and apply unchanged to validation/test/inference. Evaluate effect on performance and tail/subgroup behavior.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Sort the values before locating quartiles and the median absolute deviations. Check for zero scale before division; a fence flag is a review signal, not a deletion rule.
+
+**Conceptual.** Is a value beyond a 1.5 IQR fence proof of recording error? No. It is unusual relative to the sample and convention; investigate domain evidence before correcting or removing it.
+
+**Numerical.** For [2,4,6,8,10] with linear quantiles, Q1=4, Q3=8, IQR=4. Fences are -2 and 14, so no values are flagged. Median 6, absolute deviations [4,2,0,2,4] yield MAD=2. All calculations use the stated quantile method.
+
+**Coding.** Detect zero spread instead of producing infinite z-scores.
+
+```python
+import numpy as np
+x = np.array([5.,5.,5.])
+sd = x.std()
+if sd==0:
+    print('Zero reference spread; z-score undefined')
+else:
+    print(((x-x.mean())/sd).tolist())
+```
+
+Expected output:
+
+```text
+Zero reference spread; z-score undefined
+```
+
+**Debugging.** A colleague uses Q1 and Q3 computed on the full dataset before splitting. If the fence becomes a preprocessing decision, held-out distributions have influenced it. Fit thresholds on training folds, reuse them without refitting, and separately report held-out flag rates. For retrospective descriptive EDA, clearly label the analysis as descriptive and do not use test inspection to tune model decisions.
+
+**Applied.** Investigate a heavy-tailed transaction amount. Verify currency and scaling first, compare raw and log-scale plots, report percentiles and missingness, and review flagged records with domain owners. Retain genuine large values unless a decision rule justifies another treatment. Compare models with and without robust scaling or capping using training-only fitted rules and evaluate rare-event performance, not just average error.
+
+**Interview.** Why may mean/SD z-scores fail to flag extreme points in small samples? The points themselves inflate the reference mean and SD. Median/MAD and quantiles are less sensitive to magnitudes, although small samples and zero spreads still need care.
+
+## References
+
+[NIST EDA handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm), [NumPy quantile](https://numpy.org/doc/stable/reference/generated/numpy.quantile.html), [SciPy median_abs_deviation](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.median_abs_deviation.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `eda-outliers-and-distribution-analysis-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Q1=2 and Q3=4 give IQR=2 and an upper fence of 7. Value 100 lies above 7. Its inclusion raises the mean to 22 while the middle observed value remains 3. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Guided mathematical steps
+
+**Step 1.** Q1 and Q3 are the stated quartiles; IQR measures their spread.
+
+$$\mathrm{IQR}=Q_3-Q_1=4-2=2$$
+
+**Step 2.** Subtract one and a half interquartile ranges from the lower quartile.
+
+$$\mathrm{lower}=2-1.5(2)=-1$$
+
+**Step 3.** Add the same spread multiple to the upper quartile.
+
+$$\mathrm{upper}=4+1.5(2)=7$$
+
+**Step 4.** Flag the extreme value for investigation under this rule, without inferring it is invalid.
+
+$$100>7$$
+
+### Solved numerical example
+
+Q1=2 and Q3=4 give IQR=2 and an upper fence of 7. Value 100 lies above 7. Its inclusion raises the mean to 22 while the middle observed value remains 3.
+
+### Guided teaching lab
+
+For [1,2,3,4,100], Q1=2,Q3=4, IQR=2. Lower fence is minus one and upper fence seven. Only one hundred is flagged. The mean is 110/5=22 while the median is three. Neither fact alone proves that one hundred should be deleted.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x = np.array([1.,2.,3.,4.,100.])
+q1, q3 = np.quantile(x, [0.25,0.75])
+iqr = q3-q1
+flag = (x < q1-1.5*iqr) | (x > q3+1.5*iqr)
+assert (q1,q3,iqr) == (2.,4.,2.)
+assert x[flag].tolist() == [100.]
+assert x.mean() == 22 and np.median(x) == 3
+```
+
+```python
+import numpy as np
+from scipy.stats import median_abs_deviation
+x = np.array([1.,2.,3.,4.,100.])
+assert median_abs_deviation(x, scale=1) == 1
+constant = np.ones(4)
+assert median_abs_deviation(constant, scale=1) == 0
+assert np.isfinite(np.log1p(x)).all()
+```
+
+```python
+import pandas as pd
+frame = pd.DataFrame({"value":[1,2,3,4,100]})
+frame["review"] = frame["value"] > 7
+assert len(frame) == 5 and frame["review"].sum() == 1
+assert frame["value"].max() == 100
+```

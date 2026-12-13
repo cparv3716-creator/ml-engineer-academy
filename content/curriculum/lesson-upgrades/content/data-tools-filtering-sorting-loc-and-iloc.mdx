@@ -1,0 +1,298 @@
+---
+id: data-tools-filtering-sorting-loc-and-iloc
+title: "Filtering, sorting, loc and iloc"
+status: published
+---
+
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+
+# Filtering, sorting, loc and iloc
+
+A table of model-training events may have an index that looks numeric but does not describe current row positions. After sorting, the first visible row may have label 30. Selecting `loc[30]` and selecting `iloc[0]` might then retrieve the same event, but they express different contracts. This lesson shows how to select records without losing their identities.
+
+## Learning objectives
+
+- Select rows and columns by label using `loc` or by position using `iloc`.
+- Construct Boolean masks with explicit logical conditions and missing-value policies.
+- Sort records deterministically while retaining keys and labels.
+- Update selected cells with a single indexed assignment rather than chained assignment.
+- Diagnose mask alignment, filtering bias and feature-target misalignment.
+
+Prerequisites: pandas Series, DataFrames, labels and missingness. The examples use a synthetic study-score table and require pandas; the first implementation uses only native Python. No external resources are needed.
+
+## 1. Labels versus positions
+
+| Position | Index label | Score | Minutes |
+|---:|---:|---:|---:|
+| 0 | 10 | 70 | 10 |
+| 1 | 20 | 90 | 40 |
+| 2 | 30 | 80 | 20 |
+
+The labels 10,20,30 are addresses attached to the rows, not row counts. `loc` selects those labels. `iloc` selects zero-based positional offsets regardless of labels. Column names belong to the column axis; positional column selection counts columns from zero.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'score':[70,90,80], 'minutes':[10,40,20]}, index=[10,20,30])
+print(df.to_string())
+print(df.loc[20,'score'], df.iloc[1,0])
+print(df.loc[10:20].index.tolist())
+print(df.iloc[0:1].index.tolist())
+print(df.loc[[30,10], ['minutes','score']].to_string())
+```
+
+Expected output:
+
+```text
+    score  minutes
+10     70       10
+20     90       40
+30     80       20
+90 90
+[10, 20]
+[10]
+    minutes  score
+30       20     80
+10       10     70
+```
+
+The two scalar selections happen to return 90, but `loc[20]` asks for label 20 and `iloc[1]` asks for the second row. A label slice includes the stop label when applicable; a positional slice excludes the stop position. Label slices depend on index ordering, uniqueness and index type; a sorted unique index makes interval semantics easier to reason about. Lists of labels request the given order and missing labels generally raise KeyError. `iloc` integer selectors outside the positional range raise IndexError.
+
+To retain two dimensions, select lists or slices, such as `df.loc[[20], ['score']]`. Scalar row-and-column selection returns a value; one scalar axis can produce a Series. `at` and `iat` are scalar label and position accessors respectively.
+
+## 2. Boolean filters: logic before syntax
+
+We want students with score at least 80 AND minutes below 30. Define events $A$ (score at least 80) and $B$ (minutes below 30). For row $i$, let $a_i$ and $b_i$ be their Boolean indicators, represented numerically as 1 or 0. The conjunction indicator is $c_i=a_ib_i$. The disjunction indicator is $d_i=a_i+b_i-a_ib_i$, subtracting the intersection to avoid double counting.
+
+| Label | A | B | A AND B | A OR B |
+|---:|---:|---:|---:|---:|
+| 10 | 0 | 1 | 0 | 1 |
+| 20 | 1 | 0 | 0 | 1 |
+| 30 | 1 | 1 | 1 | 1 |
+
+The intersection count is $0+0+1=1$. The union count is $1+1+1=3$, also $|A|+|B|-|A\cap B|=2+2-1=3$. If reporting the intersection fraction over these three observed rows, it is $1/3$. A filter changes the population you are summarizing; it does not establish that the other rows are invalid.
+
+### Pure Python reference
+
+```python
+rows = [{'id':10,'score':70,'minutes':10},
+        {'id':20,'score':90,'minutes':40},
+        {'id':30,'score':80,'minutes':20}]
+selected = [r['id'] for r in rows if r['score'] >= 80 and r['minutes'] < 30]
+print(selected)
+```
+
+Expected output:
+
+```text
+[30]
+```
+
+The `and` is appropriate for scalar Boolean comparisons inside a Python loop. A pandas Series contains many truth values, so use elementwise `&`, `|` and `~` with parenthesized comparisons instead. Parentheses matter because Python operator precedence does not automatically interpret unparenthesized comparisons as intended.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'score':[70,90,80], 'minutes':[10,40,20]}, index=[10,20,30])
+a = df.score >= 80
+b = df.minutes < 30
+print(a.tolist(), b.tolist())
+print((a & b).tolist())
+print(df.loc[a & b].to_string())
+print(df.loc[a | b].index.tolist())
+```
+
+Expected output:
+
+```text
+[False, True, True] [True, False, True]
+[False, False, True]
+    score  minutes
+30     80       20
+[10, 20, 30]
+```
+
+Each comparison produces a Series aligned to the table's index. The intersection keeps only label 30, as the truth table predicted. `query('score >= 80 and minutes < 30')` can be convenient for a fixed expression; it does not remove the need to understand dtype, missingness or trusted input. Do not build arbitrary expressions from untrusted strings.
+
+## 3. Alignment and nullable masks
+
+A Boolean Series passed to `loc` aligns by index labels. A plain NumPy Boolean array has positional semantics. If the table is reordered, a labeled mask can still select the intended record when labels are unique and all expected labels are present. An incomplete or incompatible Series mask can raise an alignment error.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'score':[70,90,80]}, index=[10,20,30])
+mask = pd.Series([True,False,False], index=[30,10,20])
+print(df.loc[mask].index.tolist())
+print(df.iloc[mask.to_numpy()].index.tolist())
+nullable = pd.Series([70,pd.NA,90], dtype='Int64', index=[10,20,30])
+condition = nullable >= 80
+print(condition.tolist())
+print(nullable.loc[condition.fillna(False)].index.tolist())
+print(nullable.loc[condition.fillna(True)].index.tolist())
+```
+
+Expected output:
+
+```text
+[30]
+[10]
+[False, <NA>, True]
+[30]
+[20, 30]
+```
+
+The mask's `True` belongs to label 30; converting to an array makes it the first positional `True` and selects label 10. For nullable data, a comparison with `pd.NA` produces unknown rather than a definite false. Filling the mask with false excludes unknown rows; filling with true deliberately includes them for follow-up. State which policy the application requires instead of treating unknown as known. Pandas Boolean selection generally treats missing mask entries as false; the explicit fill communicates the decision.
+
+## 4. Sorting without losing identity
+
+```text
+before:        b(80), a(80), c(70)
+score desc:   b(80), a(80), c(70)   ties may need a policy
+score desc,
+id asc:       a(80), b(80), c(70)   deterministic tie-break
+```
+
+`sort_values` orders rows by values in named columns. `sort_index` orders labels. For a total order, include a unique final tie-break key. `kind='stable'` is useful for single-column sorts that must preserve input order among ties. Multi-column sorting should specify the tie-break columns explicitly. Missing values default to the end for `sort_values`, but `na_position` changes that policy. Sorting returns a new object by default; it does not automatically reset the original labels.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'id':['b','a','c'], 'score':[80,80,70]}, index=[10,20,30])
+ordered = df.sort_values(['score','id'], ascending=[False,True])
+print(ordered.to_string())
+print(ordered.iloc[0].id, ordered.loc[10,'id'])
+print(ordered.reset_index(drop=True).index.tolist())
+df.loc[df.score < 80, 'score'] = 75
+print(df.to_string())
+```
+
+Expected output:
+
+```text
+   id  score
+20  a     80
+10  b     80
+30  c     70
+a b
+[0, 1, 2]
+   id  score
+10  b     80
+20  a     80
+30  c     75
+```
+
+After sorting, position 0 is a, while label 10 is still b. `reset_index(drop=True)` creates sequential labels; this is appropriate only if the old index is not a meaningful key or has already been preserved elsewhere. The single `loc` assignment changes score for c in the source table. It demonstrates assignment semantics, not a recommendation to alter real observed scores without provenance. Chained assignment such as `df[df.score<80]['score']=75` can fail to update the intended object, especially with Copy-on-Write. Use `df.loc[mask,'score']=...` for an explicit target.
+
+## 5. ML engineering: select features and labels together
+
+```python
+import pandas as pd
+df = pd.DataFrame({'id':['A','B','C'], 'feature':[2,9,5], 'target':[0,1,0]})
+eligible = df.loc[df.feature >= 5].sort_values('feature', ascending=False)
+X = eligible[['feature']].to_numpy()
+y = eligible['target'].to_numpy()
+print(eligible.to_string(index=False))
+print(X.tolist(), y.tolist())
+```
+
+Expected output:
+
+```text
+id  feature  target
+ B        9       1
+ C        5       0
+[[9], [5]] [1, 0]
+```
+
+Filtering and sorting the whole table first preserves the feature-target relation. Sorting X alone and leaving y in its original order can train on wrong labels without an exception. A filter based on the target itself may create selection bias or leakage; define eligibility with information available at inference time, and apply consistent policies across splits. If eligibility removes difficult cases, report the coverage and distribution of excluded rows.
+
+## 6. Practice and worked solutions
+
+**Conceptual.** Does `iloc[1]` select index label 1? Solution: no. It selects the second row in the current ordering. `loc[1]` selects label 1, which may not exist.
+
+**Numerical.** Five rows have A indicators `[1,1,0,0,1]` and B indicators `[0,1,0,1,1]`. How many satisfy both and either? Hint: multiply indicators or use the union rule. Solution: intersection `[0,1,0,0,1]` counts 2. Each condition separately counts 3; union $3+3-2=4$, or 80% of five rows.
+
+**Coding.** Select the two highest scoring IDs with a deterministic tie-break. Solution:
+
+```python
+import pandas as pd
+df = pd.DataFrame({'id':['z','a','b','c'], 'score':[8,9,9,7]})
+top = df.sort_values(['score','id'], ascending=[False,True]).iloc[:2]
+print(top.id.tolist())
+print(top.score.tolist())
+```
+
+Expected output:
+
+```text
+['a', 'b']
+[9, 9]
+```
+
+Sorting descending places the two 9s first, and ascending ID orders their tie. `iloc[:2]` then takes exactly two rows rather than all rows tied at a threshold. If the task requires including all ties at the cutoff, define that different rule explicitly.
+
+**Debugging.** `df['score'] >= 80 & df['minutes'] < 30` fails or produces unexpected behavior. Solution: write `(df['score'] >= 80) & (df['minutes'] < 30)`; each comparison must first produce a mask. With missing scores, choose and document whether unknown eligibility is excluded, included for review or handled separately.
+
+**Applied mini-project.** Build an eligibility report using the three-row table in Section 2. Return label 30, count 1 of 3, and retain the original table with separate flags for both conditions. Inspect missing values before applying the rule; do not claim the excluded rows are bad data. Use the mask code and verify the intersection against the truth table.
+
+**Interview.** Why is sorting a DataFrame different from sorting its feature and target arrays independently? A DataFrame sort reorders whole rows, retaining correspondence. Independent sorts can change the mapping between each observation and its target. Model training may execute successfully yet learn from incorrect labels.
+
+## Revision and references
+
+Choose label or positional semantics explicitly. Construct parenthesized Boolean conditions, check mask alignment and missingness, retain stable IDs and deterministic sort rules, and assign with one `loc` operation. A subset is a modeling decision, not proof of data invalidity.
+
+- [Pandas indexing and selecting data](https://pandas.pydata.org/docs/user_guide/indexing.html)
+- [Pandas sort_values](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.sort_values.html)
+- [Pandas Copy-on-Write](https://pandas.pydata.org/docs/user_guide/copy_on_write.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-filtering-sorting-loc-and-iloc-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Three input rows contain two scores at least 80, but only one of those also has minutes below 30. Conjunction therefore retains one row, not two. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+Three input rows contain two scores at least 80, but only one of those also has minutes below 30. Conjunction therefore retains one row, not two.
+
+### Guided teaching lab
+
+Labels 10,20,30 hold scores 70,90,80 and minutes 10,40,20. The score mask is False,True,True; the duration mask is True,False,True. Their conjunction retains only label 30. loc[10:20] includes labels 10 and 20, whereas iloc[0:1] includes only position zero.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+data = pd.DataFrame({"score":[70,90,80],"minutes":[10,40,20]}, index=[10,20,30])
+assert data.loc[20,"score"] == 90
+assert data.iloc[1,0] == 90
+subset = data.loc[(data["score"] >= 80) & (data["minutes"] < 30)]
+assert subset.index.tolist() == [30]
+assert data.loc[10:20].index.tolist() == [10,20]
+assert data.iloc[0:1].index.tolist() == [10]
+```
+
+```python
+import pandas as pd
+data = pd.DataFrame({"id":["b","a","c"],"score":[80,80,70]})
+ordered = data.sort_values(["score","id"], ascending=[False,True])
+assert ordered["id"].tolist() == ["a","b","c"]
+data.loc[data["score"] < 80, "score"] = 75
+assert data["score"].tolist() == [80,80,75]
+```
+
+```python
+import pandas as pd
+data = pd.DataFrame({"id":["z","a","b"],"score":[8,9,9]})
+top = data.sort_values(["score","id"], ascending=[False,True]).iloc[:2]
+assert top["id"].tolist() == ["a","b"]
+```

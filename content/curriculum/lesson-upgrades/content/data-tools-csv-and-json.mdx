@@ -1,0 +1,265 @@
+---
+id: data-tools-csv-and-json
+title: "CSV and JSON"
+status: published
+---
+
+Required lesson IDs: `python-file-handling-and-context-managers`.
+
+# CSV and JSON
+
+CSV and JSON are text-based exchange formats. CSV is convenient for flat tables; JSON represents nested records and lists. Neither format alone specifies the business meaning of fields, valid ranges or whether an identifier must preserve leading zeros. A reliable reader separates syntax parsing from schema validation and conversion.
+
+## Learning objectives
+
+- Parse and write quoted CSV fields using the standard-library CSV module.
+- Preserve identifiers, distinguish empty fields from zero, and validate numeric conversions.
+- Serialize nested JSON with strict finite-number and duplicate-key policies.
+- Compare tabular and structured interchange, and handle encoding and resource limits.
+
+Prerequisites: Python file handling, functions, dictionaries and exceptions. The examples use only the Python standard library and in-memory text streams; ordinary files can use `open(..., encoding='utf-8', newline='')` for CSV.
+
+## 1. CSV syntax is not simply commas
+
+A row is a sequence of fields. A field can contain delimiters, embedded quotes or line breaks if escaped according to the CSV dialect. `csv.reader` returns sequences, and `DictReader` maps headers to fields. `csv.writer` and `DictWriter` implement appropriate escaping rather than asking you to build syntax by hand.
+
+```python
+import csv, io
+stream = io.StringIO(newline='')
+writer = csv.writer(stream)
+writer.writerow(['name','note'])
+writer.writerow(['Ada','comma, and quote: "yes"'])
+print('Serialized row:', stream.getvalue().splitlines()[1])
+stream.seek(0)
+rows = list(csv.DictReader(stream))
+print('Fields:', list(rows[0]))
+print('Note:', rows[0]['note'])
+```
+
+Expected output:
+
+```text
+Serialized row: Ada,"comma, and quote: ""yes"""
+Fields: ['name', 'note']
+Note: comma, and quote: "yes"
+```
+
+The writer quotes the note and doubles internal quote marks. The reader recovers the two original fields. A naïve `split(',')` would create three pieces, and naïvely reading one physical line per record would fail for embedded line breaks. CSV dialects can use different delimiters, encodings and quoting conventions; use the source contract and test representative records. `newline=''` lets the CSV module handle record line endings itself.
+
+## 2. Read types under a declared schema
+
+CSV fields are typically read as strings. A string such as `001` might identify a student rather than represent the integer one. An empty count may mean missing, while `0` is a measured value. Converting indiscriminately destroys this distinction.
+
+```python
+import csv, io
+source = io.StringIO('id,count\n001,3\n002,\n003,0\n004,bad\n')
+reader = csv.DictReader(source)
+accepted, rejected = [], []
+for row in reader:
+    try:
+        count = None if row['count']=='' else int(row['count'])
+        if count is not None and count<0:
+            raise ValueError('negative count')
+        accepted.append({'id':row['id'],'count':count})
+    except ValueError:
+        rejected.append(row['id'])
+print('Accepted:',accepted)
+print('Rejected:',rejected)
+```
+
+Expected output:
+
+```text
+Accepted: [{'id': '001', 'count': 3}, {'id': '002', 'count': None}, {'id': '003', 'count': 0}]
+Rejected: ['004']
+```
+
+This source contract permits missing counts but rejects invalid nonempty strings. In a production reader, also validate expected header names, duplicate headers, missing or extra fields, unique keys and limits. Do not silently convert `bad` to zero. If n rows are attempted and r are rejected, accepted fraction is $(n-r)/n$ for n>0. Here n=4, r=1, accepted fraction 3/4=75%; one accepted count is still missing. Rejection rate and missingness are different measures.
+
+When processing large files, iterate the reader instead of building a list of every record. If the downstream consumer is a spreadsheet, strings starting with formula-triggering characters may be interpreted as formulas. Define a consumer-aware export policy for untrusted fields; CSV quoting alone does not prevent spreadsheet formula interpretation. Do not alter identifiers silently without documenting the policy.
+
+## 3. JSON: nested structure and exact syntax
+
+JSON values include objects (string-keyed mappings), arrays, strings, numbers, booleans and null. Python's `dict`, `list`, `str`, numeric types, `True`/`False` and `None` map naturally to these categories. Tuples become arrays; Python datetimes and arbitrary class instances need an explicit representation. JSON does not automatically preserve every Python type.
+
+```python
+import json
+record = {'name':'café','values':[1,None,True], 'metadata':{'source':'fixture'}}
+text = json.dumps(record,ensure_ascii=False,allow_nan=False)
+restored = json.loads(text)
+print('JSON:',text)
+print('Round trip:',restored==record)
+print('Null decoded:',restored['values'][1] is None)
+```
+
+Expected output:
+
+```text
+JSON: {"name": "café", "values": [1, null, true], "metadata": {"source": "fixture"}}
+Round trip: True
+Null decoded: True
+```
+
+`dumps` serializes a value to a string; `loads` parses a string. `dump` and `load` work with open streams. `ensure_ascii=False` preserves readable Unicode characters when subsequently written as UTF-8. Strict JSON does not support nonfinite numeric literals; Python's default encoder and decoder permit some extensions. Set `allow_nan=False` to reject nonfinite values when writing and use a decoding policy when reading.
+
+```python
+import json
+def reject_constant(token):
+    raise ValueError('non-finite JSON constant: '+token)
+try:
+    json.dumps({'value':float('nan')},allow_nan=False)
+except ValueError:
+    print('Nonfinite write rejected')
+try:
+    json.loads('{"value":NaN}',parse_constant=reject_constant)
+except ValueError as e:
+    print(e)
+```
+
+Expected output:
+
+```text
+Nonfinite write rejected
+non-finite JSON constant: NaN
+```
+
+This rejects explicit nonstandard tokens; numeric overflow such as a syntactically valid extreme exponent requires a separate finite-value check or a deliberately chosen numeric representation. JSON parsing is not validation of domain-specific values or trusted content.
+
+## 4. Duplicate keys and schema validation
+
+A JSON object should have unique names for interoperable meaning. Different consumers may retain the last value, reject duplicates or behave differently. If key uniqueness is part of your contract, use a strict object-pairs hook and reject repeated keys before converting the pairs to a dict.
+
+```python
+import json
+def unique_object(pairs):
+    result = {}
+    for key,value in pairs:
+        if key in result:
+            raise ValueError('duplicate key: '+key)
+        result[key] = value
+    return result
+print(json.loads('{"id":"001","count":3}',object_pairs_hook=unique_object))
+try:
+    json.loads('{"id":"001","id":"002"}',object_pairs_hook=unique_object)
+except ValueError as e:
+    print(e)
+```
+
+Expected output:
+
+```text
+{'id': '001', 'count': 3}
+duplicate key: id
+```
+
+The hook is called for nested objects too. Schema validation is a separate step: verify required field names, types, bounds and identifiers. In Python, `bool` is a subclass of `int`, so a strict integer count contract might explicitly exclude booleans. Also decide whether unknown fields are accepted for forward compatibility or rejected.
+
+## 5. Choose a format and preserve provenance
+
+| Property | CSV | JSON |
+|---|---|---|
+| Natural structure | Rows and columns | Nested objects and arrays |
+| Type fidelity | Usually text fields | Basic JSON types |
+| Missing representation | Source convention | Explicit null |
+| Streaming | Row iteration | Often whole document; JSON Lines is a separate convention |
+
+CSV is convenient for tabular exchange, whereas JSON supports nested responses. For typed columnar analytical workloads, Parquet may be a better fit. Avoid loading oversized untrusted documents without resource and nesting limits. Neither `json.loads` nor CSV parsing executes source code as a Python expression; do not use `eval` for these formats. Preserve the original data contract, encoding, source version and validation results.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Distinguish the number of source records from the number of accepted records before computing rates. In the parsing exercise, keep the ID as a string and attempt integer conversion only on the quantity; report conversion failures separately.
+
+**Conceptual.** Should CSV value `001` be converted to integer by default? No. Determine whether it is a quantity or identifier. If it is an ID, preserve its string representation.
+
+**Numerical.** A file has 1000 records, 20 rejected and 30 accepted records with missing counts. Accepted count is 980. Rejection rate 2%; missing-count rate among accepted records is $30/980\approx3.06\%$. Report denominators, and do not add these rates without clarifying the categories.
+
+**Coding.** Convert numeric CSV fields and reject invalid strings. Expected count 3 accepted, bad rejected.
+
+```python
+import csv,io
+rows = csv.DictReader(io.StringIO('id,count\na,3\nb,bad\n'))
+for row in rows:
+    try:
+        print(row['id'],int(row['count']))
+    except ValueError:
+        print(row['id'],'invalid quantity')
+```
+
+Expected output:
+
+```text
+a 3
+b invalid quantity
+```
+
+**Debugging.** A JSON export built with string concatenation breaks when a field includes quotes or a newline. Use `json.dumps` with a structured value and test a round trip with those special characters. Do not hand-insert escape sequences for arbitrary input.
+
+**Applied.** Define a versioned ingestion schema for events: string event_id, UTC timestamp with explicit timezone, nonnegative integer count or null, and allowed category values. Parse CSV and JSON using tested libraries, normalize timestamps under the same policy, validate IDs and types, compare row counts and missingness, and record rejected rows in a protected quarantine. Round-trip representative edge cases before changing formats.
+
+**Interview.** Why is a successful JSON parse insufficient? It establishes syntax, not whether required fields exist, numbers are finite/in-range, IDs unique, values authorized, or records correspond to the intended source.
+
+## References
+
+[Python csv](https://docs.python.org/3/library/csv.html), [Python json](https://docs.python.org/3/library/json.html), [JSON RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-csv-and-json-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+One CSV record can contain a comma inside one quoted field without increasing its column count. Counting delimiters without parsing would produce the wrong schema. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+One CSV record can contain a comma inside one quoted field without increasing its column count. Counting delimiters without parsing would produce the wrong schema.
+
+### Guided teaching lab
+
+The note contains both a comma and quoted yes, but the CSV reader still reconstructs one note field. JSON maps None to null and True to true in serialized text, then restores the corresponding Python values on parsing. The count string three converts to integer three; bad raises ValueError.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import csv, io
+stream = io.StringIO(newline="")
+writer = csv.writer(stream)
+writer.writerow(["name","note"])
+writer.writerow(["Ada","comma, and quote: "+chr(34)+"yes"+chr(34)])
+stream.seek(0)
+rows = list(csv.DictReader(stream))
+assert rows[0]["note"] == 'comma, and quote: "yes"'
+assert rows[0]["name"] == "Ada"
+```
+
+```python
+import json
+source = {"name":"café","values":[1,None,True]}
+text = json.dumps(source, ensure_ascii=False, allow_nan=False)
+assert json.loads(text) == source and "café" in text
+try: json.dumps({"value":float("nan")}, allow_nan=False)
+except ValueError: pass
+else: raise AssertionError("non-finite JSON value accepted")
+```
+
+```python
+import csv, io
+rows = list(csv.DictReader(io.StringIO("""id,count
+a,3
+b,bad
+""")))
+assert int(rows[0]["count"]) == 3
+try: int(rows[1]["count"])
+except ValueError: pass
+else: raise AssertionError("invalid quantity accepted")
+```

@@ -1,133 +1,299 @@
 ---
 id: deep-learning-transformers
-title: "Transformers: attention blocks, residual paths and sequence objectives"
+title: "Transformers"
 status: published
 ---
 
-# Transformers: attention blocks, residual paths and sequence objectives
-
-## Introduction
-A Transformer stacks attention and positionwise feedforward sublayers with residual connections and normalization. Position information and masks determine which sequence relationships the stack can represent. Encoder, decoder and encoder-decoder models share components but solve different prediction problems.
-
-## Learning objectives
-- `deep-learning-transformers-apply`: trace a pre-normalized Transformer block, distinguish architecture families and calculate dense-attention scaling.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `deep-learning-attention`, `deep-learning-batch-normalization-and-layer-normalization`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Transformers
 
-## Why the concept exists
-Attention supplies content-dependent communication; a complete sequence model also needs local feature transformation, stable depth and order information. The Transformer block combines these components into a reusable architecture.
+## 1. What makes a Transformer more than attention?
 
-## Real-world motivation
-An encoder can support text classification, a decoder can generate continuations, and an encoder-decoder model can transform a source sequence into a target sequence. Architecture choice follows available context and supervision rather than model popularity.
+Attention lets token positions exchange content-dependent messages. A full Transformer repeatedly combines that communication with local feature processing, residual paths, normalization and position information. An output head and training objective determine what the representation is used for. Without these additional pieces, a randomly initialized attention layer is not a language model.
 
-## Intuitive explanation
-Attention lets positions exchange messages. A feedforward network edits each position's received representation. Residual paths preserve a route for the old representation, while normalization controls the inputs to each transformation.
+Imagine each token carrying a width-$d$ numeric notebook. A layer reads the notebooks, retrieves relevant information from other permitted positions, edits each notebook with a small neural network, and preserves the old notebook through residual addition. Repeating the process enables progressively richer contextual representations. Encoder, decoder-only and encoder-decoder architectures use related building blocks but different information-flow rules. Review attention and layer normalization first.
 
-## Detailed theory
-In a pre-normalized block, normalize before each sublayer and add its output back to the residual stream. A feedforward network applies the same two affine transformations and nonlinearity independently at each position. Multihead attention uses distinct projections and combines their outputs. Without position-dependent inputs or mechanisms, ordinary self-attention cannot inherently identify sequence order beyond masks. Positional embeddings, relative biases and rotary mechanisms are different solutions. Encoder attention typically sees the full source; decoder self-attention is causal; encoder-decoder architectures add cross-attention. Exact normalization, position and feedforward choices vary across models.
+## 2. Trace one pre-normalized block
 
-## Mathematical formulation
-$U=X+\operatorname{Attention}(\operatorname{LN}(X))$ and $Y=U+\operatorname{FFN}(\operatorname{LN}(U))$ describe a simplified pre-normalized block. The positionwise network is $\operatorname{FFN}(h)=W_2\phi(W_1h+b_1)+b_2$. Dense attention forms an $L\times L$ score matrix per head.
+We use a simplified pre-norm block (the original 2017 Transformer used post-norm). Let $X\in\mathbb R^{B\times L\times d}$ be the residual stream for batch size $B$, sequence length $L$ and model width $d$. Position information has already been supplied by the input or attention mechanism. Let LN denote layer normalization across the final feature axis, Attn multi-head attention, and FFN a positionwise feedforward network. With dropout omitted for clarity,
 
-## Explanation of every symbol
-X is a sequence of residual vectors, U the intermediate stream and Y the block output. LN is layer normalization, phi a nonlinear activation and W,b learned feedforward parameters. L is sequence length. All residual additions require matching feature dimensions; the displayed FFN uses column-vector notation for one position.
+$$
+U=X+\operatorname{Attn}(\operatorname{LN}(X)),\qquad Y=U+\operatorname{FFN}(\operatorname{LN}(U)).
+$$
 
-## Step-by-step derivation
-Start with a normalized view of the residual stream, compute attention and add the result to the original stream. Normalize that updated stream, apply the same feedforward transformation at every position and add again. Pairwise query-key comparisons require L times L scores, so doubling sequence length quadruples their count, holding heads and width fixed.
+Both sublayer outputs must have the same shape as their residual input. Adding them elementwise does not double width. The positionwise FFN uses the same weights at every position but does not directly mix positions. For column representation $h\in\mathbb R^d$,
 
-## Solved numerical example
-With sequence length four and one attention head, there are sixteen dense scores. At length eight there are sixty-four. A causal mask permits 4+3+2+1=10 positions at length four, although a naive dense implementation may still allocate all sixteen scores.
+$$
+\operatorname{FFN}(h)=W_2\phi(W_1h+b_1)+b_2,
+$$
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+where $W_1\in\mathbb R^{f\times d}$, $b_1\in\mathbb R^f$, $W_2\in\mathbb R^{d\times f}$, $b_2\in\mathbb R^d$, $f$ intermediate width, and $\phi$ an elementwise activation such as GELU or ReLU. Expansion to width $f$ is followed by projection back to $d$. Architectures may instead use gated FFNs. The FFN can process features that attention has already contextualized; it is not a separate communication mechanism.
 
-```python
-L=4
-dense=L*L; causal=sum(range(1,L+1))
-assert dense==16 and causal==10
-assert (2*L)**2==4*dense
-x=[1.,2.]; update=[.1,-.2]
-assert [a+b for a,b in zip(x,update)]==[1.1,1.8]
+```text
+Token IDs -> token embeddings + position information
+                     |
+              residual X (B,L,d)
+                /         \
+              LN           |
+              multi-head   |
+              attention    |
+                +----------+ -> U (B,L,d)
+                /          \
+              LN            |
+              FFN d->f->d   |
+                +-----------+ -> Y (B,L,d)
+                     |
+               repeat blocks -> final norm/head -> logits
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+### Why residual and normalization matter
+
+For a residual map $y=x+F(x)$ on column vectors, the local Jacobian is $I+J_F$, where $I$ is the identity and $J_F$ is the Jacobian of the sublayer. Thus upstream derivative $g_y$ gives $g_x=g_y+J_F^Tg_y$. This direct gradient path can help optimization, but does not prove gradients will always be stable: other paths can cancel or amplify it, and deep products still matter. Pre-norm leaves the addition outside LN. Post-norm uses $\operatorname{LN}(x+F(x))$, changing the local derivative to include the normalization Jacobian. Real models vary; verify their exact norm placement and final normalization.
+
+Hand fixture: $x=(1,2)$ and sublayer output $(0.1,-0.2)$ yield $(1.1,1.8)$, preserving two coordinates. For an FFN with $d=2,f=3$, choose $W_1$ rows $(1,0),(0,1),(1,-1)$, zero bias, ReLU. At $h=(1,2)$, intermediate scores $(1,2,-1)$ become $(1,2,0)$. Let $W_2$ rows $(1,0,1),(0,1,-1)$ and zero bias. Output $(1,2)$, again width two. If these were the actual FFN update to residual $(1,2)$, residual becomes $(2,4)$. This isolated arithmetic example omits LN and attention deliberately.
+
+## 3. Position and information access
+
+Without positional information or a position-dependent mask, self-attention is permutation equivariant. Let permutation matrix $P$ reorder rows. Since queries and keys are projected from the reordered input, the new score matrix becomes $PSP^T$; row softmax permutes correspondingly to $PAP^T$. Values become $PV$, so output is $(PAP^T)(PV)=PAV$. The positionwise FFN and per-position LN share this property. The network alone cannot distinguish two orderings except by the corresponding permutation. Position embeddings, relative position biases, rotary transformations or other mechanisms supply order information. A causal mask itself also introduces position-dependent access, so the unrestricted permutation argument does not apply to a fixed causal mask.
+
+One simple learned-position scheme adds a row from a position embedding table to the token embedding at each index. A classical fixed sinusoidal encoding with even width $d$ uses index $p$ and coordinate pair index $i$:
+
+$$
+PE(p,2i)=\sin(p/10000^{2i/d}),\qquad PE(p,2i+1)=\cos(p/10000^{2i/d}).
+$$
+
+At $d=4,p=0$, vector is $(0,1,0,1)$. At $p=1$, angles are 1 and 0.01 radians, so vector is approximately $(0.841471,0.540302,0.010000,0.999950)$. This is only one position convention; do not assume arbitrary sequence-length extrapolation works merely because a formula can be evaluated.
+
+| Architecture family | Attention access | Typical objective and output |
+| --- | --- | --- |
+| Encoder-only | Usually bidirectional self-attention over valid source tokens | Contextual token representations, classification, masked-token prediction |
+| Decoder-only | Causal self-attention; no future target access | Next-token logits, autoregressive generation |
+| Encoder-decoder | Encoder source self-attention; causal target self-attention; cross-attention to source | Conditional target generation, e.g. translation |
+
+A decoder-only model does not require an encoder. An encoder output vector is not generated text by itself. Many modern decoder architectures use variants of these sublayers, but masks and objectives still control available context. Causal next-token training shifts targets by one position: input at time $t$ predicts token at $t+1$. At inference, sample or select the next token, append it, repeat. A KV cache stores prior projected keys and values to avoid recomputing them; new queries still compare against context. Exact cache layout depends on architecture and implementation.
+
+## 4. Shapes, parameter count and cost
+
+For standard self-attention with $H$ equal heads, $d_h=d/H$ must be an integer. Q/K/V each project width $d$ to $d$ total across heads, reshape to $(B,H,L,d_h)$, calculate scores $(B,H,L,L)$, retrieve and merge heads back to $(B,L,d)$. With all biases, attention has $4d^2+4d$ parameters (Q,K,V and output projection). FFN has $2df+f+d$. Two affine LNs each have $2d$ parameters. A block with these assumptions has
+
+$$
+4d^2+4d+2df+f+d+4d=4d^2+2df+9d+f.
+$$
+
+For $d=8,H=2,f=16$, count $256+256+72+16=600$. Changing head count at fixed width usually changes per-head width, not projection matrix count under these assumptions. Embeddings and task head are additional parameters.
+
+Dense score count per batch is $BHL^2$. Original example: one head and length four gives 16 scores; length eight gives 64. Legal causal pairs are $1+2+\cdots+L=L(L+1)/2$, so ten at length four, 36 at length eight. Naive dense allocation may still store all 16 or 64 entries. Efficient exact kernels may compute in tiles without materializing full scores; sparse/local attention changes connectivity. Actual memory includes activations, parameters, optimizer state and many other tensors, not merely score counts. With fixed width, dense attention arithmetic grows approximately quadratically in length, while FFN cost grows linearly with length.
+
+### NumPy: mask, normalization and positional calculation
+
+This cell computes real masks and encodings, not only a diagram. NumPy and Matplotlib are required. The figure contrasts legal pairs with naive dense score count and shows positional patterns.
 
 ```python
 import numpy as np
-L=4; allowed=np.tril(np.ones((L,L),dtype=bool))
-assert allowed.sum()==10 and not allowed[0,1]
+import matplotlib.pyplot as plt
+L=4;allowed=np.tril(np.ones((L,L),dtype=bool))
+print('length 4: dense',L*L,'causal legal',int(allowed.sum()))
+print('length 8: dense',8*8,'causal legal',8*9//2)
 X=np.arange(12,dtype=float).reshape(4,3)
-mu=X.mean(axis=-1,keepdims=True); var=X.var(axis=-1,keepdims=True)
-N=(X-mu)/np.sqrt(var+1e-5)
-assert N.shape==X.shape
-np.testing.assert_allclose(N.mean(axis=-1),0.,atol=1e-12)
+N=(X-X.mean(axis=-1,keepdims=True))/np.sqrt(X.var(axis=-1,keepdims=True)+1e-5)
+print('normalized shape',N.shape,'row means',np.round(N.mean(axis=-1),6).tolist())
+d=4;p=np.arange(16)[:,None];freq=10000**(-np.arange(0,d,2)/d)
+pe=np.empty((len(p),d));pe[:,0::2]=np.sin(p*freq);pe[:,1::2]=np.cos(p*freq)
+print('position zero',np.round(pe[0],6).tolist(),'position one',np.round(pe[1],6).tolist())
+fig,ax=plt.subplots(1,2,figsize=(7,3.8),layout='constrained')
+a=ax[0].imshow(allowed,cmap='Greens',vmin=0,vmax=1);ax[0].set(title='Causal allowed pairs',xlabel='key index',ylabel='query index')
+b=ax[1].imshow(pe,aspect='auto',cmap='RdBu_r',vmin=-1,vmax=1);ax[1].set(title='Sinusoidal positions',xlabel='feature coordinate',ylabel='position')
+fig.colorbar(b,ax=ax[1],shrink=.7);plt.show()
 ```
 
-## Professional library implementation
-PyTorch TransformerEncoderLayer can demonstrate a pre-normalized block. This untrained block has no positional embeddings unless you provide them separately.
+**Expected output (verified locally):**
 
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
+    length 4: dense 16 causal legal 10
+    length 8: dense 64 causal legal 36
+    normalized shape (4, 3) row means [0.0, 0.0, 0.0, 0.0]
+    position zero [0.0, 1.0, 0.0, 1.0] position one [0.841471, 0.540302, 0.01, 0.99995]
 
-```python optional
+Green lower-triangle entries represent allowed pairs, not learned weights. LN statistics are per row, and position vectors have changing frequency patterns. The figure does not show model performance.
+
+## 5. Native PyTorch: inspect pre-norm block internals
+
+Requires PyTorch CPU. We use an actual encoder layer with `norm_first=True`, no dropout, and a causal additive mask to examine causal block mechanics. PyTorch's class does not supply position embeddings automatically; add fixed random position inputs in this fixture. No training or pretrained download is implied. Reconstruct its two residual sublayers manually using the same layer objects and compare with native forward. Verify that changing a future input cannot affect earlier causal outputs in evaluation mode.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
 import torch
+from torch import nn
 torch.manual_seed(1)
-block=torch.nn.TransformerEncoderLayer(d_model=8,nhead=2,dim_feedforward=16,dropout=0.,batch_first=True,norm_first=True)
-block.eval(); x=torch.zeros(2,4,8)
-with torch.no_grad(): y=block(x)
-assert y.shape==(2,4,8) and torch.isfinite(y).all()
+block=nn.TransformerEncoderLayer(d_model=8,nhead=2,dim_feedforward=16,
+    dropout=0.,batch_first=True,norm_first=True).eval()
+x=torch.randn(2,4,8)+torch.randn(1,4,8)
+mask=torch.triu(torch.full((4,4),float('-inf')),diagonal=1)
+with torch.no_grad():
+    n=block.norm1(x);a,_=block.self_attn(n,n,n,attn_mask=mask,need_weights=False)
+    u=x+a;v=block.norm2(u)
+    manual=u+block.linear2(block.activation(block.linear1(v)))
+    native=block(x,src_mask=mask)
+    changed=x.clone();changed[:,3,:]+=10*torch.randn_like(changed[:,3,:])
+    other=block(changed,src_mask=mask)
+print('native shape',tuple(native.shape),'finite',bool(torch.isfinite(native).all()))
+print('manual block matches',torch.allclose(native,manual,atol=1e-6))
+print('first three unchanged by last token',torch.allclose(native[:,:3],other[:,:3],atol=1e-6))
+print('parameters',sum(p.numel() for p in block.parameters()))
 ```
 
-## Output interpretation
-The core checks validate mask structure and scaling, while the optional block verifies tensor shape and finite values. No pretrained language knowledge is present in randomly initialized weights.
+**Expected output (verified locally):**
 
-## Visualization
-```text
-tokens + position -> [norm -> attention -> residual -> norm -> FFN -> residual] x depth -> head
+    native shape (2, 4, 8) finite True
+    manual block matches True
+    first three unchanged by last token True
+    parameters 600
+
+The mask's upper-triangular entries are negative infinity, lower triangle including diagonal is zero. The residual widths agree. The actual parameter count should match 600. A random block with a mask is still not a trained model; the invariance test is a structural check, not a quality benchmark.
+
+## 6. A complete tiny causal language-model exercise
+
+A language model requires a vocabulary, input representations, causal blocks, an output head, targets and a training objective. We create a toy cyclic corpus from alphabet `abcd`. We generate independent training and evaluation sequences by choosing phase offsets from the same four-token cycle; because there are only four patterns, held-out evaluation here tests the known synthetic rule, **not** real-world language generalization. No text corpus or pretrained weights are downloaded. Native CPU PyTorch required; seeds and single thread are explicit. The model is a small causal Transformer with token and position embeddings, one pre-norm block and vocabulary logits. We calculate cross-entropy against shifted targets, report measured losses, and greedily generate a short continuation. This is actual training on toy data, not a large-model simulation.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+import torch.nn.functional as F
+torch.manual_seed(19);torch.set_num_threads(1)
+V,T,d=4,8,16
+class ToyLM(nn.Module):
+    def __init__(self):
+        super().__init__();self.tok=nn.Embedding(V,d);self.pos=nn.Embedding(T,d)
+        self.block=nn.TransformerEncoderLayer(d,2,32,dropout=0.,batch_first=True,norm_first=True)
+        self.norm=nn.LayerNorm(d);self.head=nn.Linear(d,V)
+    def forward(self,x):
+        n=x.shape[1];z=self.tok(x)+self.pos(torch.arange(n,device=x.device))
+        mask=torch.triu(torch.full((n,n),float('-inf'),device=x.device),diagonal=1)
+        return self.head(self.norm(self.block(z,src_mask=mask)))
+def batch(n,generator):
+    phases=torch.randint(V,(n,1),generator=generator)
+    seq=(phases+torch.arange(T+1))%V
+    return seq[:,:-1],seq[:,1:]
+train_gen=torch.Generator().manual_seed(7);eval_gen=torch.Generator().manual_seed(11)
+xval,yval=batch(16,eval_gen)
+model=ToyLM();opt=torch.optim.AdamW(model.parameters(),lr=.01)
+def evaluate():
+    model.eval()
+    with torch.no_grad():
+        logits=model(xval);return F.cross_entropy(logits.reshape(-1,V),yval.reshape(-1)).item()
+print(f'initial toy evaluation loss {evaluate():.6f}')
+for step in range(100):
+    model.train();x,y=batch(16,train_gen);opt.zero_grad()
+    logits=model(x);loss=F.cross_entropy(logits.reshape(-1,V),y.reshape(-1));loss.backward();opt.step()
+print(f'final toy evaluation loss {evaluate():.6f}')
+seq=torch.tensor([[0]])
+with torch.no_grad():
+    for _ in range(7):
+        next_id=model(seq)[:,-1,:].argmax(dim=-1,keepdim=True);seq=torch.cat([seq,next_id],dim=1)
+print('greedy sample',''.join('abcd'[i] for i in seq[0].tolist()))
 ```
 
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
+**Expected output (verified locally):**
 
-## Practical implications
-Specify causal and padding masks, position conventions and normalization placement. Use small sequence lengths for CPU experimentation. Pretraining useful large models requires substantially more data and compute than this architecture lab.
+    initial toy evaluation loss 1.480631
+    final toy evaluation loss 0.001440
+    greedy sample abcdabcd
 
-## Assumptions
+`batch` constructs length-nine sequences, takes the first eight as inputs and last eight as targets. Shape $(B,T,V)$ logits are flattened to $(BT,V)$ with integer targets $(BT,)$. The causal mask prevents a position from reading later inputs; shift and mask work together. Evaluation mode and no-grad avoid training behavior and graph recording. Greedy generation uses only the last current position's distribution, appends one token and repeats up to the positional table length. Loss values are actual local measurements and may vary across platform/library builds; no claim of useful pretrained language intelligence. For a real corpus, split documents before constructing windows, avoid duplicates and assess unseen contexts rather than merely separate random draws of repeated patterns.
+
+## 7. Practice, engineering and revision
+
+**1. Parameter count.** With model width 16, FFN width 64 and four equal heads, calculate count of a block under our assumptions. **Solution:** attention $4(16^2)+4(16)=1088$, FFN $2(16)(64)+64+16=2128$, two LNs $4(16)=64$, total 3280. Per-head width four.
+
+**2. Cost.** At length 128, one head has $128^2=16384$ possible scores and $128(129)/2=8256$ legal causal pairs. Doubling length gives 65536 possible scores, four times as many. Do not infer actual memory without kernel and dtype details.
+
+**3. Debugging.** A learner predicts each input token at the same position using causal self-attention including diagonal. **Solution:** the label is visible in its own input embedding; low loss may be copying. Shift target by one and mask future positions. Test that replacing a later token leaves earlier logits unchanged, like the supplied block test.
+
+**4. Residual.** Adding two width-eight streams gives width eight, not 16. If attention outputs width 12, its output projection must map back to eight before addition. Concatenation is a different operation and would require rethinking downstream shapes.
+
+**5. Architecture choice.** Translate a complete source sentence while generating target tokens one at a time. **Solution:** encoder-decoder is a natural option: encode entire valid source, causally decode target, cross-attend to source. Decoder-only conditional generation is also possible by arranging source and target in one causal sequence; masks, target loss and prompt format differ.
+
+**6. Lab extension.** Change the toy cycle to a new rule such as repeating `abac` and regenerate batches from that sequence. **Solution approach:** store base IDs `[0,1,0,2]`, index them by `(phase+arange(T+1))%4`, keeping shift logic. Two `a` positions predict different successors, so a current-token-only rule is ambiguous; earlier context may resolve it. Compare against a current-token transition baseline, report loss by context length and explicitly note the ambiguity at first token where no earlier cue exists. Do not report unexecuted numbers.
+
+**Interview:** How do pre-norm and post-norm differ? The position of LN relative to addition. Why use position information? Unmasked shared self-attention otherwise permutes along with inputs. What is the difference between an attention head and model output head? Attention heads retrieve contextual features; task head maps representations to target logits. Why is generation sequential when training positions can be parallelized? Future generated tokens are unavailable at inference; during teacher-forced training all known input positions can be processed together under a causal mask.
+
+**Revision:** draw a block with two residual paths, trace each shape, choose position and access rules, derive score and parameter counts, align targets and objective, and test causal invariance before expensive training.
+
+## References
+
+- [Attention Is All You Need](https://arxiv.org/abs/1706.03762)
+- [On Layer Normalization in the Transformer Architecture](https://arxiv.org/abs/2002.04745)
+- [PyTorch TransformerEncoderLayer](https://docs.pytorch.org/docs/stable/generated/torch.nn.TransformerEncoderLayer.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-transformers-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Start with a normalized view of the residual stream, compute attention and add the result to the original stream. Normalize that updated stream, apply the same feedforward transformation at every position and add again. Pairwise query-key comparisons require L times L scores, so doubling sequence length quadruples their count, holding heads and width fixed.
+
+### Guided mathematical steps
+
+**Step 1.** L is sequence length; a dense single-head score table has one query/key pair for each ordered position pair.
+
+$$N_{\mathrm{dense}}=L^2$$
+
+**Step 2.** Position t can read itself and its t-1 predecessors.
+
+$$N_{\mathrm{causal}}=\sum_{t=1}^L t=L(L+1)/2$$
+
+**Step 3.** Count storage-shaped pairs and permitted pairs separately.
+
+$$L=4\Longrightarrow N_{\mathrm{dense}}=16,\quad N_{\mathrm{causal}}=10$$
+
+**Step 4.** Doubling length quadruples dense score entries; masking does not itself prove reduced storage.
+
+$$L=8\Longrightarrow N_{\mathrm{dense}}=64,\quad N_{\mathrm{causal}}=36$$
+
+### Solved numerical example
+
+With sequence length four and one attention head, there are sixteen dense scores. At length eight there are sixty-four. A causal mask permits 4+3+2+1=10 positions at length four, although a naive dense implementation may still allocate all sixteen scores.
+
+### Guided teaching lab
+
+Length four gives sixteen dense attention scores and ten causal legal entries, from row counts one,two,three,four. Length eight gives sixty-four dense scores but thirty-six legal causal entries. A residual vector [1,2] plus update [0.1,-0.2] gives [1.1,1.8].
+
+### Assumptions
+
 Residual widths agree and attention masks reflect the intended information access. Synthetic tensors test mechanics rather than language understanding.
 
-## Advantages
-Attention enables flexible cross-position communication; shared positionwise networks and residual structure make deep stacks reusable across tasks.
+## Retained executable regression lab
 
-## Limitations
-Dense attention costs grow quickly with context length. Architecture capacity does not guarantee factuality, calibration or safe generation.
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
-## Common mistakes
-Omitting position information, leaking future tokens, confusing encoder output with generated text and interpreting random-block outputs as learned embeddings are serious conceptual errors.
+```python
+L = 4
+dense = L * L
+causal = sum(range(1, L + 1))
+assert dense == 16 and causal == 10
+assert (2 * L) ** 2 == 4 * dense
+x = [1.0, 2.0]
+update = [0.1, -0.2]
+assert [a + b for a, b in zip(x, update)] == [1.1, 1.8]
+```
 
-## Comparison with alternatives
-RNNs process recurrent state sequentially, CNNs emphasize local neighborhoods and Transformers use attention-based communication. Efficient attention variants change implementation or connectivity tradeoffs rather than removing every scaling limit.
-
-## Coding exercises
-Count legal causal scores at length eight. Answer: 8*9/2=36. Explain separately whether the chosen implementation stores a dense 64-entry matrix.
-
-## Mathematical exercises
-Does a residual addition double the feature width? Answer: no. It adds corresponding coordinates, so width stays fixed; concatenation would be a different operation.
-
-## Quiz with answer explanations
-Does an encoder-only random Transformer automatically generate meaningful continuations? A: yes; B: no. Answer B. Meaningful generation requires a suitable objective, output head, decoding process and trained parameters.
-
-## Real-world mini-project
-Implement a tiny character-level causal model as an optional CPU exercise with an explicitly provided short corpus. Deliver train/validation token splits, shift/mask tests, loss curves and generated samples labeled as toy outputs rather than useful language-model performance.
-
-## Interview questions
-What distinguishes pre-norm from post-norm? Answer: normalization placement relative to the residual addition. Why does length dominate attention memory? Answer: each query can compare with every key.
-
-## Revision summary
-A Transformer is more than attention: residuals, normalization, position, feedforward layers, masks and training objective jointly define the model.
-
-## Further reading
-- [Attention Is All You Need](https://arxiv.org/abs/1706.03762).
-- [PyTorch TransformerEncoderLayer](https://docs.pytorch.org/docs/stable/generated/torch.nn.TransformerEncoderLayer.html).
+```python
+import numpy as np
+L = 4
+allowed = np.tril(np.ones((L, L), dtype=bool))
+assert allowed.sum() == 10 and (not allowed[0, 1])
+X = np.arange(12, dtype=float).reshape(4, 3)
+mu = X.mean(axis=-1, keepdims=True)
+var = X.var(axis=-1, keepdims=True)
+N = (X - mu) / np.sqrt(var + 1e-05)
+assert N.shape == X.shape
+np.testing.assert_allclose(N.mean(axis=-1), 0.0, atol=1e-12)
+```

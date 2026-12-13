@@ -1,0 +1,285 @@
+---
+id: preprocessing-mcar-mar-and-mnar
+title: "MCAR, MAR and MNAR"
+status: published
+---
+
+Required lesson IDs: `eda-missing-data`, `evaluation-train-validation-test-splitting`.
+
+# MCAR, MAR and MNAR
+
+A missing cell is not simply a numerical inconvenience. The process that made it missing determines which conclusions can be defended. Imagine a hospital that sometimes loses a blood-pressure reading because its device fails, sometimes does not measure patients in a particular ward, and sometimes omits measurements because the reading itself is exceptionally high. Each can produce blank cells, but the three mechanisms have different consequences. A model that fills blanks without considering why they occur can learn the wrong relationship and fail when the recording process changes.
+
+## Learning objectives
+
+- Distinguish MCAR, MAR and MNAR using conditional probabilities and practical examples.
+- Separate evidence about missingness from assumptions about unseen values.
+- Calculate selection bias in a small complete-data example and perform sensitivity analysis.
+- Construct missingness indicators and investigate observed patterns without leaking evaluation information.
+
+**Prerequisites:** Missing data; train, validation and test splitting. Recall that conditional probability describes a probability given a known event. We use synthetic data with deliberately hidden values so the true mechanism is known in these examples only.
+
+## A notation that handles more than one missing column
+
+Let $X=(X_{obs},X_{mis})$ be the conceptual complete data, partitioned according to the realized missingness pattern. Let $R$ denote that pattern, with $R_j=1$ when feature $j$ is missing and $R_j=0$ otherwise. For a single feature, $R$ is a binary indicator. We model the probability of a pattern given the complete data, $P(R=r\mid X=x)$; $r$ and $x$ denote particular realizations. These mechanisms concern the data-generating process, not the spelling of a null marker.
+
+| Mechanism | Conditional description | Illustrative cause |
+|---|---|---|
+| MCAR (missing completely at random) | $P(R=r\mid X)=P(R=r)$ | Independent random equipment failure |
+| MAR (missing at random) | $P(R=r\mid X)=P(R=r\mid X_{obs})$ for the pattern in question | Missing income depends on an observed region, not income given region |
+| MNAR (missing not at random) | Dependence on unseen values remains after conditioning on observed information | High incomes less likely to be reported, even within region |
+
+These are population-level conditions. An MCAR sample can show accidental imbalance. MAR does **not** imply equal missing rates across groups. MNAR is not simply a high rate of missingness. It is a residual dependence on unseen information. Mechanisms can coexist across columns and recording stages. The precise MAR statement concerns the observed component for each realized pattern, not an arbitrary fixed subset called observed.
+
+## Derive how selection changes the observed mean
+
+Let $Y$ be a numerical feature, and $p=P(R=1)$ with $0<p<1$. The complete-population mean satisfies the law of total expectation:
+
+$$\mu=E[Y]=E[Y\mid R=0](1-p)+E[Y\mid R=1]p.$$
+
+Let $\mu_o=E[Y\mid R=0]$ and $\mu_m=E[Y\mid R=1]$. Subtract the complete mean from the observed mean:
+
+$$\mu_o-\mu=\mu_o-(1-p)\mu_o-p\mu_m$$
+
+$$=p(\mu_o-\mu_m).$$
+
+The sign is determined by which values disappear. Under MCAR the two conditional population means agree when expectations exist. In a finite realized sample, its observed mean can still differ from the complete sample mean. Under MAR the equality may hold **within** relevant observed strata but not after pooling a selected sample. Under MNAR even within-stratum differences can remain. The complete mean is unidentified from observed values and $p$ alone unless additional information constrains $\mu_m$.
+
+## Worked example: identical blanks, different complete data
+
+Take complete binary measurements $[0,0,1,1]$. Hide both ones. Complete mean $(0+0+1+1)/4=0.5$. Observed mean $(0+0)/2=0$. With $p=0.5$, bias $0.5(0-1)=-0.5$. But an analyst sees only $[0,0,?,?]$. The same observed pattern is consistent with complete measurements $[0,0,0,0]$ and many stochastic mechanisms. There is no algorithm that can infer the two true missing values from that pattern alone.
+
+```text
+Complete values:    0   0   1   1
+Selection mask:     O   O   M   M
+Visible values:     0   0   ?   ?
+Observed mean: 0         Complete mean: 0.5
+```
+
+### Pure Python: simulate a known selective mechanism
+
+```python
+values = [0, 0, 1, 1]
+missing = [v == 1 for v in values]
+visible = [None if m else v for v, m in zip(values, missing)]
+observed = [v for v in visible if v is not None]
+print('Visible:', visible)
+print('Complete mean:', sum(values) / len(values))
+print('Observed mean:', sum(observed) / len(observed))
+```
+
+Expected output:
+
+```text
+Visible: [0, 0, None, None]
+Complete mean: 0.5
+Observed mean: 0.0
+```
+
+The Boolean mask is created from the actual value, which would be inaccessible in a real missing row. `zip` preserves row alignment. The denominator for observed values is 2, not 4; dividing by 4 would wrongly treat blanks as zeros.
+
+### NumPy: generate three mechanisms and compare known rates
+
+We intentionally construct deterministic teaching masks, rather than claim to diagnose the mechanisms from a random simulation. In the MAR construction the observed group dictates which entries are missing, with no further dependence on outcome within a group. One group has no observed outcomes; this illustrates a positivity/overlap failure even under MAR.
+
+```python
+import numpy as np
+x = np.array([0., 1., 0., 1., 0., 1., 0., 1.])
+g = np.array(['A'] * 4 + ['B'] * 4)
+# Balanced realized mask, possible under independent MCAR coin flips.
+mask_balanced = np.array([True, True, False, False] * 2)
+mask_group = g == 'B'
+mask_value = x == 1
+for name, mask in [('balanced', mask_balanced), ('group', mask_group), ('value', mask_value)]:
+    print(name, 'missing:', float(mask.mean()), 'observed mean:', float(x[~mask].mean()))
+```
+
+Expected output:
+
+```text
+balanced missing: 0.5 observed mean: 0.5
+group missing: 0.5 observed mean: 0.5
+value missing: 0.5 observed mean: 0.0
+```
+
+The first mask is **one possible realization** of an MCAR process, not evidence that a deterministic balanced selection is stochastic MCAR. Equal total missingness rates do not establish equal bias. The group example happens to have the same group means because the complete fixture was constructed that way; in practice they may differ and no B measurements are available to estimate the B mean directly.
+
+### Pandas: inspect observable associations
+
+```python
+import pandas as pd
+frame = pd.DataFrame({'ward': ['A', 'A', 'A', 'B', 'B', 'B'],
+                      'reading': [10., 20., None, 30., None, None]})
+frame['missing'] = frame['reading'].isna().astype(int)
+summary = frame.groupby('ward').agg(rows=('missing', 'size'),
+                                    missing=('missing', 'sum'), rate=('missing', 'mean'))
+for ward, row in summary.iterrows():
+    print(ward, int(row['rows']), int(row['missing']), round(row['rate'], 3))
+```
+
+Expected output:
+
+```text
+A 3 1 0.333
+B 3 2 0.667
+```
+
+`size` counts all rows; `sum` counts missing flags; mean of binary indicators is a proportion. Different rates suggest examining ward protocols. This tiny sample alone is not a statistical rejection of MCAR, and association with ward does not prove MAR instead of MNAR. Little's MCAR test, where its assumptions hold, can provide evidence against MCAR, but failure to reject does not establish MCAR. A fitted missingness classifier likewise predicts observed associations, not unobserved dependence.
+
+### Scikit-learn: a missingness indicator on real measured features
+
+Iris is a bundled measured botanical dataset. For this exercise we intentionally insert blanks in training feature 0; the inserted missingness is artificial, not a defect in Iris. Reserve held-out rows before creating the training transform.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.impute import MissingIndicator
+X, y = load_iris(return_X_y=True)
+train, test = train_test_split(X, test_size=0.2, random_state=7, stratify=y)
+train[::5, 0] = np.nan
+indicator = MissingIndicator(features='all').fit(train)
+flags = indicator.transform(train)
+print('Train/test rows:', len(train), len(test))
+print('Training blanks:', flags.sum(axis=0).tolist())
+print('Indicator matches mask:', bool(np.array_equal(flags, np.isnan(train))))
+print('Held-out shape:', indicator.transform(test).shape)
+```
+
+Expected output:
+
+```text
+Train/test rows: 120 30
+Training blanks: [24, 0, 0, 0]
+Indicator matches mask: True
+Held-out shape: (30, 4)
+```
+
+`features='all'` maintains one indicator per feature even if no training value is missing in a column. The indicator is not an imputer; its Boolean output can be combined with imputed numeric features. Recording process changes can turn useful flags into spurious predictors. If the missing flag is generated only after the prediction cutoff, it is leakage.
+
+## Sensitivity analysis: make the unidentifiable assumption explicit
+
+For observed binary values $[0,0]$ and two missing cells, suppose the missing mean ranges from 0 to 1. The complete mean then ranges from 0 to 0.5. A single mean fill of zero is one extreme, not a confidence interval. If external knowledge gives a narrower plausible range, report the assumptions alongside the results.
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import matplotlib.pyplot as plt
+missing_means = [0, 0.25, 0.5, 0.75, 1]
+complete = [0.5 * m for m in missing_means]
+fig, ax = plt.subplots(figsize=(6, 3.4))
+ax.plot(missing_means, complete, marker='o')
+ax.set(xlabel='Assumed mean of missing values', ylabel='Implied complete mean',
+       title='Sensitivity to an unidentified mean', ylim=(0, 0.55))
+ax.grid(alpha=0.25)
+fig.tight_layout()
+print('Range:', min(complete), max(complete))
+plt.show()
+```
+
+Expected output:
+
+```text
+Range: 0.0 0.5
+```
+
+The line shows **assumed** missing means, not estimated probabilities. The slope is the missing fraction. In a real problem, consider pattern-mixture or selection models, external validation samples, follow-up measurements and domain-defined plausible bounds. Multiple imputation under MAR requires an appropriate model and uncertainty propagation; it does not automatically handle MNAR. For predictive tasks evaluate complete pipelines on held-out observations representative of actual deployment missingness, and monitor rates after release.
+
+## Practice and worked solutions
+
+**Conceptual.** A survey omits salary more often among known contractors. Is MAR established? Hint: consider salary within employment groups. Solution: observed association contradicts strict MCAR at population level if real; salary may still affect response within each group, so MAR is a working assumption requiring justification.
+
+**Calculation.** Of 100 cases, 20 missing; observed mean 50. Suppose missing mean is 80. Hint: weight both groups by their sizes. Solution: complete mean $0.8(50)+0.2(80)=56$; observed-minus-complete bias $-6$. If missing mean is 20, complete mean is 44 and bias +6.
+
+**Coding.** Reverse the selective mask from the first example and calculate bias. The complete sample is unchanged.
+
+```python
+x = [0, 0, 1, 1]
+observed = [v for v in x if v != 0]
+print('Observed mean:', sum(observed) / len(observed))
+print('Bias:', sum(observed) / len(observed) - sum(x) / len(x))
+```
+
+Expected output:
+
+```text
+Observed mean: 1.0
+Bias: 0.5
+```
+
+**Debugging.** A teammate writes `if value: keep(value)`. This removes valid zeros and retains some invalid representations. Define missingness explicitly (`is None` for this toy list; `isna` for pandas), retain zeros and test the counts.
+
+**Interview.** Can random deletion be used to prove that median imputation will work for missing production incomes? No. Artificial independent deletion tests a specific MCAR-like stressor, not the potentially MNAR production mechanism; evaluate realistic missingness and make sensitivity assumptions explicit.
+
+## Revision and references
+
+MCAR is independence; MAR allows observed dependence; MNAR retains unseen dependence. Missingness rates, flags and tests are diagnostics, not mechanism proof. Distinguish inference from predictive performance and document the prediction cutoff, missingness assumptions and plausible sensitivity scenarios.
+
+- Rubin, D. B. (1976), [Inference and missing data](https://doi.org/10.1093/biomet/63.3.581).
+- [Scikit-learn imputation of missing values](https://scikit-learn.org/stable/modules/impute.html).
+- [Pandas missing data](https://pandas.pydata.org/docs/user_guide/missing_data.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `preprocessing-mcar-mar-and-mnar-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Suppose X is binary with equal probability of zero and one. Observe every zero and hide every one. The population mean is one half, but conditioning on observation makes the probability of one zero, so the observed mean becomes zero. No statistic computed only from the visible zeros can identify the hidden distribution without assumptions or additional information. This demonstrates why a missingness audit cannot be reduced to filling cells.
+
+### Guided mathematical steps
+
+**Step 1.** The teaching fixture knows the complete values; this information would be unavailable for genuinely missing observations.
+
+$$\bar x_{\mathrm{complete}}=(0+0+1+1)/4=0.5$$
+
+**Step 2.** Selecting out all ones changes the observed mean despite a 50% missing rate.
+
+$$\bar x_{\mathrm{observed}}=(0+0)/2=0$$
+
+**Step 3.** Selecting out zeros instead reverses the direction with the same missing fraction.
+
+$$\bar x_{\mathrm{reverse\ mask}}=(1+1)/2=1$$
+
+### Solved numerical example
+
+Complete teaching values are $(0,0,1,1)$. Hiding the last two yields observed mean zero instead of complete mean 0.5. If each row were independently hidden by the same coin regardless of value, complete-case means would not have this systematic selection mechanism, although finite-sample noise remains.
+
+### Guided teaching lab
+
+Complete [0,0,1,1] has mean 0.5. Hiding every one leaves [0,0] with mean zero. Hiding every zero instead leaves [1,1] with mean one. Both have the same 50% missingness rate, showing that a rate alone does not specify the bias direction.
+
+### Assumptions
+
+Mechanism classifications depend on what is recorded and conditioned on. Ignorable likelihood inference under MAR also needs suitable parameter-distinctness conditions; MAR alone does not make every simple imputation valid.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x = np.array([0., 0., 1., 1.])
+missing = x == 1
+observed = x[~missing]
+assert x.mean() == .5 and observed.mean() == 0.
+display = x.copy()
+display[missing] = np.nan
+assert np.isnan(display).sum() == 2
+assert np.nanmean(display) == 0.
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.impute import MissingIndicator
+X = load_iris().data.copy()
+X[::5, 0] = np.nan
+mask = MissingIndicator(features='all').fit_transform(X)
+np.testing.assert_array_equal(mask, np.isnan(X))
+assert mask[:, 0].sum() == 30
+```

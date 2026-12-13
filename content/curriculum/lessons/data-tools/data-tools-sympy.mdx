@@ -4,47 +4,246 @@ title: "SymPy"
 status: published
 ---
 
-# SymPy
-
-## Introduction
-SymPy manipulates symbolic expressions exactly. Learn to distinguish exact rational construction, simplification under assumptions and numerical approximation.
-
-## Learning objectives
-- `data-tools-sympy-apply`: apply tools sympy to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# SymPy
 
-## Why the concept exists
-Derive and independently check a small loss-function gradient before implementing numerical code. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+NumPy represents numbers, usually as finite-precision floating-point values. SymPy represents mathematical objects such as symbols, exact rational numbers and expressions. It is particularly useful for checking derivatives used in optimization and deriving formulas before evaluating them numerically.
 
-## Real-world motivation
-Derive and independently check a small loss-function gradient before implementing numerical code.
+## Learning objectives
 
-## Intuitive explanation
-A symbol is an unevaluated mathematical placeholder, while a floating-point number already contains a numerical approximation.
+- Construct exact symbolic expressions, substitute values and simplify identities under appropriate assumptions.
+- Derive and verify derivatives and definite integrals.
+- Convert a trusted symbolic expression to a numerical array function.
+- Distinguish algebraic equivalence, numerical approximation and domain restrictions.
 
-## Detailed theory
-Create symbolic variables with symbols and state assumptions such as positivity when justified. Rational(1,3) constructs an exact fraction; Python 1/3 evaluates to a float before SymPy receives it. diff differentiates an expression, integrate finds a symbolic integral when possible, and subs substitutes values. simplify seeks a simpler equivalent expression but is not a universal normal-form or theorem-proving guarantee. Identities involving square roots, logarithms and powers depend on domains: sqrt(x*x) is not x for every real x. Positive-symbol assumptions can justify that simplification. evalf approximates a symbolic result numerically, and lambdify can create a numerical callable for array evaluation. Do not accept arbitrary untrusted expressions for parsing as if symbolic tools were a security sandbox. Verify a derived formula by substitution and numerical comparison at ordinary and boundary points.
+Prerequisites: Python arithmetic, functions and basic algebra. Examples require `sympy` and, where stated, NumPy. Native Python recommended. Do not parse arbitrary untrusted expressions or call `lambdify` on them.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: Differentiate x cubed to obtain 3*x squared, then differentiate 2*x to obtain 2. At x=2, 3*4+2=14.
+## 1. Symbols versus numbers
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+A symbol such as $x$ is an abstract mathematical variable. It can appear in a formula without being assigned a particular value. A Python variable named `x` can hold a SymPy Symbol object; it is the object, not its Python variable name, that participates in symbolic algebra. `Rational(1,3)` represents exactly one-third, whereas `1/3` in ordinary Python first produces an approximate binary floating-point number.
 
-## Step-by-step derivation
+```python
+import sympy as sp
+x = sp.symbols('x')
+f = x**3 + 2*x
+print('Expression:', f)
+print('Substitution:', f.subs(x, 2))
+print('Exact:', sp.Rational(1,3)*3)
+print('Numeric:', round(float(sp.Rational(1,3)), 6))
+print('Symbolic expansion:', sp.expand((x+1)**2))
+```
+
+Expected output:
+
+```text
+Expression: x**3 + 2*x
+Substitution: 12
+Exact: 1
+Numeric: 0.333333
+Symbolic expansion: x**2 + 2*x + 1
+```
+
+`subs` replaces symbols with values or other expressions. It does not change the original expression, since SymPy expressions are generally immutable. `expand` and `factor` transform representations; `simplify` tries useful transformations but is not a general proof engine or a promise of the shortest possible expression. The displayed expression order can differ across versions while mathematical meaning stays the same.
+
+## 2. Derivatives as a change rate
+
+For a real differentiable function $f(x)=x^3+2x$, the power rule says $d(x^k)/dx=kx^{k-1}$ and linearity allows derivatives of terms to be added. Thus
+
+$$f'(x)=3x^2+2.$$
+
+At $x=2$, substitute into the derivative: $3(2^2)+2=12+2=14$. The value of the original function at 2 is 12, not 14. The derivative describes local rate of change; it is not the function value. A central finite-difference approximation is
+
+$$D_h f(x)=\frac{f(x+h)-f(x-h)}{2h},$$
+
+where $h$ is a small positive step. For this polynomial, expand the numerator to obtain $6x^2h+2h^3+4h$. Dividing by $2h$ gives $3x^2+h^2+2$, approaching the exact derivative as $h\to0$. In floating-point arithmetic, excessively small h causes cancellation; reducing h is not always better.
+
+```python
+import sympy as sp
+x = sp.symbols('x')
+f = x**3+2*x
+d = sp.diff(f,x)
+print('Derivative:', d)
+print('At x=2:', d.subs(x,2))
+h = 1e-4
+numeric_f = lambda z: z**3+2*z
+approx = (numeric_f(2+h)-numeric_f(2-h))/(2*h)
+print(f'Finite difference: {approx:.6f}')
+```
+
+Expected output:
+
+```text
+Derivative: 3*x**2 + 2
+At x=2: 14
+Finite difference: 14.000000
+```
+
+Symbolic differentiation works on the expression structure; the numerical approximation samples values on either side. In machine learning, comparing an analytic gradient against finite differences is useful for debugging, but automatic differentiation frameworks usually scale better than explicit symbolic expressions for large neural networks.
+
+## 3. Derive a loss gradient
+
+For predictions $\hat y_i=wx_i$, the mean squared error for n observations is $L(w)=n^{-1}\sum_i(wx_i-y_i)^2$. Here w is a scalar parameter, $x_i$ a fixed input and $y_i$ a fixed target. By the chain rule,
+
+$$\frac{dL}{dw}=\frac{2}{n}\sum_i x_i(wx_i-y_i).$$
+
+For x=[1,2] and y=[3,5], $L(w)=((w-3)^2+(2w-5)^2)/2$. Its gradient is $(w-3)+2(2w-5)=5w-13$. Setting it to zero gives $w=13/5=2.6$. The second derivative is 5, positive, so this is the unique minimum. The residuals are -0.4 and 0.2; MSE $(0.16+0.04)/2=0.1$.
+
+```python
+import sympy as sp
+w = sp.symbols('w', real=True)
+loss = ((w-3)**2 + (2*w-5)**2)/2
+grad = sp.expand(sp.diff(loss,w))
+best = sp.solve(grad,w)[0]
+print('Gradient:', grad)
+print('Minimizer:', best)
+print('Second derivative:', sp.diff(loss,w,2))
+print('Minimum MSE:', loss.subs(w,best))
+```
+
+Expected output:
+
+```text
+Gradient: 5*w - 13
+Minimizer: 13/5
+Second derivative: 5
+Minimum MSE: 1/10
+```
+
+`solve` returns symbolic solutions under assumptions. Inspect multiple solutions and their domains; solving a derivative equal to zero does not by itself prove a minimum. The loss here is strictly convex because the second derivative is positive everywhere.
+
+## 4. Integrals and assumptions
+
+An antiderivative of $x^2$ is $x^3/3+C$. A definite integral removes the arbitrary constant by subtracting values at the endpoints: $\int_0^1x^2dx=(1^3-0^3)/3=1/3$. SymPy may return an unevaluated Integral for difficult expressions; symbolic success is not universal.
+
+For a real variable, $\sqrt{x^2}=|x|$, not always x. If x is negative, e.g. -2, the square root is +2. If a symbol is explicitly positive, the simplification to x is correct on that restricted domain.
+
+```python
+import sympy as sp
+x = sp.symbols('x', real=True)
+p = sp.symbols('p', positive=True)
+print('Integral:', sp.integrate(x**2,(x,0,1)))
+print('Real x:', sp.sqrt(x**2))
+print('At -2:', sp.sqrt(x**2).subs(x,-2))
+print('Positive p:', sp.sqrt(p**2))
+```
+
+Expected output:
+
+```text
+Integral: 1/3
+Real x: Abs(x)
+At -2: 2
+Positive p: p
+```
+
+Assumptions belong to the symbol objects. Two symbols with the same printed name but different assumptions need not be interchangeable. Declare only facts justified by the problem; do not mark a variable positive merely to obtain a prettier formula. Similar restrictions apply to logarithms, powers and division by zero.
+
+## 5. Bridge symbolic and numerical computation
+
+```python
+import sympy as sp
+import numpy as np
+x = sp.symbols('x', real=True)
+f = sp.lambdify(x, x**2+1, modules='numpy')
+values = np.array([1.,2.])
+print('Inputs:', values.tolist())
+print('Outputs:', f(values).tolist())
+```
+
+Expected output:
+
+```text
+Inputs: [1.0, 2.0]
+Outputs: [2.0, 5.0]
+```
+
+`lambdify` generates a callable that uses numerical library operations. This avoids repeatedly substituting each row symbolically. It can execute generated Python code; never apply it to untrusted input. For large symbolic expressions, expression growth and compilation cost can dominate. Use NumPy, SciPy or automatic differentiation where appropriate. A numerical expression is approximate even when its symbolic source is exact.
+
+## 6. Practice with worked solutions
+
+**Hints before checking the worked solutions:** Use an inner variable for the squared expression and multiply the two derivatives. In the exact-rational exercise, check whether Python has already evaluated a floating-point division before SymPy receives its arguments.
+
+**Numerical.** Differentiate $(2x+1)^2$. Let $u=2x+1$, so $d(u^2)/du=2u$ and $du/dx=2$. Multiply by the chain rule to obtain $4(2x+1)=8x+4$. At x=1 the derivative is 12.
+
+```python
+import sympy as sp
+x = sp.symbols('x')
+d = sp.diff((2*x+1)**2,x)
+print('Expanded derivative:', sp.expand(d))
+print('At 1:', d.subs(x,1))
+print('Equivalent:', sp.simplify(d-4*(2*x+1)) == 0)
+```
+
+Expected output:
+
+```text
+Expanded derivative: 8*x + 4
+At 1: 12
+Equivalent: True
+```
+
+**Conceptual.** Does a successful `simplify(a-b)==0` prove equality for every possible input? It supports equivalence within the expression's domain and assumptions. If cancellation removed a denominator, original excluded values may remain excluded. For instance $(x^2-1)/(x-1)=x+1$ for x not equal to 1; at 1 the original is undefined.
+
+**Debugging.** A learner writes `sp.Rational(1/3)` expecting exactly 1/3. Python first computes a float; Rational then represents that float's value rather than the intended fraction. Write `sp.Rational(1,3)` instead.
+
+**Applied.** Before implementing a custom loss, define its variables, derive gradients for each parameter, use a tiny hand-computable fixture and compare the symbolic gradient, numerical finite difference and implementation. Test multiple nonzero inputs and boundaries; a single matching value could be accidental. For nonsmooth objectives, derivatives at kinks require separate treatment.
+
+**Interview.** Why use numerical differentiation or automatic differentiation rather than symbolic differentiation alone? Symbolic manipulation gives explicit formulas but may grow exponentially in size or be unavailable for certain expressions. Automatic differentiation evaluates derivatives of supported computation graphs; finite differences offer approximate checks. Neither is a replacement for choosing the correct objective.
+
+## References
+
+[SymPy introductory tutorial](https://docs.sympy.org/latest/tutorials/intro-tutorial/index.html), [calculus](https://docs.sympy.org/latest/tutorials/intro-tutorial/calculus.html), [assumptions](https://docs.sympy.org/latest/guides/assumptions.html), [lambdify](https://docs.sympy.org/latest/modules/utilities/lambdify.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-sympy-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Differentiate x cubed to obtain 3*x squared, then differentiate 2*x to obtain 2. At x=2, 3*4+2=14. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** Define the symbolic function before differentiating.
+
+$$f(x)=x^3+2x$$
+
+**Step 2.** Apply the power rule and derivative of the linear term separately.
+
+$$f\prime(x)=3x^2+2$$
+
+**Step 3.** Substitute after obtaining the general derivative.
+
+$$f\prime(2)=3(2^2)+2=14$$
+
+**Step 4.** For the independent chain-rule exercise, name the inner function u.
+
+$$g(x)=(2x+1)^2,\quad u(x)=2x+1$$
+
+**Step 5.** Multiply the outer derivative by the inner derivative; at x=1 this gives twelve.
+
+$$g\prime(x)=2u(x)\,u\prime(x)=2(2x+1)\cdot2=4(2x+1)$$
+
+### Solved numerical example
+
 Differentiate x cubed to obtain 3*x squared, then differentiate 2*x to obtain 2. At x=2, 3*4+2=14.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Guided teaching lab
+
+For x cubed plus two x, differentiation gives three x squared plus two. At x=2 this is 3*4+2=14. The exact integral of x squared from zero to one is 1/3. The positive-symbol example simplifies sqrt(x*x) to x; for a general real negative x that expression instead equals its absolute value.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import sympy as sp
@@ -57,12 +256,6 @@ assert sp.Rational(1,3)*3 == 1
 assert sp.integrate(x**2, (x,0,1)) == sp.Rational(1,3)
 ```
 
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-SymPy supplies exact symbolic reasoning; NumPy and SciPy supply numerical evaluation. Use each where its representation fits. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 import sympy as sp
 import numpy as np
@@ -72,46 +265,6 @@ function = sp.lambdify(x, x**2+1, "numpy")
 np.testing.assert_allclose(function(np.array([1.,2.])), [2.,5.])
 ```
 
-## Output interpretation
-The derivative is 3*x squared plus 2 and equals 14 at x=2. The exact integral is Rational(1,3), and the numerical callable returns [2,5].
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-Differentiate x cubed to obtain 3*x squared, then differentiate 2*x to obtain 2. At x=2, 3*4+2=14. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Derive and independently check a small loss-function gradient before implementing numerical code. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A symbol is an unevaluated mathematical placeholder, while a floating-point number already contains a numerical approximation. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Symbolic integration may remain unevaluated, and complex expressions can become expensive. Exact algebra does not establish that the model describes real observations.
-
-## Common mistakes
-Do not simplify away domain conditions, confuse symbols with strings or treat arbitrary expression parsing as safe input handling.
-
-## Comparison with alternatives
-SymPy supplies exact symbolic reasoning; NumPy and SciPy supply numerical evaluation. Use each where its representation fits.
-
-## Coding exercises
-Verify the chain-rule derivative of (2*x+1) squared.
-
-Answer: Differentiate symbolically and compare with the independently derived 4*(2*x+1).
-
-Run this worked solution and then change one boundary input:
-
 ```python
 import sympy as sp
 x = sp.symbols("x")
@@ -119,25 +272,3 @@ actual = sp.diff((2*x+1)**2, x)
 assert sp.simplify(actual-4*(2*x+1)) == 0
 assert actual.subs(x, 1) == 12
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: Differentiate x cubed to obtain 3*x squared, then differentiate 2*x to obtain 2. At x=2, 3*4+2=14.
-
-Answer: Differentiate x cubed to obtain 3*x squared, then differentiate 2*x to obtain 2. At x=2, 3*4+2=14. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Which preserves an exact one-third? A: Python 1/3 evaluated first; B: Rational(1,3).
-
-Answer B. Rational constructs an exact symbolic ratio instead of starting from a binary floating-point approximation.
-
-## Real-world mini-project
-Derive and independently check a small loss-function gradient before implementing numerical code. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not simplify away domain conditions, confuse symbols with strings or treat arbitrary expression parsing as safe input handling. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-SymPy manipulates symbolic expressions exactly. Learn to distinguish exact rational construction, simplification under assumptions and numerical approximation. Remember the checked outcome: The derivative is 3*x squared plus 2 and equals 14 at x=2. The exact integral is Rational(1,3), and the numerical callable returns [2,5]. The main caution is: Symbolic integration may remain unevaluated, and complex expressions can become expensive. Exact algebra does not establish that the model describes real observations.
-
-## Further reading
-- [SymPy tutorial](https://docs.sympy.org/latest/tutorials/intro-tutorial/index.html).

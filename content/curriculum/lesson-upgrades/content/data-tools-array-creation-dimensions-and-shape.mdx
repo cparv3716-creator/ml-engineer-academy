@@ -1,0 +1,389 @@
+---
+id: data-tools-array-creation-dimensions-and-shape
+title: "Array creation, dimensions and shape"
+status: published
+---
+
+Required lesson IDs: `python-basic-problem-solving`.
+
+# Array creation, dimensions and shape
+
+Suppose you are building a model that predicts the energy consumption of a building from sensor readings. Each observation has a temperature and a humidity. Before fitting a model, you need to know how many observations you have, how many measurements describe each one, and which measurements are being manipulated. NumPy gives these distinctions a precise vocabulary: arrays, axes, shapes and data types.
+
+## Learning objectives
+
+- Create scalar, vector, matrix and higher-dimensional arrays and interpret their shapes.
+- Distinguish array dimensions, element count, dtype, storage and axes.
+- Choose a creation function based on whether you know the data, count, range or desired initial value.
+- Compute and inspect feature-wise summaries, preserve observation identity and use train-only statistics.
+- Diagnose ragged data, precision loss, overflow and incompatible shapes before model training.
+
+You should know Python lists, loops and functions. The pure Python examples need no packages. NumPy and, for a final comparison, scikit-learn are optional local dependencies. The examples use a small synthetic sensor dataset; no external data is needed.
+
+## 1. The observation-feature contract
+
+| Observation | Temperature (C) | Humidity (%) |
+|---|---:|---:|
+| A | 18 | 40 |
+| B | 20 | 50 |
+| C | 22 | 60 |
+
+A numerical matrix holds these six measurements. The observation IDs are separate metadata, not extra numeric features. A downstream estimator normally expects one row per sample and one column per feature. The feature names, order and units are part of its input contract.
+
+```text
+                 feature axis 1
+                   0      1
+                 temp   humidity
+observation 0     18      40
+axis 0      1     20      50
+            2     22      60
+
+shape = (3, 2); ndim = 2; size = 6
+```
+
+A scalar array has zero axes, shape `()` and size 1. A vector of three readings has shape `(3,)`: the trailing comma distinguishes a Python one-element tuple. A column matrix has shape `(3, 1)` and two axes. A batch of four RGB images of height 32 and width 32 may use shape `(4, 32, 32, 3)`; some frameworks instead use channels-first. Shape alone does not tell you the semantic axis convention.
+
+For an array with $k$ axes, let $d_j$ be the nonnegative integer length of axis $j$, where $j=0,\ldots,k-1$. Its element count $N$ is
+
+$$
+N=\prod_{j=0}^{k-1}d_j.
+$$
+
+For the sensor table, $k=2$, $d_0=3$ and $d_1=2$. Multiplying the independent coordinate choices gives
+
+$$
+N=d_0d_1=3\cdot2=6.
+$$
+
+A zero-length axis produces zero elements; a scalar is the empty product, which equals 1. The number of axes is not the number of elements. In particular, a vector with one million readings still has one axis.
+
+## 2. Create and inspect an ndarray
+
+```python
+import numpy as np
+x = np.array([[18, 40], [20, 50], [22, 60]], dtype=np.float64)
+print(x.tolist())
+print(x.ndim, x.shape, x.size, x.dtype.name)
+print(x.itemsize, x.nbytes)
+print(np.array(7).shape, np.array([7]).shape, np.array([[7]]).shape)
+```
+
+Expected output:
+
+```text
+[[18.0, 40.0], [20.0, 50.0], [22.0, 60.0]]
+2 (3, 2) 6 float64
+8 48
+() (1,) (1, 1)
+```
+
+`np.array` constructs an ndarray from the nested list. An ndarray normally stores values in a strided buffer with a fixed dtype, unlike a Python list of references to Python objects. `float64` uses 64 bits, or 8 bytes, per entry. The six-element data buffer uses $6\cdot8=48$ bytes; `nbytes` excludes object metadata and does not count other arrays or temporary buffers. A view can share this storage.
+
+The last print makes the scalar/vector/matrix distinction explicit. Add another observation and predict `shape`, `size` and `nbytes` before running it. A ragged list such as `[[1, 2], [3]]` is not a valid rectangular numeric feature matrix; do not force it into an object array to hide the problem.
+
+## 3. Creation patterns and dtype choices
+
+| Function | Use it when | Important choice |
+|---|---|---|
+| `array` | Measurements already exist | dtype and rectangular shape |
+| `zeros`, `ones`, `full` | Allocate initialized values | explicit shape, dtype |
+| `arange` | Integer positions or steps | stop excluded |
+| `linspace` | A specified number of equally spaced points | endpoint included by default |
+| `empty` | You will overwrite every entry | contents initially unspecified |
+| `eye` | A square identity matrix is needed | size and dtype |
+
+```python
+import numpy as np
+print(np.zeros((2, 3), dtype=int).tolist())
+print(np.ones((2, 2), dtype=int).tolist())
+print(np.full((2,), -1).tolist())
+print(np.arange(1, 6, 2).tolist())
+print(np.linspace(0, 1, 5).tolist())
+print(np.eye(2, dtype=int).tolist())
+```
+
+Expected output:
+
+```text
+[[0, 0, 0], [0, 0, 0]]
+[[1, 1], [1, 1]]
+[-1, -1]
+[1, 3, 5]
+[0.0, 0.25, 0.5, 0.75, 1.0]
+[[1, 0], [0, 1]]
+```
+
+The range call starts at 1, advances by 2 and stops before 6. Linspace fixes the number of points, so for five points between 0 and 1 there are four gaps of length $1/4$. Prefer linspace when a floating-point grid must contain a chosen number of points; floating-step `arange` can have surprising lengths or rounding effects. Zeros and ones initialize all entries, whereas `empty` must not be read before assignment.
+
+Dtypes are not decoration. `int8` stores integers from -128 to 127. A float32 array uses four data bytes per element and typically about seven decimal digits of precision; float64 uses eight and typically about fifteen to sixteen. These are approximate precision descriptions, not guaranteed significant figures for every calculation. Boolean arrays store truth values and are useful for masks. Text and mixed records are often better represented in pandas.
+
+```python
+import numpy as np
+small = np.array([120, 120], dtype=np.int8)
+print((small + small).tolist())
+print((small.astype(np.int64) + small).tolist())
+try:
+    np.array([[1, 2], [3]], dtype=float)
+except ValueError:
+    print('ragged rows rejected')
+```
+
+Expected output:
+
+```text
+[-16, -16]
+[240, 240]
+ragged rows rejected
+```
+
+The first result wraps because 240 is outside signed 8-bit range: subtract 256 to obtain -16. Casting *before* arithmetic prevents this particular overflow. Casting a value after it overflowed cannot recover the original. Wider integers also have finite limits. Casting a real-valued measurement to integer can discard its fractional part; avoid doing this just to reduce memory.
+
+## 4. Axes and numerical reasoning
+
+Reducing an axis means combining all positions along it. For a matrix $X$ with $n$ rows and $d$ columns, feature $j$ has mean
+
+$$
+\mu_j=\frac{1}{n}\sum_{i=1}^{n}X_{ij},\qquad j=1,\ldots,d.
+$$
+
+Here mathematical indices begin at 1, unlike Python. The equation gives equal weight to each of the $n>0$ observations. In our table, temperature values sum to $18+20+22=60$ and humidity values sum to $40+50+60=150$. Divide each sum by 3:
+
+$$
+\mu_1=60/3=20,\qquad \mu_2=150/3=50.
+$$
+
+The means retain their feature units. Subtracting each mean from its own column gives the centered matrix $C$, where $C_{ij}=X_{ij}-\mu_j$.
+
+$$
+C=\begin{bmatrix}-2&-10\\0&0\\2&10\end{bmatrix}.
+$$
+
+A useful invariant is $\sum_i C_{ij}=\sum_i X_{ij}-n\mu_j=0$, because the mean's definition implies the original sum equals $n\mu_j$. Centering changes the origin, not the units or pairwise differences. Mixing temperature and humidity into one average is generally not meaningful even though NumPy permits it.
+
+## 5. Pure Python reference
+
+```python
+rows = [[18, 40], [20, 50], [22, 60]]
+means = [sum(row[j] for row in rows) / len(rows) for j in range(2)]
+centered = [[row[j] - means[j] for j in range(2)] for row in rows]
+print(means)
+print(centered)
+```
+
+Expected output:
+
+```text
+[20.0, 50.0]
+[[-2.0, -10.0], [0.0, 0.0], [2.0, 10.0]]
+```
+
+The first comprehension visits one feature at a time and accumulates its column. The second visits each observation and subtracts the matching mean. This assumes finite, nonempty rectangular input. It is deliberately a transparent reference, not an optimized implementation. Extend it to three features by replacing the hard-coded 2 with `len(rows[0])` after validating every row's length.
+
+## 6. NumPy operations and shape contracts
+
+```python
+import numpy as np
+x = np.array([[18., 40.], [20., 50.], [22., 60.]])
+means = x.mean(axis=0)
+centered = x - means
+print(means.tolist(), centered.tolist())
+print(centered.sum(axis=0).tolist())
+print(x[:, 0].tolist(), x.reshape(2, 3).shape)
+print((x @ np.array([2., 1.])).tolist())
+```
+
+Expected output:
+
+```text
+[20.0, 50.0] [[-2.0, -10.0], [0.0, 0.0], [2.0, 10.0]]
+[0.0, 0.0]
+[18.0, 20.0, 22.0] (2, 3)
+[76.0, 90.0, 104.0]
+```
+
+`axis=0` collapses the observation axis. Broadcasting supplies the matching mean to each entry; the next dedicated lessons develop its rules. `x[:, 0]` selects every row's first feature. Reshaping here preserves six values but changes the meaning of the rows, so do not use that reshaped table with the original three labels. The `@` operation combines the two features with weights 2 and 1; the first prediction is $18\cdot2+40=76$. In contrast, `x * weights` keeps both weighted features. A Python list multiplied by 2 repeats its elements; an ndarray multiplied by 2 scales them.
+
+NumPy provides random generation, matrix solvers and performance tools too. Later lessons explain how a reproducible generator, least squares, copies versus views, and fair benchmarking work. This introductory lesson intentionally focuses on array representation rather than pretending every operation is a shape-preserving change.
+
+## 7. Professional transformer: preserve training state
+
+A learner may be tempted to compute means again on held-out buildings. That changes the model's coordinate system and can leak evaluation information. A learned transformer makes the contract explicit.
+
+```python
+from sklearn.preprocessing import StandardScaler
+train = [[18, 40], [20, 50], [22, 60]]
+held_out = [[24, 70]]
+scaler = StandardScaler(with_std=False).fit(train)
+print(scaler.mean_.tolist())
+print(scaler.transform(held_out).tolist())
+print(scaler.mean_.tolist())
+```
+
+Expected output:
+
+```text
+[20.0, 50.0]
+[[4.0, 20.0]]
+[20.0, 50.0]
+```
+
+`fit` learns column means from training rows. `transform` subtracts those stored values without refitting; it does not demand that a held-out row become zero. `with_std=False` performs centering only. By default StandardScaler also divides by a training scale. An estimator using raw arrays cannot automatically infer that you swapped column identities; preserve a schema alongside the numerical values.
+
+## 8. Practice with worked solutions
+
+**Conceptual.** Are `(4,)` and `(4,1)` interchangeable? Hint: count axes. Solution: the former has one axis, the latter two; both contain four values, but broadcasting, indexing and estimator input validation treat them differently.
+
+**Numerical.** How many data bytes does a float32 batch shaped `(8,32,32,3)` require? Hint: multiply the axis lengths then multiply by 4. Solution: $8\cdot32\cdot32\cdot3=24576$ elements, or $98304$ bytes (96 KiB). This is one buffer, not total process memory.
+
+**Coding.** Construct a four-row table of temperatures 16, 18, 20, 22 and humidity 30, 40, 50, 60. Center both columns without mutating the source. Hint: reduce axis 0. Worked implementation:
+
+```python
+import numpy as np
+x = np.array([[16, 30], [18, 40], [20, 50], [22, 60]], dtype=float)
+original = x.copy()
+c = x - x.mean(axis=0)
+print(c.tolist())
+print(c.mean(axis=0).tolist(), np.array_equal(x, original))
+```
+
+Expected output:
+
+```text
+[[-3.0, -15.0], [-1.0, -5.0], [1.0, 5.0], [3.0, 15.0]]
+[0.0, 0.0] True
+```
+
+The column means are 19 and 45. Subtraction creates a new array, so the copy agrees with the original. The centered columns sum to zero.
+
+**Debugging.** A model requires `(n,1)` but a reading vector has `(n,)`. Hint: add an axis, not more data. Solution: `readings.reshape(-1,1)` or `readings[:,None]` creates a column representation. Do not reshape a genuinely multi-feature table into a single column; that would change observation identity.
+
+**Applied mini-project.** Build a sensor input contract. Accept a nonempty rectangular numeric matrix with two named features and separate IDs. Reject nonfinite entries unless a missingness policy is explicit. Store training means and verify held-out transformation with the example above. The solution consists of validating row count against IDs, checking two columns and finite values, fitting once, then transforming new rows in the same column order. A valid held-out example must produce `[4,20]`, not `[0,0]`.
+
+**Interview.** Why can two arrays with the same element count have different meanings? Their axis lengths assign coordinate roles. Shape `(2,3)` may describe two observations with three features, while `(3,2)` describes three observations with two features. The count alone cannot preserve row-feature semantics.
+
+## Revision
+
+Before every model computation, inspect shape, dtype, feature ordering and missingness. Decide which axis you intend to reduce. Select explicit creation routines and safe arithmetic types. Keep fitted training statistics unchanged on evaluation data. Use the next lessons to deepen indexing, broadcasting, linear algebra and measured performance.
+
+## References
+
+- [NumPy quickstart](https://numpy.org/doc/stable/user/quickstart.html)
+- [Array creation routines](https://numpy.org/doc/stable/reference/routines.array-creation.html)
+- [NumPy data types](https://numpy.org/doc/stable/user/basics.types.html)
+- [StandardScaler](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.StandardScaler.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `numpy-shape-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+To give every training observation equal influence, sum a column and divide by its row count. Subtract that same mean from every entry in the column. Summing the centered column gives $\sum_iX_{ij}-n\mu_j=0$. Matrix multiplication instead forms each output by weighting and summing the input features; therefore the inner dimensions $d$ must agree. These are different operations and obey different shape rules.
+
+### Guided mathematical steps
+
+**Step 1.** Sum the first feature across three observations.
+
+$$\mu_1=(1+3+5)/3=3$$
+
+**Step 2.** Use the same observation denominator for the second feature.
+
+$$\mu_2=(10+20+30)/3=20$$
+
+**Step 3.** Subtract the feature-specific mean from each row.
+
+$$C_{ij}=X_{ij}-\mu_j$$
+
+**Step 4.** Verify the centered-column invariant without assuming the original values were zero.
+
+$$\sum_i C_{ij}=\sum_iX_{ij}-3\mu_j=0$$
+
+### Solved numerical example
+
+For rows `[1,10]`, `[3,20]`, `[5,30]`, column sums are 9 and 60; means are 3 and 20. Centered rows are `[-2,-10]`, `[0,0]`, `[2,10]`. Weights `[2,1]` produce predictions 12, 26 and 40. The centered columns each sum to zero; this is a useful invariant.
+
+### Guided teaching lab
+
+For rows [1,10],[3,20],[5,30], the first column adds to nine and the second to sixty. Divide each by three: [3,20]. Subtraction gives [-2,-10],[0,0],[2,10]. Both centered column sums are zero. The dot products with [2,1] are 12,26,40; elementwise multiplication instead produces a 3-by-2 table.
+
+### Assumptions
+
+Centering assumes finite numeric values and nonempty training columns. Missingness needs a policy before ordinary `mean`; `nanmean` ignores NaNs but does not explain their mechanism. Uniform weighting assumes each row should contribute equally.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+rows = [[1., 10.], [3., 20.], [5., 30.]]
+means = [sum(row[j] for row in rows) / len(rows) for j in range(2)]
+centered = [[row[j] - means[j] for j in range(2)] for row in rows]
+assert means == [3., 20.]
+assert centered == [[-2., -10.], [0., 0.], [2., 10.]]
+```
+
+```python
+import numpy as np
+x = np.array([[1, 10], [3, 20], [5, 30]], dtype=float)
+assert (x.ndim, x.shape, x.size) == (2, (3, 2), 6)
+means = x.mean(axis=0)
+centered = x - means
+np.testing.assert_allclose(centered.sum(axis=0), [0, 0])
+np.testing.assert_allclose(x @ np.array([2., 1.]), [12, 26, 40])
+assert x.reshape(2, 3).shape == (2, 3)
+assert x[:, 1].tolist() == [10, 20, 30]
+assert x[x[:, 0] > 2].shape == (2, 2)
+view = x[:1]
+assert np.shares_memory(view, x)
+assert not np.shares_memory(x[[0]], x)
+rng = np.random.default_rng(42)
+draws = rng.normal(loc=0, scale=1, size=(4, 2))
+assert draws.shape == (4, 2)
+```
+
+```python
+import numpy as np
+zeros = np.zeros((2, 3), dtype=np.float64)
+assert zeros.dtype == np.float64 and zeros.size == 6
+assert np.ones((2, 2)).sum() == 4
+assert np.full((2,), 7).tolist() == [7, 7]
+assert np.arange(1, 6, 2).tolist() == [1, 3, 5]
+np.testing.assert_allclose(np.linspace(0, 1, 3), [0, 0.5, 1])
+a = np.arange(6).reshape(2, 3)
+independent = a.copy()
+independent[0, 0] = 99
+assert a[0, 0] == 0
+assert a[:, ::2].tolist() == [[0, 2], [3, 5]]
+np.testing.assert_array_equal(np.random.default_rng(42).integers(0, 10, 4),
+                              np.random.default_rng(42).integers(0, 10, 4))
+np.testing.assert_allclose(np.linalg.solve([[2., 0.], [0., 4.]], [6., 8.]), [3., 2.])
+```
+
+```python
+import timeit
+import numpy as np
+values = list(range(10000))
+array = np.asarray(values, dtype=float)
+def subtract_loop():
+    return [value - 2 for value in values]
+def subtract_array():
+    return array - 2
+np.testing.assert_allclose(subtract_loop(), subtract_array())
+loop_seconds = min(timeit.repeat(subtract_loop, number=5, repeat=3)) / 5
+array_seconds = min(timeit.repeat(subtract_array, number=5, repeat=3)) / 5
+assert loop_seconds >= 0 and array_seconds >= 0
+```
+
+```python
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+train = np.array([[1., 10.], [3., 20.], [5., 30.]])
+scaler = StandardScaler(with_std=False).fit(train)
+np.testing.assert_allclose(scaler.transform([[7., 40.]]), [[4., 20.]])
+solution = np.linalg.lstsq(train, np.array([12., 26., 40.]), rcond=None)[0]
+np.testing.assert_allclose(train @ solution, [12, 26, 40])
+```

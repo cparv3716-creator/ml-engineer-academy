@@ -1,0 +1,344 @@
+---
+id: deep-learning-batch-normalization-and-layer-normalization
+title: "Batch normalization and layer normalization"
+status: published
+---
+
+Required lesson IDs: `deep-learning-neural-networks-and-forward-propagation`, `mathematics-expected-value-and-variance`.
+
+# Batch normalization and layer normalization
+
+## 1. Why normalize inside a network?
+
+As a network trains, intermediate activation scales can change. Large values may saturate nonlinearities; small values may carry weak gradients. Normalization layers center and scale groups of activations, then optionally learn scale and offset parameters. They can improve optimization geometry and make a training recipe easier to tune. They do not automatically make data Gaussian or independent, fix an unsuitable learning rate, or remove distribution shift.
+
+The key question is **which entries share statistics?** Batch normalization and layer normalization answer this differently. We will compute both by hand, derive their moment properties, examine tensor axes and running statistics, and reproduce them in NumPy and PyTorch. Review dense layer shapes, mean and variance first.
+
+## 2. The shared normalization formula
+
+For a group $S$ of $M>0$ scalar activation values $x_i$, define the mean $\mu$, population-style forward variance $v$, and normalized coordinate $\hat x_i$:
+
+$$
+\mu=\frac1M\sum_{i\in S}x_i,\qquad v=\frac1M\sum_{i\in S}(x_i-\mu)^2,
+$$
+
+$$
+\hat x_i=\frac{x_i-\mu}{\sqrt{v+\epsilon}},\qquad y_i=\gamma_i\hat x_i+\beta_i.
+$$
+
+Here $\epsilon>0$ prevents division by zero, $\gamma$ is a learned scale and $\beta$ a learned offset, broadcast according to the layer's parameter sharing. The final affine step allows the network to adjust the scale and mean after normalization. The statistics are computed from activations, not learned as ordinary weights.
+
+Derive the properties of the centered and scaled group. Centering gives
+
+$$
+\sum_{i\in S}(x_i-\mu)=\sum_i x_i-M\mu=0.
+$$
+
+Because the same denominator is shared, normalized mean is zero. Its variance equals its second moment:
+
+$$
+\begin{aligned}\frac1M\sum_i\hat x_i^2&=\frac1{v+\epsilon}\frac1M\sum_i(x_i-\mu)^2\\&=\frac{v}{v+\epsilon}.\end{aligned}
+$$
+
+It is not exactly one unless epsilon is negligible relative to positive variance. A constant group has zero variance and every centered coordinate is zero. Its normalized output is zero, and its affine output equals the corresponding beta. This is why epsilon is important. If gamma and beta are constant across a group, the final mean is beta and variance is $\gamma^2v/(v+\epsilon)$. If they vary within a group, that simple final-group moment statement no longer follows.
+
+### Worked example: one row
+
+Original row $x=(1,3)$, $\mu=(1+3)/2=2$, centered values $(-1,1)$, variance $(1+1)/2=1$. With $\epsilon=0.25$, denominator $\sqrt{1.25}\approx1.118034$ and normalized values $(-0.894427,0.894427)$. Normalized variance is $1/1.25=0.8$. With common gamma 2 and beta 0.5, affine outputs are approximately $(-1.288854,2.288854)$. As epsilon approaches zero they approach the original example's $(-1.5,2.5)$. A large epsilon was chosen here to make its effect visible; typical framework defaults are much smaller.
+
+### Pure Python: normalize a group explicitly
+
+Standard library `math` is sufficient. This function uses population-style variance (divide by count) for the forward calculation. It refuses empty input and nonpositive epsilon. The scalar affine parameters apply equally to the group, making the moment calculation exact.
+
+```python
+import math
+def normalize(x,eps,gamma=1.,beta=0.):
+    if not x or eps<=0:raise ValueError("nonempty group and positive epsilon required")
+    mu=sum(x)/len(x)
+    centered=[a-mu for a in x]
+    var=sum(a*a for a in centered)/len(x)
+    norm=[a/math.sqrt(var+eps) for a in centered]
+    y=[gamma*a+beta for a in norm]
+    return mu,var,norm,y
+for row in [[1.,3.],[4.,4.]]:
+    mu,v,a,y=normalize(row,.25,2.,.5)
+    print("row",row,"mean",mu,"variance",v)
+    print("normalized",[round(x,6) for x in a],"affine",[round(x,6) for x in y])
+    print("normalized second moment",round(sum(x*x for x in a)/len(a),6))
+```
+
+**Expected output (verified locally):**
+
+    row [1.0, 3.0] mean 2.0 variance 1.0
+    normalized [-0.894427, 0.894427] affine [-1.288854, 2.288854]
+    normalized second moment 0.8
+    row [4.0, 4.0] mean 4.0 variance 0.0
+    normalized [0.0, 0.0] affine [0.5, 0.5]
+    normalized second moment 0.0
+
+For the constant row both normalized entries are zero; final entries are beta. Change epsilon to a small positive value and compare the first row with the limiting hand calculation. Do not subtract a variance calculated over a different set of entries than the mean.
+
+## 3. BatchNorm versus LayerNorm: the axes decide
+
+Let a row-batch activation matrix be $X\in\mathbb{R}^{N\times D}$, with $N$ examples and $D$ features. BatchNorm for dense data computes one mean and variance per feature over examples:
+
+$$
+\mu_j=\frac1N\sum_{i=1}^N X_{ij},\quad v_j=\frac1N\sum_i(X_{ij}-\mu_j)^2,
+$$
+
+$$
+Y_{ij}=\gamma_j\frac{X_{ij}-\mu_j}{\sqrt{v_j+\epsilon}}+\beta_j.
+$$
+
+LayerNorm over features instead computes statistics for each example:
+
+$$
+\mu_i=\frac1D\sum_{j=1}^D X_{ij},\quad v_i=\frac1D\sum_j(X_{ij}-\mu_i)^2,
+$$
+
+$$
+Y_{ij}=\gamma_j\frac{X_{ij}-\mu_i}{\sqrt{v_i+\epsilon}}+\beta_j.
+$$
+
+Both may learn two length-$D$ vectors, but the statistics are shared across different axes. For the original matrix,
+
+$$
+X=\begin{bmatrix}1&3\\5&7\end{bmatrix}.
+$$
+
+BatchNorm feature means are $(3,5)$ and variances $(4,4)$. Centered rows are $(-2,-2)$ and $(2,2)$; with epsilon negligible and identity affine parameters, normalized output is approximately
+
+$$
+\begin{bmatrix}-1&-1\\1&1\end{bmatrix}.
+$$
+
+LayerNorm row means are $(2,6)$ and variances $(1,1)$; each row centers to $(-1,1)$, hence output approximately
+
+$$
+\begin{bmatrix}-1&1\\-1&1\end{bmatrix}.
+$$
+
+The same numbers have different meaning according to axes. BatchNorm makes each feature's batch group centered. LayerNorm makes each sample's feature group centered. Neither says every possible axis has mean zero or variance one after the affine step.
+
+```text
+X = [ 1  3 ]     BatchNorm groups: (1,5), (3,7)
+    [ 5  7 ]     LayerNorm groups: (1,3), (5,7)
+
+BN normalized:   LN normalized:
+[ -1 -1 ]        [ -1  1 ]
+[  1  1 ]        [ -1  1 ]
+```
+
+### NumPy: axis experiment and heatmaps
+
+NumPy `axis=0` reduces rows, returning one statistic per column; `axis=1` reduces columns. `keepdims=True` preserves singleton axes for broadcasting. We deliberately use a shifted second row to test cross-example dependence. Matplotlib plots actual matrices on a common color scale so their patterns can be compared.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+X=np.array([[1.,3.],[5.,7.]])
+def norm(X,axis):
+    mu=X.mean(axis=axis,keepdims=True)
+    v=X.var(axis=axis,keepdims=True)
+    return (X-mu)/np.sqrt(v+1e-8),mu,v
+bn,bm,bv=norm(X,0);ln,lm,lv=norm(X,1)
+print("BN stats:",bm.tolist(),bv.tolist())
+print("LN stats:",lm.tolist(),lv.tolist())
+print("BN:",np.round(bn,5).tolist(),"LN:",np.round(ln,5).tolist())
+shifted=np.array([[1.,3.],[-5.,7.]])
+print("same row after other row changes (BN):",np.round(norm(shifted,0)[0][0],5).tolist())
+print("same row after other row changes (LN):",np.round(norm(shifted,1)[0][0],5).tolist())
+fig,axes=plt.subplots(1,2,figsize=(6,3))
+for ax,A,title in zip(axes,[bn,ln],["BatchNorm","LayerNorm"]):
+    im=ax.imshow(A,cmap="coolwarm",vmin=-1,vmax=1)
+    for i in range(2):
+        for j in range(2):ax.text(j,i,f"{A[i,j]:.1f}",ha="center",va="center")
+    ax.set(title=title,xlabel="feature",ylabel="example",xticks=[0,1],yticks=[0,1])
+fig.colorbar(im,ax=axes.tolist(),shrink=.7);plt.show()
+```
+
+**Expected output (verified locally):**
+
+    BN stats: [[3.0, 5.0]] [[4.0, 4.0]]
+    LN stats: [[2.0], [6.0]] [[1.0], [1.0]]
+    BN: [[-1.0, -1.0], [1.0, 1.0]] LN: [[-1.0, 1.0], [-1.0, 1.0]]
+    same row after other row changes (BN): [1.0, -1.0]
+    same row after other row changes (LN): [-1.0, 1.0]
+
+The first example remains `(1,3)`, but the first feature's relative standing within the batch changes when the other row becomes `(-5,7)`. Its BatchNorm output changes; its LayerNorm output does not. In a two-value group the normalized magnitudes are close to one whenever values are distinct, so the signs expose the change. To see magnitude changes too, add a third row and recompute.
+
+## 4. Running statistics and train/eval mode
+
+Ordinary BatchNorm training normalizes using the current batch statistics and updates running estimates. For a running mean $r$ with update fraction $a$ (called momentum in PyTorch),
+
+$$
+r_{new}=(1-a)r_{old}+a\mu_{batch}.
+$$
+
+Starting from zero with $a=0.1$ and batch mean `(3,5)`, the first running mean becomes `(0.3,0.5)`. This is not the mean used to normalize the training batch itself. In evaluation the stored estimates are used by default instead of current batch statistics. PyTorch BatchNorm uses population-style variance (divide by $N$) for the current training forward pass but updates the running variance from an unbiased variance estimate (divide by $N-1$ for the simple dense case with more than one example). Other libraries can differ in momentum and variance conventions. With original column population variance 4 and two rows, the unbiased sample variance is 8. Starting running variance one and update fraction 0.1 gives $0.9(1)+0.1(8)=1.7$. Consequently the immediate eval output need not equal the training output.
+
+LayerNorm computes its current within-example statistics at both train and eval time; it has no analogous running batch mean/variance. For sequences of shape `(batch, tokens, hidden)`, `LayerNorm(hidden)` computes per-token statistics along the hidden dimension. For Conv2d outputs `(batch, channels, height, width)`, BatchNorm2d normally computes one statistic per channel over batch and spatial positions. LayerNorm can normalize multiple trailing dimensions if configured that way; it is not automatically synonymous with per-channel normalization. GroupNorm and InstanceNorm choose different within-example groups.
+
+### Native PyTorch: check modes and state
+
+Requires native CPU PyTorch. We use double precision, identity affine parameters (defaults), epsilon `1e-5`, and explicit momentum 0.1. The input matrix is the same hand fixture. We inspect actual running mean/variance after one train pass, then evaluate a single request and check state remains unchanged. `eval()` and `no_grad()` are distinct.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+X=torch.tensor([[1.,3.],[5.,7.]],dtype=torch.float64)
+bn=nn.BatchNorm1d(2,eps=1e-5,momentum=.1).double()
+ln=nn.LayerNorm(2,eps=1e-5).double()
+bn.train();ln.train()
+print("train BN:",bn(X).detach().round(decimals=5).tolist())
+print("train LN:",ln(X).detach().round(decimals=5).tolist())
+print("running mean:",bn.running_mean.round(decimals=5).tolist())
+print("running variance:",bn.running_var.round(decimals=5).tolist())
+old_mean=bn.running_mean.clone();old_var=bn.running_var.clone()
+bn.eval();ln.eval()
+with torch.no_grad():
+    print("single eval BN:",bn(X[:1]).round(decimals=5).tolist())
+    print("single eval LN:",ln(X[:1]).round(decimals=5).tolist())
+print("running state unchanged:",torch.equal(old_mean,bn.running_mean) and torch.equal(old_var,bn.running_var))
+```
+
+**Expected output (verified locally):**
+
+    train BN: [[-1.0, -1.0], [1.0, 1.0]]
+    train LN: [[-1.0, 1.0], [-1.0, 1.0]]
+    running mean: [0.3, 0.5]
+    running variance: [1.7, 1.7]
+    single eval BN: [[0.53687, 1.91741]]
+    single eval LN: [[-1.0, 1.0]]
+    running state unchanged: True
+
+The running state matches the hand calculation. After just one update it poorly approximates the batch distribution, illustrating why train/eval mismatch can be visible. BatchNorm's eval single row is valid with stored statistics. BatchNorm1d in train mode with only one value per feature generally cannot estimate variance for this configuration and raises an error; a convolutional batch of one may still have multiple spatial values per channel. Turning off running-stat tracking changes evaluation semantics, so always inspect the actual layer configuration.
+
+## 5. Backward pass intuition (advanced)
+
+Normalization couples the values within a group. Changing one coordinate changes the group's mean and variance, affecting other normalized values. For pre-affine upstream derivatives $g_i=\partial L/\partial\hat x_i$, differentiate the group formula. Let $s=\sqrt{v+\epsilon}$; $\partial\mu/\partial x_j=1/M$ and $\partial v/\partial x_j=2(x_j-\mu)/M$ (because centered values sum to zero). Then
+
+$$
+\frac{\partial\hat x_i}{\partial x_j}=\frac{\delta_{ij}-1/M}{s}-\frac{(x_i-\mu)(x_j-\mu)}{Ms^3}.
+$$
+
+Multiply by $g_i$ and sum over $i$. Writing $\bar g=M^{-1}\sum_i g_i$ and $\overline{g\hat x}=M^{-1}\sum_i g_i\hat x_i$ gives
+
+$$
+\frac{\partial L}{\partial x_j}=\frac1s(g_j-\bar g-\hat x_j\overline{g\hat x}).
+$$
+
+For the row `(1,3)` with epsilon .25 and upstream gradient `(1,0)`, $s=\sqrt{1.25}$, $\bar g=0.5$, normalized values $(-1/s,1/s)$, $\overline{g\hat x}=-1/(2s)$. The first derivative is $(1-0.5-1/(2s^2))/s=0.1/s\approx0.089443$ and the second is its negative. If affine parameters are present, first multiply downstream gradients by gamma; scale and offset gradients are accumulated over their sharing axes. This derivation concerns training/current-stat normalization; fixed running-stat inference has a simpler derivative.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import torch
+x=np.array([1.,3.]);eps=.25;g=np.array([1.,0.])
+s=np.sqrt(x.var()+eps);h=(x-x.mean())/s
+analytic=(g-g.mean()-h*np.mean(g*h))/s
+xt=torch.tensor(x,requires_grad=True,dtype=torch.float64)
+ln=torch.nn.LayerNorm(2,eps=eps,elementwise_affine=False).double()
+ln(xt)[0].backward()
+print("analytic:",np.round(analytic,6).tolist())
+print("autograd:",xt.grad.round(decimals=6).tolist())
+print("agree:",np.allclose(analytic,xt.grad.numpy()))
+```
+
+**Expected output (verified locally):**
+
+    analytic: [0.089443, -0.089443]
+    autograd: [0.089443, -0.089443]
+    agree: True
+
+This independent native autograd check uses a deliberately large epsilon so nonzero derivatives are visible. Normalization has a shift-invariance property before affine transformation: adding a common constant within a group does not change normalized values. Consequently the gradient across that group sums to zero (up to numerical error).
+
+## 6. Engineering checks and exercises
+
+BatchNorm running state belongs in the checkpoint, along with learned gamma/beta. Changing the deployment batch composition should not affect ordinary eval BatchNorm outputs via current statistics. Test inference for both singleton and batched requests, and ensure the correct tensor layout. For a model with very small training batches, investigate LayerNorm, GroupNorm or a suitable synchronized/alternative BatchNorm strategy; measure performance rather than assuming one always works. Normalization inside a network is not the same as fitting input standardization on the training set. Never fit external input statistics using held-out data.
+
+**Numerical.** With group `(2,4,6)`, mean 4, centered `(-2,0,2)`, population variance $8/3$, normalized values approximately $(-1.224745,0,1.224745)$ when epsilon negligible. Their mean is zero and variance one in that limit. With gamma zero and beta three, every affine output is three.
+
+**Axes.** Tensor `(8,16,32)` represents eight sequences, sixteen tokens each, width 32. `LayerNorm(32)` computes 128 separate means, each over 32 values. BatchNorm1d expects its feature/channel dimension at axis one; passing the tensor blindly may normalize tokens as channels or fail. Explicitly document the layout and desired grouping before transposing.
+
+**State.** Running mean begins 0, update fraction .1, batch means 10 then 20. Solution: first 1, second .9(1)+.1(20)=2.9. It is neither 15 nor 20. Running variance convention must be checked separately.
+
+**Debugging.** Learner implements `X.std(axis=1)` without keeping dimensions and subtracts a column mean. Solution: use one consistent grouping and `keepdims=True`; compare with the hand matrix. In NumPy divide by `sqrt(var+eps)` rather than add epsilon to a different expression unless intentionally choosing another convention.
+
+**Mini-project.** Extend the NumPy and PyTorch fixtures with a constant row and a changed neighboring row. Expected constant-row LayerNorm normalized values zero, affine output beta. Confirm eval LayerNorm of the same row is unchanged by neighbors; compare default train BatchNorm and eval BatchNorm separately, and verify running-state equality before/after eval. This is a semantics experiment, not a model benchmark.
+
+**Interview.** Why can BatchNorm training predictions depend on other examples? They share per-feature statistics. Why can LayerNorm suit variable serving batch sizes? Its per-token feature statistics don't depend on other requests. Why is epsilon needed, and what does it do to variance? It prevents zero division and gives normalized variance $v/(v+\epsilon)$ rather than exactly one.
+
+## 7. Revision
+
+Normalization is defined by grouping axes, statistics, epsilon, affine parameters and mode. BatchNorm uses batch/channel statistics and usually stored estimates at eval; LayerNorm uses current within-example statistics. Verify layout and state against a hand calculation before diagnosing larger networks.
+
+Read [Batch normalization](https://arxiv.org/abs/1502.03167), [Layer normalization](https://arxiv.org/abs/1607.06450), and [PyTorch normalization layers](https://docs.pytorch.org/docs/stable/nn.html#normalization-layers).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-batch-normalization-and-layer-normalization-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Subtracting the group mean makes centered values sum to zero. Dividing by the square root of variance plus epsilon gives variance v/(v+epsilon), slightly below one when epsilon is positive. The learned affine transformation then changes the normalized scale and mean. This explains why a normalization layer need not output zero-mean unit-variance final values.
+
+### Guided mathematical steps
+
+**Step 1.** Compute mean mu and population-style variance v over this row’s two normalized coordinates.
+
+$$\mu=(1+3)/2=2,\quad v=((1-2)^2+(3-2)^2)/2=1$$
+
+**Step 2.** epsilon is a small positive stabilizer; normalized values approach [-1,1] as epsilon tends to zero.
+
+$$\widehat x_i=(x_i-\mu)/\sqrt{v+\epsilon}$$
+
+**Step 3.** Learned gamma and beta adjust normalized scale and offset.
+
+$$y_i=\gamma\widehat x_i+\beta$$
+
+**Step 4.** Apply the affine parameters, retaining the epsilon approximation in the claim.
+
+$$\gamma=2,\ \beta=0.5\Longrightarrow y\approx(-1.5,2.5)$$
+
+### Solved numerical example
+
+For a row [1,3], mean=2 and variance=1. With epsilon approaching zero, the normalized row is [-1,1]. With gamma=2 and beta=0.5, the output approaches [-1.5,2.5]. For matrix rows [1,3] and [5,7], column-wise means are [3,5], while row-wise means are [2,6].
+
+### Guided teaching lab
+
+Rows [1,3],[5,7] give column means [3,5] but row means [2,6]. Within the first row, deviations [-1,1] and variance one normalize near [-1,1]. Gamma two and beta 0.5 give near [-1.5,2.5], with tiny epsilon effects retained in code.
+
+### Assumptions
+
+The grouping is appropriate for the representation. Small or shifted batches can produce unreliable BatchNorm estimates. LayerNorm mixes features within a sample, so feature identity and last-dimension layout matter.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import math
+x = [1.0, 3.0]
+mu = sum(x) / len(x)
+var = sum(((v - mu) ** 2 for v in x)) / len(x)
+y = [2 * (v - mu) / math.sqrt(var + 1e-08) + 0.5 for v in x]
+assert mu == 2 and var == 1
+assert abs(y[0] + 1.5) < 1e-07 and abs(y[1] - 2.5) < 1e-07
+```
+
+```python
+import numpy as np
+X=np.array([[1.,3.],[5.,7.]])
+layer=(X-X.mean(axis=1,keepdims=True))/np.sqrt(X.var(axis=1,keepdims=True)+1e-8)
+batch=(X-X.mean(axis=0,keepdims=True))/np.sqrt(X.var(axis=0,keepdims=True)+1e-8)
+np.testing.assert_allclose(layer,[[-1,1],[-1,1]],atol=1e-7)
+np.testing.assert_allclose(batch,[[-1,-1],[1,1]],atol=1e-7)
+```

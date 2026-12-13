@@ -1,0 +1,264 @@
+---
+id: eda-eda-reports
+title: "EDA reports"
+status: published
+---
+
+Required lesson IDs: `eda-univariate-analysis`, `eda-bivariate-analysis`, `eda-data-leakage`.
+
+# EDA reports
+
+An EDA report turns exploration into a reproducible decision document. It should explain what the dataset can support, what is uncertain, what was checked and what needs to happen next. A collection of charts without provenance or denominators is not a report. This lesson builds an end-to-end example using the repository's explicitly synthetic study-session fixture, reproduced in memory to keep the code cells independent.
+
+## Learning objectives
+
+- Structure an EDA report around a decision, grain, provenance and limitations.
+- Generate reproducible quality metrics, descriptive tables and labelled charts.
+- Reconcile group totals and weighted means and keep observed counts visible.
+- Produce traceable findings and actionable next steps without unsupported causal claims.
+
+Prerequisites: univariate and bivariate analysis, data leakage and DataFrames. Examples require pandas, NumPy and Matplotlib. The example contains only the synthetic records used in this curriculum; no actual student performance claim is made.
+
+## 1. Start with the question and scope
+
+Question: summarize recorded study-session durations and identify gaps in the fixture before using it for practice feature engineering. This is descriptive, not a causal analysis of teaching methods and not a model evaluation. Grain: one session per row, four distinct learners across six sessions. The fixture window is January 1-3, 2026, and the source is `content/curriculum/datasets/study_sessions.csv`. The date is a sample field, not a claim of live records. Learners can repeat, so sessions are not independent people.
+
+| Session | Learner | Cohort | Date | Minutes | Score |
+|---|---|---|---|---:|---:|
+| s1 | Ada | A | Jan 1 | 30 | 70 |
+| s2 | Bo | A | Jan 1 | 45 | 80 |
+| s3 | Ada | A | Jan 2 | missing | 75 |
+| s4 | Chen | B | Jan 2 | 60 | 90 |
+| s5 | Dee | B | Jan 3 | 0 | 60 |
+| s6 | Chen | B | Jan 3 | 45 | missing |
+
+The source dictionary treats minutes as nonnegative observed durations, missing as unknown, and 0 as measured zero. Scores are illustrative points. A valid session ID must be nonmissing and unique; learner ID may repeat. In a real project record source version, sampling/inclusion rules, owner, units, allowed ranges and prediction-time eligibility; seek confirmation for uncertain semantics.
+
+## 2. Make quality findings reproducible
+
+```python
+import pandas as pd
+from io import StringIO
+raw=('session_id,learner,cohort,date,minutes,score\n'
+     's1,Ada,A,2026-01-01,30,70\ns2,Bo,A,2026-01-01,45,80\n'
+     's3,Ada,A,2026-01-02,,75\ns4,Chen,B,2026-01-02,60,90\n'
+     's5,Dee,B,2026-01-03,0,60\ns6,Chen,B,2026-01-03,45,\n')
+f=pd.read_csv(StringIO(raw),dtype={'session_id':'string','learner':'string'},parse_dates=['date'])
+report={'rows':len(f),'learners':f.learner.nunique(),'missing_minutes':int(f.minutes.isna().sum()),'total_observed_minutes':float(f.minutes.sum())}
+print(report)
+print('Unique session IDs:',f.session_id.is_unique)
+print('Missing score:',int(f.score.isna().sum()))
+print('Negative minutes:',int(f.minutes.lt(0).sum()))
+print('Zero minutes:',int(f.minutes.eq(0).sum()))
+```
+
+Expected output:
+
+```text
+{'rows': 6, 'learners': 4, 'missing_minutes': 1, 'total_observed_minutes': 180.0}
+Unique session IDs: True
+Missing score: 1
+Negative minutes: 0
+Zero minutes: 1
+```
+
+The output verifies six events, four observed learners, one missing duration and one missing score. The zero duration is present. The dataset does not include evidence about why a field is missing. A report should label 1/6 as the missing-duration rate, keep missing scores separate, and disclose whether statistics use observed cases only. A script/notebook must run cleanly from a fresh environment; avoid relying on cells executed in an unknown order. The in-memory copy here matches the example fixture and removes dependence on working directory.
+
+## 3. Build summary tables and reconcile denominators
+
+For group g, define $S_g$ as the sum of observed durations, $m_g$ the number of observed durations, and $n_g$ the number of session rows. The group mean is $S_g/m_g$ when $m_g>0$. A has $S_A=75$, $m_A=2$, $n_A=3$, so mean 37.5. B has $S_B=105$, $m_B=3$, $n_B=3$, mean 35. The overall observed mean is
+
+$$\bar x=\frac{S_A+S_B}{m_A+m_B}=\frac{75+105}{2+3}=36.$$
+
+Equivalently, weight group means by observed counts: $(2\cdot37.5+3\cdot35)/5=36$. The unweighted mean of group means is 36.25, a different estimand. Including missing as zero would give $180/6=30$, unjustified by the fixture.
+
+```python
+import pandas as pd
+f=pd.DataFrame({'cohort':['A','A','A','B','B','B'],'minutes':[30.,45.,None,60.,0.,45.]})
+summary=f.groupby('cohort').minutes.agg(rows='size',observed='count',total='sum',mean='mean')
+summary['missing']=summary.rows-summary.observed
+print(summary.to_string())
+print('Overall observed mean:',f.minutes.mean())
+print('Weighted group mean:',float((summary['mean']*summary.observed).sum()/summary.observed.sum()))
+print('Unweighted mean of means:',summary['mean'].mean())
+```
+
+Expected output:
+
+```text
+        rows  observed  total  mean  missing
+cohort                                      
+A          3         2   75.0  37.5        1
+B          3         3  105.0  35.0        0
+Overall observed mean: 36.0
+Weighted group mean: 36.0
+Unweighted mean of means: 36.25
+```
+
+The summary is descriptive. A has two observed durations and B has three, so a mean difference of 2.5 minutes is not persuasive evidence of a population or treatment effect. There are repeated learners and different observed counts. Do not conceal missingness when showing group means.
+
+## 4. Pair a figure with its data table
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import pandas as pd
+import matplotlib.pyplot as plt
+f=pd.DataFrame({'cohort':['A','A','A','B','B','B'],'minutes':[30.,45.,None,60.,0.,45.]})
+fig,axes=plt.subplots(1,2,figsize=(8,3.5))
+for i,(g,part) in enumerate(f.groupby('cohort')):
+    observed=part.minutes.dropna()
+    axes[0].scatter([g]*len(observed),observed,marker=['o','s'][i],label=f'{g}: {len(observed)} observed')
+axes[0].set(xlabel='Cohort',ylabel='Minutes',title='Observed session durations')
+axes[0].legend()
+counts=f.groupby('cohort').minutes.agg(['size','count'])
+missing=counts['size']-counts['count']
+axes[1].bar(missing.index,missing.values)
+axes[1].set(xlabel='Cohort',ylabel='Missing duration rows',title='Missingness count',ylim=(0,3))
+print('Observed counts:',counts['count'].to_dict())
+print('Missing counts:',missing.to_dict())
+plt.tight_layout(); plt.show()
+```
+
+Expected output:
+
+```text
+Observed counts: {'A': 2, 'B': 3}
+Missing counts: {'A': 1, 'B': 0}
+```
+
+The first panel plots every observed duration, including zero. The second reports missingness; its count axis starts at zero. Report denominator three sessions per cohort, so missing rates are 1/3 and 0/3. Common scales and marker shapes help interpretation. The figures are generated directly from the data rather than copied manually into a report.
+
+## 5. Generate narrative from verified computations
+
+```python
+import pandas as pd
+s=pd.Series([30.,45.,None,60.,0.,45.])
+known=int(s.count())
+print(f'Observed mean: {s.mean():.1f} minutes across {known} recorded durations.')
+print(f'Missing durations: {len(s)-known} of {len(s)} rows ({(len(s)-known)/len(s):.1%}).')
+```
+
+Expected output:
+
+```text
+Observed mean: 36.0 minutes across 5 recorded durations.
+Missing durations: 1 of 6 rows (16.7%).
+```
+
+Generating narrative from the same data prevents stale hard-coded numbers. For empty observed samples, report mean undefined instead of formatting NaN as though it were a measurement. Save reproducible source, input data version, exact transformations and software versions. In a real report, protect confidential records and only publish approved aggregates.
+
+## 6. Example report structure and findings
+
+| Section | What to include for this fixture |
+|---|---|
+| Question/scope | Descriptive duration profile; no causal claim |
+| Provenance/grain | Synthetic study sessions, Jan 1-3, 2026, event key |
+| Quality | 6 rows, 4 learners, 1 missing duration, 1 missing score, 1 zero |
+| Summaries | A 37.5 (n=2 observed), B 35 (n=3), overall 36 (n=5) |
+| Limitations | Tiny synthetic data; repeated learners; missingness cause unknown |
+| Next actions | Confirm missing-value semantics; review source; design valid splits |
+
+The decision owner should be able to reproduce each number. State clearly which statements are observations, assumptions, hypotheses and decisions. If modeling follows, specify whether generalization is to unseen learners (grouped split) or later sessions (temporal split), restrict feature availability, and fit learned preprocessing only inside training folds. Do not use the final test set to decide transformations. This is not a deployed report service; it demonstrates the content and validation process.
+
+## 7. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Reconstruct the combined mean from observed-value sums and observed counts, not group means alone. For the quality report, show missing rows alongside the total and nonmissing denominator.
+
+**Numerical.** If a third cohort has total observed duration 20 across one known session, combined mean becomes $(180+20)/(5+1)=200/6\approx33.33$ minutes. Do not average 37.5,35,20 unless the question explicitly weights cohorts equally.
+
+**Coding.** Generate a quality report for required duration with both row and observed denominators.
+
+```python
+import pandas as pd
+s=pd.Series([30.,45.,None,60.,0.,45.])
+print({'attempted':len(s),'observed':int(s.count()),'missing':int(s.isna().sum()),'zeros':int(s.eq(0).sum())})
+```
+
+Expected output:
+
+```text
+{'attempted': 6, 'observed': 5, 'missing': 1, 'zeros': 1}
+```
+
+**Debugging.** A report claims there are six independent learners. The unit is session; learner IDs repeat and distinct count is four. Correct the grain description and use grouped or appropriate temporal evaluation. Review any uncertainty calculation that assumed independent rows.
+
+**Applied.** Prepare a report for an authorized production snapshot. Start with a documented business question, versioned data dictionary and availability boundaries; profile key/range/missingness and group counts; show selected plots with units and exact data; record findings with reproducible source and code. Separate confirmed errors from plausible anomalies and include recommended source investigation and evaluation protocol. Keep the final test partition reserved for independent assessment.
+
+**Interview.** What makes EDA reproducible? Source provenance and version, deterministic data transformations and random seeds where relevant, declared environment, explicit statistics and denominators, clean execution, and a report derived from actual outputs. Reproducible does not mean representative or causal; document these limitations separately.
+
+## References
+
+[NIST EDA handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm), [Pandas groupby guide](https://pandas.pydata.org/docs/user_guide/groupby.html), [Scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `eda-eda-reports-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Observed A durations sum to 75 across 2 observations; B sums to 105 across 3. Overall mean is (75+105)/(2+3)=36, not the unweighted average of the two group means. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Guided mathematical steps
+
+**Step 1.** S is observed-minute sum and n observed-duration count within each cohort.
+
+$$S_A=75,\ n_A=2,\quad S_B=105,\ n_B=3$$
+
+**Step 2.** Combine the same observation unit across groups.
+
+$$\bar m=(S_A+S_B)/(n_A+n_B)=180/5=36$$
+
+**Step 3.** An equal average weights cohorts equally instead of weighting recorded durations equally.
+
+$$(37.5+35)/2=36.25\ne36$$
+
+### Solved numerical example
+
+Observed A durations sum to 75 across 2 observations; B sums to 105 across 3. Overall mean is (75+105)/(2+3)=36, not the unweighted average of the two group means.
+
+### Guided teaching lab
+
+The supplied synthetic CSV has six sessions, four learners, one missing duration and 180 observed minutes. Five measured durations give observed mean thirty-six. Cohort means 37.5 and thirty-five cannot be averaged equally to obtain that overall mean: their observed counts are two and three.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+from pathlib import Path
+import pandas as pd
+path = Path("datasets/study_sessions.csv")
+data = pd.read_csv(path, dtype={"session_id":"string","learner":"string"})
+report = {"rows":len(data),"learners":data["learner"].nunique(),"missing_minutes":int(data["minutes"].isna().sum()),"total_observed_minutes":float(data["minutes"].sum())}
+assert report == {"rows":6,"learners":4,"missing_minutes":1,"total_observed_minutes":180.}
+assert data["session_id"].is_unique
+```
+
+```python
+from pathlib import Path
+import pandas as pd
+data = pd.read_csv(Path("datasets/study_sessions.csv"))
+summary = data.groupby("cohort")["minutes"].agg(rows="size",observed="count",mean="mean")
+assert summary.loc["A","rows"] == 3 and summary.loc["A","observed"] == 2
+assert summary.loc["A","mean"] == 37.5 and summary.loc["B","mean"] == 35
+overall = data["minutes"].mean()
+assert overall == 36
+```
+
+```python
+from pathlib import Path
+import pandas as pd
+data = pd.read_csv(Path("datasets/study_sessions.csv"))
+observed = int(data["minutes"].count())
+sentence = f"Observed mean: {data['minutes'].mean():.1f} minutes across {observed} recorded durations."
+assert sentence == "Observed mean: 36.0 minutes across 5 recorded durations."
+```

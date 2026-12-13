@@ -4,47 +4,243 @@ title: "Joblib"
 status: published
 ---
 
-# Joblib
-
-## Introduction
-Joblib persists Python objects and can coordinate independent computations. Learn to round-trip a trusted numeric artifact and distinguish convenient caching from safe interchange.
-
-## Learning objectives
-- `data-tools-joblib-apply`: apply tools joblib to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Joblib
 
-## Why the concept exists
-Prepare a trusted model-artifact bundle with version metadata and a known-result smoke check. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+A trained model is useful only if it can be reused with its fitted preprocessing and configuration. Joblib helps serialize trusted Python objects, cache computations and execute independent tasks. These conveniences involve trade-offs in security, version compatibility, memory, and performance.
 
-## Real-world motivation
-Prepare a trusted model-artifact bundle with version metadata and a known-result smoke check.
+## Learning objectives
 
-## Intuitive explanation
-A saved object is a snapshot of Python state under a particular software environment, not a universally portable document.
+- Save and restore a trusted fitted estimator and verify its predictions.
+- Record artifact provenance, schema, and version requirements.
+- Understand compression, memory mapping and cache invalidation.
+- Use `Parallel` and `delayed` for independent tasks without assuming faster execution.
 
-## Detailed theory
-dump writes an object and load reconstructs it. Joblib serialization uses pickle-related machinery and can execute code during loading, so never load artifacts from untrusted users or unknown downloads. Record the Python/library versions and schema alongside a model artifact. Compression trades CPU work against file size; it does not authenticate contents. Memory mapping can help read suitable uncompressed numerical artifacts without copying all data into each process, but not every object or compressed representation supports that workflow. Parallel and delayed schedule independent calls and return their results; backend selection, serialization and task size affect overhead. Small tasks may cost more to distribute than to compute. A cache key cannot account for undeclared changing external state unless you include it or invalidate deliberately. Use temporary files for a teaching round trip and validate a known prediction or array after loading.
+Prerequisites: Python files, functions, NumPy and basic fitted estimators. Examples require Joblib and NumPy; a pipeline example also needs scikit-learn. Run in native Python: filesystem and parallel support in browser runtimes are not assumed. All persisted objects are created by the same example in temporary directories.
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: Three scalar square operations produce 9,1,4. Scheduling two workers changes resource use, not the mathematical result or the output’s input ordering.
+## 1. Persistence is not just writing coefficients
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+A fitted pipeline contains learned transformer state, model parameters and configuration. If you save only a model's coefficient array, you may forget the imputer's training median or the feature order. Serialization converts the object graph into bytes; deserialization reconstructs objects. Joblib builds on Python pickle-related mechanisms: **loading an untrusted artifact may execute arbitrary code**. Only load files from a trusted, authenticated provenance. Checking metadata after loading is too late to prevent unsafe deserialization. Never load unknown user uploads or downloaded model files simply to inspect them.
 
-## Step-by-step derivation
+```text
+train -> fit preprocessing + predictor -> validate -> trusted artifact
+                                                      |
+new row -> check input schema -> trusted load -> predict with same pipeline
+```
+
+```python
+import joblib
+import numpy as np
+from pathlib import Path
+from tempfile import TemporaryDirectory
+with TemporaryDirectory() as directory:
+    path = Path(directory)/'trusted.joblib'
+    obj = {'schema_version':1, 'weights':np.array([1.,2.])}
+    joblib.dump(obj,path)
+    restored = joblib.load(path)  # Only this locally created trusted artifact.
+    print('Schema version:', restored['schema_version'])
+    print('Weights:', restored['weights'].tolist())
+    print('File exists:', path.is_file())
+```
+
+Expected output:
+
+```text
+Schema version: 1
+Weights: [1.0, 2.0]
+File exists: True
+```
+
+`TemporaryDirectory` removes its contents when the context exits. This example tests a round trip, not file authenticity. For deployment, separately maintain a trusted artifact registry, restrict access and verify signatures or expected hashes from authenticated metadata *before* loading. Hashes computed from an arbitrary file without a trusted reference do not establish provenance.
+
+## 2. Store a fitted pipeline and verify predictions
+
+```python
+import joblib
+import numpy as np
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+X = np.array([[0.],[1.],[2.]])
+y = np.array([1.,3.,5.])
+model = make_pipeline(StandardScaler(),LinearRegression()).fit(X,y)
+probe = [[3.],[4.]]
+with TemporaryDirectory() as directory:
+    path = Path(directory)/'pipeline.joblib'
+    joblib.dump(model,path)
+    restored = joblib.load(path)
+    print('Before:', model.predict(probe).round(6).tolist())
+    print('After:', restored.predict(probe).round(6).tolist())
+    print('Match:', bool(np.allclose(model.predict(probe),restored.predict(probe))))
+```
+
+Expected output:
+
+```text
+Before: [7.0, 9.0]
+After: [7.0, 9.0]
+Match: True
+```
+
+The training points satisfy y=1+2x, so predictions at 3 and 4 are 7 and 9. The round-trip comparison checks object reconstruction, not prediction quality on new data. Store Python and package versions, training data version, feature order and units, model configuration, validation metrics, and source revision in a separate manifest. Sklearn does not support arbitrary cross-version loading of persisted estimators. Rebuild and revalidate in the target environment rather than treating the artifact as language-neutral.
+
+## 3. Compression and memory mapping
+
+A NumPy array with n elements of b bytes each has raw data size $n b$. For one million float64 values, $10^6\cdot8=8,000,000$ bytes (8 decimal MB, about 7.63 MiB). File size includes metadata and may change with compression. Compression may reduce disk space but increases CPU work and generally prevents direct memory mapping. With uncompressed supported arrays, `mmap_mode='r'` can let processes map file-backed data without each eagerly loading its own copy. The operating system still uses memory/page cache, and mapped storage is not free.
+
+```python
+import joblib
+import numpy as np
+from tempfile import TemporaryDirectory
+from pathlib import Path
+x = np.arange(10,dtype='float64')
+with TemporaryDirectory() as directory:
+    path = Path(directory)/'array.joblib'
+    joblib.dump(x,path,compress=0)
+    mapped = joblib.load(path,mmap_mode='r')
+    print('Array payload bytes:', x.nbytes)
+    print('Memory mapped:', isinstance(mapped,np.memmap))
+    print('Writeable:', mapped.flags.writeable)
+    print('Sum:', float(mapped.sum()))
+    del mapped
+```
+
+Expected output:
+
+```text
+Array payload bytes: 80
+Memory mapped: True
+Writeable: False
+Sum: 45.0
+```
+
+Delete the mapping before removing the backing file (particularly useful on platforms that lock mapped files). The payload count is not the serialized file size. For simple interchange, use a documented data format such as CSV/JSON or Parquet; for untrusted model exchanges consider safer supported representations with validation, not arbitrary Python deserialization.
+
+## 4. Parallel independent computations
+
+Parallelism divides a workload into independent tasks. `delayed(f)(arg)` constructs a task description; `Parallel(n_jobs=...)` schedules them and, by default, returns results in submission order. Threads share memory but Python CPU-bound code may be limited by the GIL in conventional CPython builds. Processes can use separate interpreter execution but require serialization and more startup/communication cost. NumPy or compiled libraries may release the GIL, so threads can be useful. Avoid nested oversubscription (e.g. many Joblib workers each starting many BLAS threads).
+
+```python
+from joblib import Parallel, delayed
+def square(x):
+    return x*x
+values = [3,1,2]
+serial = [square(x) for x in values]
+parallel = Parallel(n_jobs=2,prefer='threads')(delayed(square)(x) for x in values)
+print('Serial:', serial)
+print('Parallel:', parallel)
+print('Same result:', serial == parallel)
+```
+
+Expected output:
+
+```text
+Serial: [9, 1, 4]
+Parallel: [9, 1, 4]
+Same result: True
+```
+
+Tasks may finish out of order, but this default output follows input order. The three squaring operations are tiny; parallel overhead may dominate. If serial time is T and parallel time is P, speedup is $T/P$ for the same validated workload. For example, 4 seconds versus 2.5 seconds is speedup 1.6, not exactly 2 despite two workers. Benchmark representative tasks with warmups, repeated trials, data transfer, startup and worker count documented. Never claim this speedup is measured here.
+
+## 5. Cache computations deliberately
+
+`Memory` memoizes function outputs to disk using function identity and arguments. This is useful for deterministic expensive feature calculations. But undeclared mutable external state, data files at stable paths, environment changes and random behavior can invalidate assumptions. Pass a data version/hash as an argument or invalidate explicitly when source data changes. A cached result is also a persisted artifact: protect the cache directory from untrusted writes.
+
+```python
+from joblib import Memory
+from tempfile import TemporaryDirectory
+with TemporaryDirectory() as directory:
+    memory = Memory(directory,verbose=0)
+    @memory.cache
+    def squares(values):
+        print('Computing')
+        return [x*x for x in values]
+    print(squares([2,3]))
+    print(squares([2,3]))
+    print(squares([2,4]))
+```
+
+Expected output:
+
+```text
+Computing
+[4, 9]
+[4, 9]
+Computing
+[4, 16]
+```
+
+The second call uses the cached result without printing Computing; the changed argument forces computation. The fixture's function has no hidden external dependencies. In a real feature pipeline, cache keys must represent the correct training fold, source revision and parameters. Reusing cached transforms across folds without appropriate inputs may leak data.
+
+## 6. Practice with worked solutions
+
+**Hints before checking the worked solutions:** Compute the uncompressed numerical payload using the dtype item width. For the version check, separate the trust decision made before loading from the compatibility decision made on the restored dictionary.
+
+**Conceptual.** A file contains a schema version 1. Is it safe to load? No. The metadata claim must not be used as proof of safety. Establish trust and integrity before calling `load`; validate schema afterwards as a separate correctness check.
+
+**Numerical.** A float32 array of 2,500,000 values has payload $2,500,000\cdot4=10,000,000$ bytes. Its artifact may be larger due to metadata or smaller with compression. This calculation says nothing about peak process memory.
+
+**Coding.** Validate a trusted, already-deserialized object against the expected schema version. Reject incompatible version 2.
+
+```python
+def accept(artifact):
+    if artifact.get('schema_version') != 1:
+        raise ValueError('unsupported schema')
+    return artifact['weights']
+print(accept({'schema_version':1,'weights':[1.,2.]}))
+try:
+    accept({'schema_version':2,'weights':[1.,2.]})
+except ValueError as e:
+    print(e)
+```
+
+Expected output:
+
+```text
+[1.0, 2.0]
+unsupported schema
+```
+
+**Debugging.** A team reports that increasing `n_jobs` from 2 to 8 made training slower. Check task size, worker startup, serialization, CPU limits, memory bandwidth and nested library threads. Profile a serial reference and several worker counts with the same data and output check. More workers do not guarantee lower latency.
+
+**Applied.** Prepare a reproducible model handoff: persist the fitted pipeline in a restricted artifact store, record separate signed metadata with package versions, training source revision, feature contract and evaluation evidence. In a clean environment, verify provenance, load only the trusted artifact, validate schema, and compare a set of expected predictions. Re-run full evaluation before upgrading dependencies. Provide rollback to a previously verified artifact.
+
+**Interview.** Why use a read-only memmap? Several processes may access the same file-backed array without each holding an eager copy; read-only mapping protects against accidental writes. It does not guarantee no memory usage, and compressed artifacts generally cannot be mapped directly.
+
+## References
+
+[Joblib persistence](https://joblib.readthedocs.io/en/latest/persistence.html), [parallel computing](https://joblib.readthedocs.io/en/latest/parallel.html), [Memory cache](https://joblib.readthedocs.io/en/latest/memory.html), [scikit-learn model persistence](https://scikit-learn.org/stable/model_persistence.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-joblib-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Three scalar square operations produce 9,1,4. Scheduling two workers changes resource use, not the mathematical result or the output’s input ordering. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 Three scalar square operations produce 9,1,4. Scheduling two workers changes resource use, not the mathematical result or the output’s input ordering.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Guided teaching lab
+
+The local artifact contains schema_version one and weights [1,2]. Reloading must preserve both the metadata and array values. The independent square jobs receive [3,1,2] and return [9,1,4] in corresponding input order. No speed improvement is claimed for these tiny jobs.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import joblib, numpy as np
@@ -59,58 +255,12 @@ with TemporaryDirectory() as directory:
     np.testing.assert_array_equal(restored["weights"], [1.,2.])
 ```
 
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-JSON is appropriate for simple interoperable metadata; Parquet suits typed tables; joblib is convenient for trusted Python object graphs. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
-
 ```python
 from joblib import Parallel, delayed
 def square(value): return value*value
 results = Parallel(n_jobs=2, prefer="threads")(delayed(square)(x) for x in [3,1,2])
 assert results == [9,1,4]
 ```
-
-## Output interpretation
-A trusted local array survives the round trip exactly, and the parallel call returns input-ordered results [9,1,4]. No speedup is asserted.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-Three scalar square operations produce 9,1,4. Scheduling two workers changes resource use, not the mathematical result or the output’s input ordering. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Prepare a trusted model-artifact bundle with version metadata and a known-result smoke check. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-A saved object is a snapshot of Python state under a particular software environment, not a universally portable document. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-Joblib is Python-oriented and unsafe for untrusted serialization. Version metadata alone does not prove provenance or integrity.
-
-## Common mistakes
-Do not load arbitrary uploads, promise cross-version compatibility or infer parallel speed from the number of workers.
-
-## Comparison with alternatives
-JSON is appropriate for simple interoperable metadata; Parquet suits typed tables; joblib is convenient for trusted Python object graphs.
-
-## Coding exercises
-Store a schema version and reject a loaded object with an unsupported version.
-
-Answer: Validate the metadata before using the payload, while remembering that metadata checks after load do not make an untrusted pickle safe.
-
-Run this worked solution and then change one boundary input:
 
 ```python
 artifact = {"schema_version":2,"weights":[1.,2.]}
@@ -121,25 +271,3 @@ try: accept(artifact)
 except ValueError: pass
 else: raise AssertionError("unsupported version accepted")
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: Three scalar square operations produce 9,1,4. Scheduling two workers changes resource use, not the mathematical result or the output’s input ordering.
-
-Answer: Three scalar square operations produce 9,1,4. Scheduling two workers changes resource use, not the mathematical result or the output’s input ordering. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Can schema validation after loading make an unknown joblib file safe to deserialize? A: yes; B: no.
-
-Answer B. Code execution can occur during deserialization before the validation runs. Trust must be established first.
-
-## Real-world mini-project
-Prepare a trusted model-artifact bundle with version metadata and a known-result smoke check. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not load arbitrary uploads, promise cross-version compatibility or infer parallel speed from the number of workers. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Joblib persists Python objects and can coordinate independent computations. Learn to round-trip a trusted numeric artifact and distinguish convenient caching from safe interchange. Remember the checked outcome: A trusted local array survives the round trip exactly, and the parallel call returns input-ordered results [9,1,4]. No speedup is asserted. The main caution is: Joblib is Python-oriented and unsafe for untrusted serialization. Version metadata alone does not prove provenance or integrity.
-
-## Further reading
-- [Joblib persistence](https://joblib.readthedocs.io/en/latest/persistence.html).

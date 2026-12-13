@@ -1,0 +1,261 @@
+---
+id: eda-multivariate-analysis
+title: "Multivariate analysis"
+status: published
+---
+
+Required lesson IDs: `eda-data-types-and-dataset-understanding`, `eda-data-quality`.
+
+# Multivariate analysis
+
+Real datasets contain many variables, and their relationships need not be visible one pair at a time. Multivariate EDA studies patterns involving several measurements together. It helps identify group effects, redundant features, nonlinear interactions and conditions in which a seemingly simple pooled relationship is misleading.
+
+## Learning objectives
+
+- Compare pooled and conditional relationships using stratified tables and plots.
+- Recognize confounding, interactions, sparse subgroups and pairwise limitations.
+- Inspect multicollinearity, matrix rank and deterministic feature redundancy.
+- Choose a manageable subset of multivariate views and respect prediction-time constraints.
+
+Prerequisites: dataset quality, pandas, bivariate summaries and basic linear algebra. Examples use NumPy, pandas and Matplotlib. The datasets are deliberately constructed for reasoning rather than empirical claims.
+
+## 1. Pooled trends can reverse within groups
+
+| Group | x | y |
+|---|---:|---:|
+| A | 1 | 101 |
+| A | 2 | 102 |
+| B | 3 | 3 |
+| B | 4 | 4 |
+
+Within either group, increasing x by one increases y by one. A's baseline is 100 higher than B's: y=x+100 in A and y=x in B. Pooling hides group membership. The pooled means are $\bar x=2.5$ and $\bar y=52.5$. The centered x values are [-1.5,-0.5,0.5,1.5] and y values [48.5,49.5,-49.5,-48.5]. Their products are -72.75,-24.75,-24.75,-72.75, summing to -195. The sign of pooled Pearson r is negative even though each within-group r is +1. This is a form of aggregation reversal. It does not by itself establish which comparison is causal.
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import pandas as pd
+import matplotlib.pyplot as plt
+df = pd.DataFrame({'group':['A','A','B','B'],'x':[1.,2.,3.,4.],'y':[101.,102.,3.,4.]})
+print(f'Pooled r: {df.x.corr(df.y):.3f}')
+for name,part in df.groupby('group'):
+    print(name,'n=',len(part),'r=',round(float(part.x.corr(part.y)),3))
+fig,ax = plt.subplots()
+for group,part in df.groupby('group'):
+    ax.plot(part.x,part.y,marker='o',label=group)
+ax.set(xlabel='x',ylabel='y',title='Positive within groups, negative when pooled')
+ax.legend(); plt.show()
+```
+
+Expected output:
+
+```text
+Pooled r: -0.890
+A n= 2 r= 1.0
+B n= 2 r= 1.0
+```
+
+There are only two points per group, so the within-group correlations are algebraic examples, not reliable statistical estimates. Since x ranges do not overlap across groups, comparing groups at the same x requires extrapolation or additional assumptions. A useful stratified report contains sample sizes, support ranges and missingness. Stratifying on every possible variable can create sparse cells or conditioning biases; choose plausible variables using domain reasoning.
+
+## 2. Interaction and conditional means
+
+An interaction means the relationship between one variable and an outcome depends on another variable. Suppose the following are conditional means, with equal sample counts in every cell:
+
+| x | Group A | Group B |
+|---:|---:|---:|
+| 0 | 2 | 2 |
+| 1 | 4 | 8 |
+
+The change with x is 2 in A and 6 in B, a difference of differences of 4. Define indicator g=0 for A and 1 for B. A descriptive model is $y=2+2x+4xg$. For g=0 the slope is 2; for g=1 it is 2+4=6. The product term represents different slopes. This is a descriptive conditional pattern, not a causal effect without a defensible design.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'group':['A','A','B','B'],'x':[0,1,0,1],'y':[2,4,2,8]})
+tab = df.pivot(index='x',columns='group',values='y')
+change = tab.loc[1]-tab.loc[0]
+print('Changes:',change.to_dict())
+print('Difference of differences:',int(change['B']-change['A']))
+```
+
+Expected output:
+
+```text
+Changes: {'A': 2, 'B': 6}
+Difference of differences: 4
+```
+
+A pairwise correlation matrix only records pairwise linear associations. It does not encode all higher-order dependencies. For example, binary variables u and v can be individually unrelated to a binary target XOR that is exactly determined by them together.
+
+```python
+import pandas as pd
+f = pd.DataFrame({'u':[0,0,1,1],'v':[0,1,0,1]})
+f['target'] = f.u ^ f.v
+print(f.to_string(index=False))
+print('u-target r:',round(float(f.u.corr(f.target)),3))
+print('v-target r:',round(float(f.v.corr(f.target)),3))
+```
+
+Expected output:
+
+```text
+ u  v  target
+ 0  0       0
+ 0  1       1
+ 1  0       1
+ 1  1       0
+u-target r: 0.0
+v-target r: 0.0
+```
+
+This is why filtering every feature solely by marginal correlation may remove useful interactions. The example is balanced and noiseless; real feature selection requires held-out validation.
+
+## 3. Redundancy, rank and correlated columns
+
+The feature matrix X has n rows and d columns. If every column is a scalar multiple of one base column, its column space has dimension one: rank(X)=1. Consider
+
+$$X=\begin{bmatrix}1&2&3\\2&4&6\\3&6&9\end{bmatrix}.$$
+
+Column 2 is twice column 1, and column 3 is three times column 1. The three columns contain only one independent linear direction. If a linear model uses coefficients $w_1,w_2,w_3$, then $Xw=x_1(w_1+2w_2+3w_3)$. Many coefficient vectors produce identical predictions. For example [6,0,0] and [0,3,0] both yield [6,12,18]. The individual coefficients are not separately identified by these data.
+
+```python
+import numpy as np
+X = np.array([[1.,2.,3.],[2.,4.,6.],[3.,6.,9.]])
+print('Shape:',X.shape,'rank:',np.linalg.matrix_rank(X))
+print('Predictions 1:',(X @ np.array([6.,0.,0.])).tolist())
+print('Predictions 2:',(X @ np.array([0.,3.,0.])).tolist())
+print('Equal:',bool(np.allclose(X @ [6.,0.,0.],X @ [0.,3.,0.])))
+```
+
+Expected output:
+
+```text
+Shape: (3, 3) rank: 1
+Predictions 1: [6.0, 12.0, 18.0]
+Predictions 2: [6.0, 12.0, 18.0]
+Equal: True
+```
+
+Near-collinearity, even when rank is technically full, can make some estimates unstable. Inspect constant/duplicate columns, known transformations (e.g. total=price×quantity), singular values and domain relationships. Correlation is not rank in general. Regularization or dimension reduction can stabilize predictions but changes interpretation; fit all learned steps within training folds. A correlated pair might both be useful for different regimes or missingness patterns, so do not remove features mechanically.
+
+## 4. Choose views that answer questions
+
+A pair plot for d features has d(d-1)/2 unique unordered pairs; for d=20, 190 pairs. Large matrices can hide important structure. Select features based on semantic validity and a specific question, use color/marker or facets for relevant groups, annotate sample sizes and show distributions. Inspect missingness and pair counts alongside correlation matrices because each cell may use different rows. Compare groups with common scales and report where support does not overlap.
+
+```python
+import pandas as pd
+f = pd.DataFrame({'g':['A','A','B'],'value':[2.,4.,100.]})
+print(f.groupby('g').value.agg(['size','mean']).to_string())
+print(f'Pooled mean: {f.value.mean():.3f}')
+```
+
+Expected output:
+
+```text
+   size   mean
+g             
+A     2    3.0
+B     1  100.0
+Pooled mean: 35.333
+```
+
+The pooled mean weights rows; an unweighted group mean would be (3+100)/2=51.5. Neither is universally correct. Group B has only one observation and cannot describe a stable population distribution. Exploratory subgroup searches also invite multiple-comparison and selection concerns; validate interesting patterns independently.
+
+## 5. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Count distinct unordered pairs by excluding self-pairs and counting each pair only once. For the stratified report, compare each subgroup's sample size and predictor range before interpreting its slope.
+
+**Numerical.** If d=10, the number of unique unordered pairs is $10\cdot9/2=45$. A full matrix has 100 cells including diagonal and symmetric repetitions, which explains why plotting all pairs grows rapidly.
+
+**Conceptual.** Does a pairwise correlation matrix capture every interaction? No. XOR has zero marginal correlations with each input but is determined by their combination. Use domain-motivated interaction views and validation.
+
+**Debugging.** A team includes revenue, cost, and profit where profit=revenue-cost. These columns are linearly dependent (absent rounding or other accounting rules), so an unregularized coefficient interpretation can be unstable. Verify the definitions, feature availability and intended predictive goal. Consider retaining an appropriate subset or using regularization, and validate instead of assuming all three are independent signals.
+
+**Coding.** Count unique rows and group support ranges before stratifying.
+
+```python
+import pandas as pd
+f = pd.DataFrame({'g':['A','A','B','B'],'x':[1,2,3,4]})
+print(f.groupby('g').x.agg(['size','min','max']).to_dict('index'))
+```
+
+Expected output:
+
+```text
+{'A': {'size': 2, 'min': 1, 'max': 2}, 'B': {'size': 2, 'min': 3, 'max': 4}}
+```
+
+The supports are disjoint, so comparisons at equal x require more data or assumptions. Report this limitation explicitly.
+
+**Applied.** Analyze error by model, cohort and time. Start with a clearly defined held-out metric and event grain, report counts and missingness in each stratum, visualize conditional differences and support, then check model error interactions on an independent validation slice. Do not use final test results to select a feature or model. Treat subgroup findings as exploratory until confirmed; avoid equating adjustment with causation.
+
+**Interview.** How can a pooled trend reverse? If subgroup baselines differ and group membership is associated with x, the between-group pattern can dominate the within-group relationship. Investigate plausible grouping variables and causal structure; subgroup adjustment alone is not a causal design.
+
+## References
+
+[NIST EDA handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm), [NumPy matrix_rank](https://numpy.org/doc/stable/reference/generated/numpy.linalg.matrix_rank.html), [Pandas groupby](https://pandas.pydata.org/docs/user_guide/groupby.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `eda-multivariate-analysis-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Within group A, increasing x from 1 to 2 increases y from 101 to 102. Moving from A to B changes the baseline by 100, so pooled differences are dominated by group composition. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Guided mathematical steps
+
+**Step 1.** g_i is the group of row i; the fixture uses different group baselines b_g with within-group slope one.
+
+$$y_i=x_i+b_{g_i},\quad b_A=100,\quad b_B=0$$
+
+**Step 2.** Subtract each group mean from its member observations to describe within-group deviations.
+
+$$\widetilde x_i=x_i-\bar x_{g_i},\quad\widetilde y_i=y_i-\bar y_{g_i}$$
+
+**Step 3.** Evaluate the deviations in original row order; their linear correlation is one despite the negative pooled correlation.
+
+$$\widetilde x=\widetilde y=(-0.5,0.5,-0.5,0.5)^T$$
+
+### Solved numerical example
+
+Within group A, increasing x from 1 to 2 increases y from 101 to 102. Moving from A to B changes the baseline by 100, so pooled differences are dominated by group composition.
+
+### Guided teaching lab
+
+Within A, x goes one to two while y goes 101 to 102. Within B, x goes three to four while y goes three to four. Both slopes are positive one, but pooled x/y correlation is negative because the high-x group has the lower baseline. The group baseline offset is one hundred; not every individual cross-group difference is exactly one hundred.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+data = pd.DataFrame({"group":["A","A","B","B"],"x":[1.,2.,3.,4.],"y":[101.,102.,3.,4.]})
+assert data["x"].corr(data["y"]) < 0
+within = data.groupby("group")[["x","y"]].corr()
+assert within.loc[("A","x"),"y"] > 0.99
+assert within.loc[("B","x"),"y"] > 0.99
+```
+
+```python
+import numpy as np
+x = np.array([[1.,2.,3.],[2.,4.,6.],[3.,6.,9.]])
+assert np.linalg.matrix_rank(x) == 1
+assert np.all(x[:,1] == 2*x[:,0])
+assert np.all(x[:,2] == 3*x[:,0])
+```
+
+```python
+import pandas as pd
+frame = pd.DataFrame({"g":["A","A","B"],"value":[2.,4.,100.]})
+summary = frame.groupby("g")["value"].agg(["size","mean"])
+assert summary.loc["A","size"] == 2 and summary.loc["B","size"] == 1
+assert summary.loc["A","mean"] == 3
+```

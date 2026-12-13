@@ -1,0 +1,320 @@
+---
+id: deep-learning-neural-networks-and-forward-propagation
+title: "Neural networks and forward propagation"
+status: published
+---
+
+Required lesson IDs: `deep-learning-artificial-neurons-and-perceptrons`.
+
+# Neural networks and forward propagation
+
+## 1. Why connect neurons into a network?
+
+A perceptron can make a decision using one straight boundary. But consider a fraud decision where an unusually large transaction is suspicious only in combination with an unfamiliar device. We want intermediate features that respond to combinations of measurements. A neural network learns such representations by composing layers. Forward propagation is the act of evaluating this composition with the current parameters. It is not the act of learning them.
+
+By the end you will trace a two-layer network by hand, count its parameters, implement the same calculation in Python, NumPy and PyTorch, explain how nonlinearities change expressiveness, and debug dimension errors. Review dot products and the artificial neuron lesson first. No learned weights or external data are needed for the core examples.
+
+## 2. Layers and shapes
+
+Let each row of $X\in\mathbb{R}^{n\times d}$ be one example with $d$ features, and let $n$ be the number of examples processed together. A dense layer with $h$ neurons has a weight matrix $W_1\in\mathbb{R}^{d\times h}$ and bias vector $b_1\in\mathbb{R}^h$. Each column of $W_1$ contains all weights of one hidden neuron. Its affine output $A_1$ and ReLU activation $H$ are
+
+$$
+A_1=XW_1+b_1,\qquad H=\max(0,A_1).
+$$
+
+The max is elementwise, not a maximum over all neurons. Addition broadcasts the same bias vector to every example. In scalar notation, for example index $i$ and hidden-unit index $k$,
+
+$$
+\begin{aligned}A_{1,ik}&=\sum_{j=1}^{d}X_{ij}W_{1,jk}+b_{1,k},\\H_{ik}&=\max(0,A_{1,ik}).\end{aligned}
+$$
+
+A second dense layer maps hidden representations to $c$ output scores using $W_2\in\mathbb{R}^{h\times c}$ and $b_2\in\mathbb{R}^c$:
+
+$$
+Z=HW_2+b_2.
+$$
+
+Here $Z$ has shape $(n,c)$. If $c=1$ and this is a regression model, a score can be the numerical prediction. For binary classification, a score is a logit mapped to a probability using sigmoid. For exclusive multiclass classification, the scores in each row can be mapped to probabilities by softmax. Do not apply one universal activation to every output.
+
+| Quantity | Shape | Meaning |
+|---|---|---|
+| X | n × d | batch of inputs |
+| W1 | d × h | first layer parameters |
+| b1 | h | hidden bias |
+| A1, H | n × h | hidden scores and activations |
+| W2 | h × c | output weights |
+| b2 | c | output bias |
+| Z | n × c | scores |
+
+```text
+                 hidden neuron 1 ----\
+feature 1 -----> (dot + bias, ReLU)    \
+         \----->                      (dot + bias) ---> output
+feature 2 -----> (dot + bias, ReLU)    /
+                 hidden neuron 2 ----/
+```
+
+Each hidden neuron receives both features (dense connectivity). Both hidden neurons contribute to the output. The diagram depicts one example; a batch evaluates the identical parameter set on many rows. Activations are not stored parameters. A network can have a batch dimension of 1 during inference and a larger batch during training without changing the number of weights.
+
+## 3. Complete numerical forward pass
+
+Use the original example: input $x=(1,2)$, hidden columns $(1,-1)^T$ and $(-1,1)^T$, zero hidden biases, output weights $(2,3)^T$ and output bias $-1$.
+
+$$
+W_1=\begin{bmatrix}1&-1\\-1&1\end{bmatrix},\qquad W_2=\begin{bmatrix}2\\3\end{bmatrix}.
+$$
+
+Step 1: compute both hidden scores.
+
+$$
+\begin{aligned}A_{1,1}&=1(1)+2(-1)=-1,\\A_{1,2}&=1(-1)+2(1)=1.\end{aligned}
+$$
+
+Step 2: apply ReLU separately: $H=(0,1)$. Step 3: combine these hidden values.
+
+$$
+Z=0(2)+1(3)-1=2.
+$$
+
+If the same model sees $x=(2,1)$, its hidden scores become $(1,-1)$, activation $(1,0)$ and output $1$. With both rows in one batch,
+
+$$
+X=\begin{bmatrix}1&2\\2&1\end{bmatrix},\quad A_1=\begin{bmatrix}-1&1\\1&-1\end{bmatrix},\quad H=\begin{bmatrix}0&1\\1&0\end{bmatrix},\quad Z=\begin{bmatrix}2\\1\end{bmatrix}.
+$$
+
+The output contains two scalar scores, one per example. The network has $dh+h+hc+c=4+2+2+1=9$ trainable parameters. Batch size two does not double this number. For a layer with $d$ inputs and $h$ outputs, dense evaluation needs roughly $ndh$ multiply-adds; the intermediate memory grows with the batch and hidden widths.
+
+### Pure Python: explicit neurons
+
+The function below checks vector lengths so `zip` cannot silently discard a feature. Columns are listed explicitly. The output layer is linear.
+
+```python
+def dot(a, b):
+    if len(a) != len(b):
+        raise ValueError("different widths")
+    return sum(x * y for x, y in zip(a, b))
+
+x = [1.0, 2.0]
+columns = [[1.0, -1.0], [-1.0, 1.0]]
+bias = [0.0, 0.0]
+scores = [dot(x, col) + b for col, b in zip(columns, bias)]
+hidden = [max(0.0, a) for a in scores]
+output = dot(hidden, [2.0, 3.0]) - 1.0
+print("hidden scores:", scores)
+print("hidden activations:", hidden)
+print("output:", output)
+```
+
+**Expected output (verified locally):**
+
+    hidden scores: [-1.0, 1.0]
+    hidden activations: [0.0, 1.0]
+    output: 2.0
+
+The first neuron is inactive for this observation; the second supplies all the positive contribution to the output. Change `x` to `[2.0, 1.0]` and predict the result before running. The explicit loop is useful for teaching but slower than vectorized matrix kernels at scale.
+
+### NumPy: two examples, one set of weights
+
+This is an independent CPU example. `@` means matrix multiplication, not elementwise multiplication (`*`). The hidden bias vector is added once to each row. The output weight has shape `(2,1)`, so the final tensor keeps the output axis.
+
+```python
+import numpy as np
+X = np.array([[1., 2.], [2., 1.]])
+W1 = np.array([[1., -1.], [-1., 1.]])
+b1 = np.zeros(2)
+W2 = np.array([[2.], [3.]])
+b2 = np.array([-1.])
+A = X @ W1 + b1
+H = np.maximum(A, 0.)
+Z = H @ W2 + b2
+print("A:", A.tolist())
+print("H:", H.tolist())
+print("Z:", Z.tolist())
+print("shapes:", X.shape, H.shape, Z.shape)
+print("parameters:", W1.size+b1.size+W2.size+b2.size)
+```
+
+**Expected output (verified locally):**
+
+    A: [[-1.0, 1.0], [1.0, -1.0]]
+    H: [[0.0, 1.0], [1.0, 0.0]]
+    Z: [[2.0], [1.0]]
+    shapes: (2, 2) (2, 2) (2, 1)
+    parameters: 9
+
+Shape `(2,1)` does not mean two output neurons. It means one score for each of two observations. To add a second output, replace `W2` with a `(2,2)` matrix and `b2` with a length-two vector; hidden computation is unchanged. A common bug is multiplying two equal-size matrices with `*`. It executes but pairs entries rather than summing contributions across input features.
+
+### PyTorch: orientation and explicit parameter loading
+
+This native CPU example requires PyTorch (not a browser-inline dependency). `nn.Linear(in_features,out_features)` stores a weight of shape `(out_features,in_features)` and evaluates $XW^T+b$. We use a nonsymmetric output weight to expose orientation, and explicitly transpose the NumPy-style weights. No training occurs.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+X = torch.tensor([[1., 2.], [2., 1.]])
+W1 = torch.tensor([[1., -1.], [-1., 1.]])
+W2 = torch.tensor([[2.], [3.]])
+net = nn.Sequential(nn.Linear(2, 2), nn.ReLU(), nn.Linear(2, 1))
+with torch.no_grad():
+    net[0].weight.copy_(W1.T)
+    net[0].bias.zero_()
+    net[2].weight.copy_(W2.T)
+    net[2].bias.fill_(-1.)
+    H = net[1](net[0](X))
+    Z = net(X)
+print("linear weight shapes:", tuple(net[0].weight.shape), tuple(net[2].weight.shape))
+print("hidden:", H.tolist())
+print("output:", Z.tolist())
+print("parameters:", sum(p.numel() for p in net.parameters()))
+```
+
+**Expected output (verified locally):**
+
+    linear weight shapes: (2, 2) (1, 2)
+    hidden: [[0.0, 1.0], [1.0, 0.0]]
+    output: [[2.0], [1.0]]
+    parameters: 9
+
+The first linear weight happens to be symmetric; the second is not. `torch.no_grad()` prevents parameter copying and inference from recording a gradient graph. This is appropriate here because we are testing fixed weights, but it would be a mistake to use it around a training forward pass needed for backpropagation. PyTorch modules initialize random parameters by default, so setting every weight and bias is essential for exact reproducibility.
+
+## 4. Why the activation matters: collapse of affine layers
+
+Suppose we replace ReLU by the identity. Substitute the first layer into the second and use associativity of matrix multiplication:
+
+$$
+\begin{aligned}Z&=(XW_1+b_1)W_2+b_2\\&=X(W_1W_2)+b_1W_2+b_2\\&=XW_*+b_*,\end{aligned}
+$$
+
+where $W_*=W_1W_2$ and $b_*=b_1W_2+b_2$. The biases are understood rowwise. The two layers reduce to a single affine map. More affine layers do not introduce nonlinear decision boundaries. For the worked weights, $W_*=(-1,1)^T$ and $b_*=-1$. On the first row, the identity network outputs $-1+2-1=0$, not the ReLU network's output of 2. This gives a concrete effect of a hidden nonlinearity.
+
+### XOR with a small nonlinear representation
+
+Let $s=x_1+x_2$ for binary inputs. Set $h_1=\max(0,s)$ and $h_2=\max(0,s-1)$. On the four binary points, $z=h_1-2h_2$ equals $0,1,1,0$. Classify as positive if $z\geq0.5$. A single perceptron cannot represent XOR on raw inputs, but this two-unit hidden layer can. Outside the four input points this specific function is just a piecewise-linear surface, not a guaranteed classifier for arbitrary inputs.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+X = np.array([[0.,0.], [0.,1.], [1.,0.], [1.,1.]])
+def forward(X):
+    H = np.maximum(X @ np.ones((2,2)) + np.array([0.,-1.]), 0.)
+    return H @ np.array([1.,-2.])
+print("XOR scores:", forward(X).tolist())
+print("XOR predictions:", (forward(X)>=0.5).astype(int).tolist())
+u = np.linspace(-0.2,1.2,101)
+a,b = np.meshgrid(u,u)
+scores = forward(np.column_stack([a.ravel(), b.ravel()])).reshape(a.shape)
+plt.figure(figsize=(5,4))
+plt.contourf(a,b,scores,levels=20,cmap="viridis")
+plt.colorbar(label="output score")
+plt.contour(a,b,scores,levels=[0.5],colors="white",linewidths=2)
+plt.scatter(X[:,0],X[:,1],c=forward(X),cmap="viridis",edgecolors="black",s=90)
+plt.xlabel("x1"); plt.ylabel("x2"); plt.title("Hand-built XOR network")
+plt.tight_layout(); plt.show()
+```
+
+**Expected output (verified locally):**
+
+    XOR scores: [0.0, 1.0, 1.0, 0.0]
+    XOR predictions: [0, 1, 1, 0]
+
+The contour at score 0.5 traces the two parallel threshold boundaries; the two positive corners lie in the band between them. The image shows the computed model surface, not a learned or benchmarked network. Alter the hidden bias from -1 to -0.5 and inspect which truth-table predictions change. The next lesson on backpropagation explains how parameters can be learned instead of chosen by hand.
+
+## 5. ML engineering: contracts and common failures
+
+A trained model receives feature rows in the same order and preprocessing as training. A model accepting two values cannot detect that amount and frequency were swapped if both are floats. Shape assertions must be paired with semantic input schemas. Batch axes sometimes disappear when using `squeeze()`; removing every singleton dimension can make batch size one behave differently from batch size two. Prefer preserving `(n,1)` for scalar outputs until a documented interface requires a vector.
+
+A final sigmoid or softmax is appropriate for presenting probability estimates, but logits-based training losses perform the mapping stably themselves. Applying the probability mapping twice changes the objective. The forward pass stores intermediate values for backward computation when gradient recording is enabled; inference may disable that recording to reduce memory. A network's capacity increases with width and depth, but generalization depends on data and regularization. Compare against a simpler model on an appropriate held-out split.
+
+## 6. Practice with complete worked answers
+
+**Calculation.** Set $x=(3,1)$ in the original network. Hint: evaluate both hidden columns. Solution: scores $(2,-2)$, ReLU $(2,0)$, output $2(2)+3(0)-1=3$.
+
+**Shapes.** A batch has 32 examples, 10 inputs, 8 hidden units and 3 class logits. Solution: $X$ is $32\times10$, $W_1$ is $10\times8$, $H$ is $32\times8$, $W_2$ is $8\times3$, and $Z$ is $32\times3$. Parameters: $80+8+24+3=115$. Doubling batch size doubles rows, not parameters.
+
+**Debugging.** A NumPy learner calls `X @ W2` instead of `H @ W2`. It may run in our example because both input and hidden widths are two. Solution: it bypasses the learned representation. For first row it yields $1(2)+2(3)-1=7$ rather than 2. Test intermediate activations and output, not just shapes.
+
+**Coding challenge.** Add a two-output head to the original network with columns $(2,3)^T$ and $(-1,4)^T$, biases $(-1,0)$. Hint: use a `(2,2)` matrix. Reference solution in NumPy: `Z = H @ np.array([[2.,-1.],[3.,4.]]) + np.array([-1.,0.])`. Since $H$ is the identity-like swapped matrix in the example, the result is `[[2.0,4.0],[1.0,-1.0]]`. Parameter count is 12. Preserve the batch axis.
+
+**Applied exercise.** Design a model for independent labels "fraud" and "chargeback risk". Solution: two logits, one per target, a two-column binary target tensor and a binary cross-entropy objective with appropriate masking. An exclusive-class softmax would incorrectly force the two probabilities to sum to one.
+
+**Interview.** Why are hidden activations called hidden? They are intermediate representations not directly specified by labels. Why cannot stacked affine layers solve XOR? Their composition is affine; a nonlinearity is needed. Explain why the PyTorch weight shape is transposed relative to our mathematical row-batch convention: it stores each output neuron's weights as a row, so the implementation multiplies by its transpose.
+
+**Mini-project.** Run the XOR surface code with the original and modified hidden biases. Record all four outputs and draw the threshold contours. The reference bias -1 yields `[0,1,1,0]`. With bias -0.5, $z$ on the four inputs is $0,0,0,-1$; all predictions at threshold 0.5 are negative. This verifies that hidden parameter changes can radically affect the output. Do not report it as a trained model.
+
+## 7. Revision and further study
+
+Dense layers transform feature vectors with matrix multiplication and a shared bias. Hidden nonlinearities let networks compose piecewise or smooth nonlinear functions. A forward pass uses fixed parameters; the backward pass and optimizer perform learning. Always record input, hidden and output shapes, and verify them against a numerical example.
+
+Read [Deep Learning, feedforward networks](https://www.deeplearningbook.org/contents/mlp.html) and [PyTorch Linear](https://docs.pytorch.org/docs/stable/generated/torch.nn.Linear.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-neural-networks-and-forward-propagation-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+For one hidden unit k, compute $H_{ik}=\max(0,\sum_jX_{ij}W_{1,jk}+b_{1,k})$. Apply the same rule to every row and unit. Then combine hidden units with the second matrix. Without ReLU, substitution gives $Z=X(W_1W_2)+(b_1W_2+b_2)$, an affine map again.
+
+### Guided mathematical steps
+
+**Step 1.** First hidden unit weights the two input coordinates.
+
+$$z_{1,1}=1\cdot1+2(-1)=-1$$
+
+**Step 2.** Second hidden unit uses a different weight column.
+
+$$z_{1,2}=1(-1)+2\cdot1=1$$
+
+**Step 3.** Apply ReLU separately to each hidden score.
+
+$$h=(\max(0,-1),\max(0,1))=(0,1)$$
+
+**Step 4.** Combine the resulting hidden representation with the output layer.
+
+$$p=2h_1+3h_2-1=2$$
+
+### Solved numerical example
+
+Let x=[1,2], first-layer columns [1,-1] and [-1,1], biases zero. The hidden scores are [-1,1], so ReLU yields [0,1]. Output weights [2,3] and bias -1 produce 2. A network with these shapes has 4+2+2+1=9 trainable scalar parameters.
+
+### Guided teaching lab
+
+For input [1,2], hidden scores are [1-2,-1+2]=[-1,1]. ReLU gives [0,1]. Output weights [2,3] and bias -1 produce 0*2+1*3-1=2. For input [2,1], hidden activation is [1,0] and output becomes one. Both rows share nine parameters.
+
+### Assumptions
+
+All rows use the same feature definition. Input data are finite; dimensions agree. The example has fixed manually chosen weights and contains no optimization or learned performance claim.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+input_values = [1.0, 2.0]
+hidden_weight_columns = [[1.0, -1.0], [-1.0, 1.0]]
+hidden_activations = []
+for weight_column in hidden_weight_columns:
+    hidden_score = 0.0
+    for input_value, weight_value in zip(input_values, weight_column, strict=True):
+        hidden_score = hidden_score + input_value * weight_value
+    hidden_activations.append(max(0.0, hidden_score))
+output_score = hidden_activations[0] * 2.0 + hidden_activations[1] * 3.0 - 1.0
+assert hidden_activations == [0.0, 1.0]
+assert output_score == 2.0
+```
+
+```python
+import numpy as np
+X=np.array([[1.,2.],[2.,1.]])
+W1=np.array([[1.,-1.],[-1.,1.]])
+H=np.maximum(0,X@W1)
+Z=H@np.array([[2.],[3.]])-1
+np.testing.assert_allclose(Z,[[2.],[1.]])
+assert H.shape==(2,2) and Z.shape==(2,1)
+```

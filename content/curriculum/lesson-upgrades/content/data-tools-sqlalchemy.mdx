@@ -1,0 +1,280 @@
+---
+id: data-tools-sqlalchemy
+title: "SQLAlchemy"
+status: published
+---
+
+Required lesson IDs: `data-tools-sql`, `python-modules-and-packages`.
+
+# SQLAlchemy
+
+SQLAlchemy connects Python applications to relational databases through a consistent API. SQL is still the language of relational operations; SQLAlchemy helps construct statements, manage connections and transactions, and optionally map Python classes to tables. It cannot repair a wrongly designed join or make every database behave identically.
+
+## Learning objectives
+
+- Explain an Engine, connection, transaction, result and bound parameter.
+- Insert and query a local SQLite database using SQLAlchemy 2-style execution.
+- Demonstrate commit and rollback, and inspect committed outcomes.
+- Contrast textual SQL, Core expressions and ORM sessions.
+
+Prerequisites: SQL and Python modules/context managers. Install `sqlalchemy` (2.x); SQLite is supplied by Python's `sqlite3`. All examples use an in-memory database within one native process. No external server or credentials are needed.
+
+## 1. Engine, connection and transaction
+
+An Engine combines database dialect, driver and connection pool configuration. `create_engine` does not necessarily connect immediately; connection errors can happen when acquiring a connection. A connection sends statements. A transaction groups operations into one logical unit and either commits changes or rolls them back on error, according to database semantics. A result represents returned rows or execution metadata.
+
+```text
+Engine (dialect, driver, pool)
+  -> acquire connection
+      -> transaction: INSERT / UPDATE / SELECT
+      -> commit on success OR rollback on error
+  -> release connection
+```
+
+For a local fixture, `sqlite+pysqlite:///:memory:` opens SQLite through the Python driver. The engine's pool and in-memory database lifetime matter; this example uses a single process and thread. A production PostgreSQL or MySQL deployment involves different drivers, credentials, isolation, concurrency and configuration. Do not commit secret connection URLs; construct them using approved secrets and verify transport security.
+
+```python
+from sqlalchemy import create_engine,text
+engine = create_engine('sqlite+pysqlite:///:memory:')
+with engine.begin() as db:
+    db.execute(text('CREATE TABLE records(id INTEGER PRIMARY KEY, value INTEGER NOT NULL)'))
+    db.execute(text('INSERT INTO records VALUES (:id,:value)'),[{'id':1,'value':3},{'id':2,'value':5}])
+with engine.connect() as db:
+    rows = db.execute(text('SELECT id,value FROM records WHERE value > :threshold ORDER BY id'),{'threshold':3}).all()
+    total = db.execute(text('SELECT COUNT(*) FROM records')).scalar_one()
+print('Matched:', [tuple(row) for row in rows])
+print('Total:', total)
+engine.dispose()
+```
+
+Expected output:
+
+```text
+Matched: [(2, 5)]
+Total: 2
+```
+
+`engine.begin()` manages a connection and transaction together. The first successful context exits with committed insertions. `text` wraps textual SQL and supports named bind parameters; the list of dictionaries performs multiple executions. `engine.connect()` acquires a separate context-managed connection, and `.all()` materializes result rows before the connection is closed. `.scalar_one()` requires exactly one row and returns its first column, appropriate for this count query. `dispose` releases pool resources when the engine is no longer needed. Do not use deprecated engine-level execution patterns.
+
+## 2. Parameter binding and query semantics
+
+Parameters are data, not SQL fragments. The driver receives query structure and bound values separately. This prevents arbitrary values from changing the meaning of the query. Table and column names cannot generally be bound as ordinary values; for dynamic identifiers use a controlled allowlist or trusted Core table/column objects. Never use string interpolation with untrusted SQL values.
+
+```python
+from sqlalchemy import create_engine,text
+engine = create_engine('sqlite+pysqlite:///:memory:')
+with engine.begin() as db:
+    db.execute(text('CREATE TABLE names(name TEXT PRIMARY KEY)'))
+    db.execute(text('INSERT INTO names VALUES (:name)'),{'name':'Ada'})
+with engine.connect() as db:
+    value = "A' OR 1=1 --"
+    count = db.execute(text('SELECT COUNT(*) FROM names WHERE name=:value'),{'value':value}).scalar_one()
+    echo = db.execute(text('SELECT :value'),{'value':value}).scalar_one()
+print('Matching names:',count)
+print('Treated as literal:', echo == value)
+engine.dispose()
+```
+
+Expected output:
+
+```text
+Matching names: 0
+Treated as literal: True
+```
+
+Binding preserves the value literally. It does not authenticate users or authorize which rows they are allowed to access. Apply least-privilege permissions, schema constraints and application authorization as separate controls.
+
+## 3. Transaction outcome and rollback
+
+Suppose a table begins with N=0 rows. A successful transaction inserts 2 rows, so N becomes 2. Another transaction inserts one row but raises an exception before commit; rollback removes that insertion, leaving N=2. This simple arithmetic is a conservation check for the fixture, not a general formula for concurrent transactions. SQL engines can differ in DDL transaction behavior, so separate schema initialization from the transaction being tested.
+
+```python
+from sqlalchemy import create_engine,text
+engine = create_engine('sqlite+pysqlite:///:memory:')
+with engine.begin() as db:
+    db.execute(text('CREATE TABLE events(id INTEGER PRIMARY KEY)'))
+with engine.begin() as db:
+    db.execute(text('INSERT INTO events VALUES (1),(2)'))
+try:
+    with engine.begin() as db:
+        db.execute(text('INSERT INTO events VALUES (3)'))
+        raise ValueError('rollback this unit')
+except ValueError:
+    print('Failed unit rolled back')
+with engine.connect() as db:
+    print('Committed IDs:', db.execute(text('SELECT id FROM events ORDER BY id')).scalars().all())
+engine.dispose()
+```
+
+Expected output:
+
+```text
+Failed unit rolled back
+Committed IDs: [1, 2]
+```
+
+The exception exits `engine.begin()` before being handled outside. Catching and swallowing an exception *inside* a transaction context can accidentally lead to commit or leave a failed transaction, depending on the error and backend. Decide rollback policy explicitly. Database constraints (e.g. primary keys, NOT NULL, CHECK and foreign keys where enforced) are another layer of integrity. A transaction should be scoped to one logical operation, not an unnecessarily long interactive session.
+
+## 4. SQLAlchemy Core expressions
+
+Core allows construction of tables and query expressions using Python objects. Expressions are compiled into dialect-appropriate SQL with bind parameters. Use explicit column names and inspect generated statements while avoiding exposure of sensitive literal values.
+
+```python
+from sqlalchemy import create_engine,MetaData,Table,Column,Integer,String,select,func
+engine = create_engine('sqlite+pysqlite:///:memory:')
+metadata = MetaData()
+records = Table('records',metadata,Column('id',Integer,primary_key=True),Column('cohort',String,nullable=False),Column('value',Integer))
+metadata.create_all(engine)
+with engine.begin() as db:
+    db.execute(records.insert(),[{'id':1,'cohort':'A','value':3},{'id':2,'cohort':'A','value':5},{'id':3,'cohort':'B','value':7}])
+stmt = select(records.c.cohort,func.avg(records.c.value).label('mean')).group_by(records.c.cohort).order_by(records.c.cohort)
+with engine.connect() as db:
+    print('Group means:', [(r.cohort,float(r.mean)) for r in db.execute(stmt)])
+engine.dispose()
+```
+
+Expected output:
+
+```text
+Group means: [('A', 4.0), ('B', 7.0)]
+```
+
+`records.c` accesses column expressions. The grouped average for A is $(3+5)/2=4$, and B contains one value 7. `func.avg` translates to an SQL aggregate and follows SQL missing-value semantics. Core does not eliminate relational errors: a duplicated right join key can still multiply observations. Inspect expected row grain and cardinality before grouping.
+
+## 5. ORM: object mapping and session state
+
+An ORM maps Python classes to tables and manages object state in a Session. It is convenient for transactional entity workflows, but bulk analytical queries may be simpler with Core or SQL. The Session maintains identity and unit-of-work state. `flush` sends pending changes to the database within a transaction; `commit` commits. They are not equivalent. The next example maps a small class with a typed 2.x declarative mapping.
+
+```python
+from sqlalchemy import create_engine,String,select
+from sqlalchemy.orm import DeclarativeBase,Mapped,mapped_column,Session
+class Base(DeclarativeBase):
+    pass
+class Course(Base):
+    __tablename__ = 'course'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(80),nullable=False)
+engine = create_engine('sqlite+pysqlite:///:memory:')
+Base.metadata.create_all(engine)
+with Session(engine) as session:
+    with session.begin():
+        session.add_all([Course(id=1,title='Python'),Course(id=2,title='SQL')])
+    courses = session.scalars(select(Course).order_by(Course.id)).all()
+    print('Courses:', [(c.id,c.title) for c in courses])
+engine.dispose()
+```
+
+Expected output:
+
+```text
+Courses: [(1, 'Python'), (2, 'SQL')]
+```
+
+Use explicit session scope, avoid sharing a Session across concurrent threads/tasks, and understand lazy loading: accessing related objects can trigger extra queries (the N+1 problem). ORM objects are not inherently more secure or faster than set-oriented queries. For ML feature extraction, use explicit projections and validated query semantics, possibly chunked loading with pandas where supported.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Trace committed and rolled-back operations in separate transactions. In the duplicate-key task, put both inserts in one transaction and inspect the table only after the failure has triggered rollback.
+
+**Conceptual.** Does successful `create_engine` prove database availability? No. A connection is generally acquired later; test connectivity and authorization separately with a minimal appropriate query.
+
+**Numerical.** A table has 7 rows. Transaction A inserts 3 and commits. Transaction B deletes 2 then rolls back. Assuming no concurrency, retained count is $7+3=10$, not 8.
+
+**Debugging.** A statement string contains `WHERE id = ` followed by untrusted text. Use a named bind parameter for the value, e.g. `text('SELECT ... WHERE id=:id')` with `{'id': value}`. For a requested column name, select it from a fixed allowed set of Column objects rather than binding it as a value.
+
+**Coding.** Verify a rollback on duplicate primary key. The attempted transaction should not leave a partial insertion.
+
+```python
+from sqlalchemy import create_engine,text
+from sqlalchemy.exc import IntegrityError
+engine = create_engine('sqlite+pysqlite:///:memory:')
+with engine.begin() as db:
+    db.execute(text('CREATE TABLE items(id INTEGER PRIMARY KEY)'))
+    db.execute(text('INSERT INTO items VALUES (1)'))
+try:
+    with engine.begin() as db:
+        db.execute(text('INSERT INTO items VALUES (2)'))
+        db.execute(text('INSERT INTO items VALUES (1)'))
+except IntegrityError:
+    print('Duplicate key rejected')
+with engine.connect() as db:
+    print('IDs:',db.execute(text('SELECT id FROM items ORDER BY id')).scalars().all())
+engine.dispose()
+```
+
+Expected output:
+
+```text
+Duplicate key rejected
+IDs: [1]
+```
+
+**Applied.** Design an ML feature-extraction job with read-only database credentials, explicit feature columns, stable row IDs, a prediction-time cutoff, parameterized predicates, resource bounds and schema checks. Log query/version and row counts but not secrets or confidential rows. Test against SQLite fixtures first; run separate authorized integration tests on the actual dialect for transaction, type, date/time and isolation behavior. Do not infer production scalability from this in-memory fixture.
+
+**Interview.** What is the difference between Core and ORM? Core builds tables and SQL expression trees directly; ORM adds mapped classes, identity and Session/unit-of-work semantics on top of relational operations. The database still executes SQL, and the choice depends on the workflow.
+
+## References
+
+[SQLAlchemy unified tutorial](https://docs.sqlalchemy.org/en/20/tutorial/), [transactions and connections](https://docs.sqlalchemy.org/en/20/core/connections.html), [ORM Session basics](https://docs.sqlalchemy.org/en/20/orm/session_basics.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-sqlalchemy-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Two inserted records become one filtered result for value greater than 3. A separate transaction inserts one row then rolls back, so its retained count is zero. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+Two inserted records become one filtered result for value greater than 3. A separate transaction inserts one row then rolls back, so its retained count is zero.
+
+### Guided teaching lab
+
+The first fixture inserts IDs one/two with values three/five, then a strict threshold greater than three selects (2,5). The rollback fixture inserts event one and raises before leaving its transaction. A later count is zero. The suspicious-looking bound string is returned literally by SELECT :value.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+from sqlalchemy import create_engine, text
+engine = create_engine("sqlite+pysqlite:///:memory:")
+with engine.begin() as db:
+    db.execute(text("CREATE TABLE records(id INTEGER PRIMARY KEY, value INTEGER)"))
+    db.execute(text("INSERT INTO records VALUES (:id,:value)"), [{"id":1,"value":3},{"id":2,"value":5}])
+with engine.connect() as db:
+    rows = db.execute(text("SELECT id,value FROM records WHERE value > :threshold ORDER BY id"), {"threshold":3}).all()
+assert [tuple(row) for row in rows] == [(2,5)]
+engine.dispose()
+```
+
+```python
+from sqlalchemy import create_engine, text
+engine = create_engine("sqlite+pysqlite:///:memory:")
+with engine.begin() as db: db.execute(text("CREATE TABLE events(id INTEGER PRIMARY KEY)"))
+try:
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO events VALUES (1)"))
+        raise ValueError("rollback this unit")
+except ValueError: pass
+with engine.connect() as db: assert db.execute(text("SELECT COUNT(*) FROM events")).scalar_one() == 0
+engine.dispose()
+```
+
+```python
+from sqlalchemy import create_engine, text
+engine = create_engine("sqlite+pysqlite:///:memory:")
+with engine.connect() as db:
+    value = "A' OR 1=1 --"
+    assert db.execute(text("SELECT :value"), {"value":value}).scalar_one() == value
+engine.dispose()
+```

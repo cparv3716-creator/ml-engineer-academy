@@ -1,0 +1,300 @@
+---
+id: ensembles-random-forest-and-out-of-bag-evaluation
+title: "Random Forest and out-of-bag evaluation"
+status: published
+---
+
+# Random Forest and out-of-bag evaluation
+
+## Introduction
+Random forests combine bootstrap trees with random feature candidates at splits. Out-of-bag predictions aggregate only trees that did not receive a given row in their bootstrap training sample.
+
+## Learning objectives
+- `ensembles-random-forest-and-out-of-bag-evaluation-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ensembles-bootstrap-sampling-and-bagging`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Feature subsampling can reduce tree correlation at the cost of weakening individual splits.
+
+## Real-world motivation
+Audit Iris OOB coverage and manually reconstructed predictions across forest sizes. Compare an OOB-guided development choice to independent held-out evaluation of the frozen forest.
+
+## Intuitive explanation
+Encourage trees to ask different questions, then assess each training case using the trees for which it was unseen.
+
+Bagging gives trees different training multisets. A random forest additionally limits candidate features at splits, so one dominant predictor does not force every tree to learn nearly the same rule. A row can be evaluated using only trees that did not train on it. This out-of-bag (OOB) evaluation is convenient development evidence, but each row may have a different number of eligible trees.
+
+## Detailed theory
+Feature subsampling can reduce tree correlation at the cost of weakening individual splits. OOB coverage differs by row and forest size. Repeatedly choosing settings by OOB score consumes that evidence like any validation set; it is not an untouched final test. Group and time dependence are not repaired by row-level exclusion.
+
+Random forests fit trees independently using bootstrap samples (when enabled) and random feature candidates at split search. Each tree is still a learned nonlinear partition; the forest averages regressions or aggregates class probabilities, not arbitrary class numbers. Choosing fewer feature candidates can decorrelate trees, but might weaken each split. Ideal combinatorial coverage assumes a uniform subset without replacement; implementations may inspect additional features to obtain a valid partition. Importance based on impurity reduction can favor high-cardinality features; compare held-out permutation effects carefully, especially correlated features.
+
+OOB evaluation tracks original row IDs in each bootstrap. A row absent from a tree is eligible for that tree's prediction. Aggregate only its eligible trees and store coverage count. A zero-count row has no OOB score and must be reported as missing. Some library outputs use a sentinel or zero in uncovered cases; mask by count, not output value. OOB is a development proxy under row-level exchangeability; related group or temporal rows may still be in a tree's training sample. Choosing hyperparameters repeatedly via OOB consumes OOB as validation. Use independent final assessment for tuned choices.
+
+## Mathematical formulation
+$\hat y_i^{OOB}=|\mathcal T_i|^{-1}\sum_{t\in\mathcal T_i}f_t(x_i)$ for nonempty OOB tree set. Under ideal uniform feature candidates, probability of missing all g useful features in m of p is $\binom{p-g}{m}/\binom{p}{m}$.
+
+## Explanation of every symbol
+T i trees excluding row i, f t a tree predictor, p total features, g useful candidates and m features sampled for a split. Actual split-search details can inspect additional features to find valid partitions.
+
+## Step-by-step derivation
+1. Draw each tree’s bootstrap and record its selected original indices.
+
+2. Fit its random-feature tree on those sampled rows.
+
+3. For each row, collect predictions only from trees whose sample did not contain it.
+
+4. Average using its own coverage count; leave zero-coverage cases explicitly undefined rather than claiming a measured OOB prediction.
+
+### Calculate feature-candidate and OOB coverage probabilities
+
+**Step 1.** p total features, g designated useful ones, m uniformly sampled distinct candidates. Numerator counts all-useless subsets; use zero if m>p−g.
+
+$$
+P(\mathrm{miss\ all\ useful})=\frac{\binom{p-g}{m}}{\binom pm}
+$$
+
+**Step 2.** Complement the miss event; this is an ideal candidate-subset model, not every tree implementation.
+
+$$
+P(\mathrm{at\ least\ one})=1-\frac{\binom{p-g}{m}}{\binom pm}
+$$
+
+**Step 3.** There are 120 total three-feature subsets, 56 using only the eight nonuseful features.
+
+$$
+p=10,\ g=2,\ m=3\implies 1-56/120=64/120\approx.5333
+$$
+
+**Step 4.** For n training rows and n replacement draws, q is probability a particular row is OOB for one tree.
+
+$$
+q=(1-1/n)^n
+$$
+
+**Step 5.** C_i is number of OOB trees among M independent bootstrap draws. Zero coverage occurs if every tree included row i. For n≈large, q≈.368; M=10 gives about .632^10≈.0102.
+
+$$
+P(C_i=0)=(1-q)^M,\quad E[C_i]=Mq
+$$
+
+**Step 6.** B_t is tree t bootstrap multiset and f_t its prediction. Average only eligible trees. Predictions 1,2,4 give 7/3; zero count is undefined.
+
+$$
+\hat y_i^{\mathrm{OOB}}=\frac{\sum_{t:i\notin B_t}f_t(x_i)}{C_i},\quad C_i>0
+$$
+
+## Solved numerical example
+If a row is absent from three trees predicting 1,2,4, its OOB mean is 7/3. For p=10, g=2 and m=3, the ideal miss probability is 56/120, so at least one useful feature appears with probability 64/120.
+
+Four trees have bootstrap IDs [0,0,1], [0,2,2], [1,1,2], [0,1,2]. For row 0, only tree 3 excluded it, so use just tree 3 prediction. For row 2, only tree 1 excluded it. Tree 4 has no OOB rows. If all trees include row 1, its OOB coverage would be zero even if the full forest can predict row 1 normally.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+from math import comb
+predictions = np.array([1.,2.,4.])
+np.testing.assert_allclose(predictions.mean(), 7/3)
+miss = comb(8,3)/comb(10,3)
+np.testing.assert_allclose(miss, 56/120)
+assert 0 < miss < 1
+```
+
+**Code walkthrough.** The prediction vector contains only eligible OOB trees for one hypothetical row. Its mean uses that row’s coverage, not the full forest size. The combinatorial ratio counts candidate subsets under an explicit ideal uniform model and is not claimed to describe every implementation detail.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Define three eligible tree predictions and check their OOB mean.
+- Lines 5–7: Count ideal feature subsets and verify miss probability.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The source accumulates `total` and `count` vectors with one element per training row. Each tree's sampled array may repeat IDs; `setdiff1d` gives eligible OOB positions. Increment `count` only for those positions and divide only where `count>0`. For classification, accumulate `(rows,classes)` probability totals with row counts as `count[:,None]`. Preserve class mapping.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.ensemble import RandomForestRegressor
+X = load_iris().data
+features, y = X[:,:3], X[:,3]
+model = RandomForestRegressor(n_estimators=30,max_features=2,oob_score=True,random_state=7,n_jobs=1).fit(features,y)
+total, count = np.zeros(len(y)), np.zeros(len(y))
+for tree, sampled in zip(model.estimators_,model.estimators_samples_):
+    idx = np.setdiff1d(np.arange(len(y)),sampled)
+    total[idx] += tree.predict(features[idx])
+    count[idx] += 1
+mask = count > 0
+np.testing.assert_allclose(model.oob_prediction_[mask],total[mask]/count[mask])
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–6: Construct Iris regression fixture and fit 30 bootstrapped random-feature trees with OOB enabled.
+- Lines 7–11: For each tree recover original absent indices and accumulate eligible predictions and counts.
+- Lines 12–13: Mask noncovered rows and compare manual OOB averages to library outputs.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Reconstruct OOB coverage for forest prefixes
+
+Use a seeded random split of bundled Iris measurements for petal-width regression. Fit one 40-tree forest on training only. Reconstruct OOB predictions for prefix sizes 1,5,10,20,40 and verify the full forest’s library OOB output. Prefix scores are development diagnostics, not independent final tests.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error
+X=load_iris().data;features=X[:,:3];target=X[:,3]
+a,b=train_test_split(np.arange(len(X)),test_size=.25,random_state=7)
+A,y=features[a],target[a];n=len(y)
+model=RandomForestRegressor(n_estimators=40,max_features=2,oob_score=True,random_state=7,n_jobs=1).fit(A,y)
+total=np.zeros(n);count=np.zeros(n,int);sizes=[1,5,10,20,40];coverage=[];mae=[]
+for j,(tree,sample) in enumerate(zip(model.estimators_,model.estimators_samples_),start=1):
+    absent=np.setdiff1d(np.arange(n),sample)
+    total[absent]+=tree.predict(A[absent]);count[absent]+=1
+    if j in sizes:
+        ok=count>0;coverage.append(ok.mean());mae.append(mean_absolute_error(y[ok],total[ok]/count[ok]) if ok.any() else np.nan)
+        print(f'{j} trees: coverage={coverage[-1]:.3f}, covered OOB MAE={mae[-1]:.4f}')
+ok=count>0;np.testing.assert_allclose(model.oob_prediction_[ok],total[ok]/count[ok])
+assert all(a<=b for a,b in zip(coverage,coverage[1:]))
+print(f'Frozen 40-tree holdout MAE={mean_absolute_error(target[b],model.predict(features[b])):.4f}')
+print('Final OOB count min/max:',int(count.min()),int(count.max()))
+q=(1-1/n)**n;theory=1-(1-q)**np.array(sizes)
+fig,ax=plt.subplots(1,2,figsize=(8.5,3.8))
+ax[0].plot(sizes,coverage,'o-',label='Observed rows covered');ax[0].plot(sizes,theory,'--',label='Expected coverage');ax[0].set(xlabel='Tree prefix size',ylabel='Covered fraction',ylim=(0,1.05),title='OOB coverage');ax[0].legend(fontsize=8)
+ax[1].hist(count,bins=np.arange(count.min()-.5,count.max()+1.5));ax[1].set(xlabel='Eligible trees per training row',ylabel='Row count',title='40-tree OOB counts')
+fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–10: Define regression target and reserve independent holdout; fit full forest on train only.
+- Lines 11–17: Accumulate eligible predictions/counts for each tree and report prefix coverage and MAE over covered rows.
+- Lines 18–22: Verify full OOB prediction parity, monotone coverage and report fixed-forest holdout result and count range.
+- Lines 23–26: Plot observed versus ideal expected coverage and histogram of per-row eligible counts.
+
+**Observed output in the recorded environment.**
+
+```text
+1 trees: coverage=0.348, covered OOB MAE=0.1325
+5 trees: coverage=0.884, covered OOB MAE=0.1557
+10 trees: coverage=0.973, covered OOB MAE=0.1576
+20 trees: coverage=1.000, covered OOB MAE=0.1577
+40 trees: coverage=1.000, covered OOB MAE=0.1477
+Frozen 40-tree holdout MAE=0.1660
+Final OOB count min/max: 5 24
+```
+
+Prefix MAEs may use different covered rows, so comparing small prefixes without common support can mislead. The theoretical curve uses independent bootstrap draws; one realized forest fluctuates around it. The 40-tree holdout result is for the fixed recipe, not a choice tuned from the test.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Audit Iris OOB coverage and manually reconstructed predictions across forest sizes. Compare an OOB-guided development choice to independent held-out evaluation of the frozen forest.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+The code uses bootstrapped regression trees and row-level exchangeability. Classification aggregates probability vectors rather than simply averaging arbitrary class codes.
+
+## Advantages
+Random forests are flexible tabular baselines with convenient OOB diagnostics.
+
+## Limitations
+Random forests are flexible tabular baselines with convenient OOB diagnostics; correlation, extrapolation limits, biased importance measures and adaptive OOB tuning still need attention.
+
+## Common mistakes
+Never average in-bag trees for OOB, treat missing coverage as prediction zero, compare prefix losses without support counts, or report tuned OOB as untouched final test. Feature subset arithmetic is an idealized model.
+
+## Comparison with alternatives
+Random forests are flexible tabular baselines with convenient OOB diagnostics; correlation, extrapolation limits, biased importance measures and adaptive OOB tuning still need attention. **Computational cost:** Many tree fits and predictions; exact cost depends on depth, feature candidates and sample count. OOB aggregation adds work over excluded rows.
+
+## Coding exercises
+Compute the OOB mean for no eligible trees. Hint: The denominator is zero. Answer: It is undefined; add trees or report missing coverage, never substitute a fabricated target prediction.
+
+## Mathematical exercises
+Why does reducing feature candidates sometimes reduce ensemble variance? Hint: Use the bagging correlation term. Answer: It can lower correlation between trees, reducing the variance floor, even if each individual tree is weaker.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: OOB mean
+
+**Hint 1.** Eligible predictions 3,5; two other trees saw the row.
+
+**Hint 2.** Ignore in-bag predictions.
+
+**Worked solution.** OOB mean=(3+5)/2=4, count two. Do not divide by total four trees.
+
+### 2. Calculation: feature subsets
+
+**Hint 1.** p=6,g=2,m=2.
+
+**Hint 2.** Total subsets C(6,2)=15; all-useless C(4,2)=6.
+
+**Worked solution.** At least one useful appears with probability 1−6/15=.6 under uniform sampling.
+
+### 3. Engineering: uncovered rows and related entities
+
+**Hint 1.** OOB count can be zero; group membership can cross trees.
+
+**Hint 2.** Mask count, not prediction value.
+
+**Worked solution.** Report count distribution and coverage; do not impute zero as OOB. If grouped deployment, bootstrap/evaluate whole groups or use grouped validation. Use independent final test after any OOB-based tuning.
+
+## Quiz with answer explanations
+Is an OOB score still untouched after repeated OOB-based tuning?
+
+A: Yes
+
+B: No
+
+Answer: B. The tuning procedure adapts to that evidence and can overfit it.
+
+## Real-world mini-project
+Audit Iris OOB coverage and manually reconstructed predictions across forest sizes. Compare an OOB-guided development choice to independent held-out evaluation of the frozen forest. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Is an OOB score still untouched after repeated OOB-based tuning? Answer: The tuning procedure adapts to that evidence and can overfit it. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Random forests combine bootstrap trees with random feature candidates at splits. Out-of-bag predictions aggregate only trees that did not receive a given row in their bootstrap training sample. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Forest diversity comes from resampling and feature candidates. Audit OOB eligibility per row, coverage, score denominator and independent assessment after tuning.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/ensemble.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

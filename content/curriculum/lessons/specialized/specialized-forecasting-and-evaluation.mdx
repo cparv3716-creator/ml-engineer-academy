@@ -1,76 +1,259 @@
 ---
 id: specialized-forecasting-and-evaluation
-title: "Forecast evaluation: rolling origins, horizons and honest baselines"
+title: "Forecasting and evaluation"
 status: published
 ---
 
-# Forecast evaluation: rolling origins, horizons and honest baselines
-
-## Introduction
-A forecast is made at an origin using only information available then. Evaluation must reproduce that situation at relevant horizons. Random row splits and one aggregate score can conceal leakage, horizon degradation or unstable performance.
-
-## Learning objectives
-- `specialized-forecasting-and-evaluation-apply`: construct rolling-origin evaluation, compute horizon errors and compare naive forecasts under an explicit protocol.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `specialized-lag-features`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Forecasting and evaluation
 
-## Why the concept exists
-Forecast deployment repeatedly predicts the future from changing history. A single random holdout cannot represent the chronology or repeated updates of that process.
+## 1. Replay the decision, not just the rows
 
-## Real-world motivation
-An inventory system may need one-day and seven-day forecasts with different cost consequences. A model that performs well tomorrow can still be poor at the ordering horizon that matters.
+An inventory manager needs next-day replenishment and a seven-day ordering forecast. A model accurate at one day may fail at seven. Forecast evaluation must mimic the information and update schedule available when each decision was made. We cannot shuffle observations or regenerate old predictions with later data and call them held out.
 
-## Intuitive explanation
-Move a historical clock forward, stop at each origin, train or update as planned and predict the next requested steps. Score those predictions only after revealing the future observations.
+You will define rolling origins, distinguish expanding/sliding windows and refit cadence, calculate point/interval metrics, compare appropriate baselines, and implement an actual multi-horizon backtest. Review lag features and time-series validation. All data are synthetic and regular; no real demand or deployed model performance is asserted.
 
-## Detailed theory
-An expanding window retains all earlier history; a sliding window limits training to recent history. Refit cadence must match the intended service or be reported as an experimental difference. Naive forecasts repeat the latest observation; seasonal-naive forecasts repeat the matching previous seasonal position. Evaluate errors by horizon, entity and time regime. Overlapping forecast windows produce dependent errors, so naive independent standard errors may be misleading. MAPE is undefined at zero targets and unstable near zero; MAE and RMSE use target units, while scaled metrics require a training-only denominator. Prediction intervals need coverage and width evaluation, not just point accuracy.
+At origin t, horizon h≥1, the future target is $y_{t+h}$ and forecast $\hat y_{t+h|t}$ uses only information available by t. Store entity ID, origin, target timestamp, horizon, predicted value/interval, model version and data vintage before later truth is joined. A fixed-origin forecast emits several future steps simultaneously; rolling one-step evaluation can use each newly released observation, a different problem. Use the deployment's update/refit cadence (frozen model, expanding history, or sliding recent window). Define minimum history and gaps required by release delay or label horizon. If model features have future targets beyond a training cutoff, exclude those rows.
 
-## Mathematical formulation
-$e_{t,h}=y_{t+h}-\hat y_{t+h\mid t}$. For N scored origin-horizon pairs, $MAE=N^{-1}\sum|e|$ and $RMSE=\sqrt{N^{-1}\sum e^2}$. Empirical interval coverage is the fraction with $l_{t,h}\leq y_{t+h}\leq u_{t,h}$.
+```text
+index       0 1 2 3 4 5 6 7 8 9
+origin 3    [ history ] -> h1=4 h2=5
+origin 5    [     history     ] -> h1=6 h2=7
+origin 7    [          history          ] -> h1=8 h2=9
+```
 
-## Explanation of every symbol
-t is forecast origin, h positive horizon, y observed future value and y-hat a prediction made using origin-t information. e is forecast error, N the number of scored pairs, and l,u lower/upper interval bounds. Count pairs and aggregation weights explicitly.
+Expanding windows retain all earlier values; sliding windows keep last W steps, trading long history for adaptation to change. Compare on the same origins and horizons. Hyperparameters and strategy are chosen on earlier rolling validation origins, then frozen before final test. Later test origins may incorporate newly available observations if that is the service policy, but don't tune model choices using the test results.
 
-## Step-by-step derivation
-List evaluation origins, available training timestamps and horizons before fitting. At each origin create the permitted training data, fit or update according to policy and save forecasts. Join predictions to later realized values by entity, origin and horizon. Compute per-horizon errors first, then a documented weighted aggregate and baseline comparison.
+## 2. Point error metrics and exact worked example
 
-## Solved numerical example
-For true future values [12,14] and predictions [10,10], errors are [2,4], MAE=3 and RMSE=sqrt(10), about 3.1623. A [9,13] interval covers the first target but not the second, giving 50% coverage on this tiny illustration.
+Define signed error (actual minus forecast) $e_{t,h}=y_{t+h}-\hat y_{t+h|t}$. Positive means underprediction. Across N scored origin-horizon pairs (or N_h origins for one horizon),
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+$$\operatorname{MAE}=\frac1N\sum|e|,\quad \operatorname{RMSE}=\sqrt{\frac1N\sum e^2},\quad \operatorname{bias}=\frac1N\sum e.$$
+
+MAE and RMSE have original target units; RMSE weights large errors more strongly. Bias can cancel positive and negative errors and is not a magnitude score. Original targets [12,14], forecasts [10,10]: errors [2,4], MAE=(2+4)/2=3; MSE=(4+16)/2=10, RMSE≈3.1623; bias=3. An interval [9,13] on each target covers 12 but not 14, coverage=1/2=50%. Tiny samples do not establish calibration.
+
+MAPE=$100N^{-1}\sum |e/y|$ is undefined when any target zero and unstable near zero. A scaled error such as mean absolute scaled error (MASE) divides forecast absolute error by a training-only naive error scale. For a regular series of training length T and seasonal period s,
+
+$$q_s=\frac1{T-s}\sum_{i=s}^{T-1}|y_i-y_{i-s}|,\qquad \operatorname{MASE}=\operatorname{MAE}/q_s.$$
+
+Require T>s and q_s>0; constant/seasonally identical history may give zero, report undefined rather than silently divide. For training [10,12,13,15] and s=1, absolute differences [2,1,2], scale 5/3. If holdout MAE=3, MASE=3/(5/3)=1.8. That compares against historical naive error scale, not necessarily against test naive error. To directly compare forecasts with baseline on identical test pairs use skill $1-\operatorname{MAE}_{model}/\operatorname{MAE}_{baseline}$ if baseline MAE positive; negative indicates worse. Choose cost-aware weighting or quantile losses if under- and over-forecast costs differ; specify weights and denominators. Aggregate per horizon first, then a declared weighted average. Across multiple entities, macro weights entities equally; pooled errors weight more frequent ones more. Units and scale may differ.
+
+## 3. Baselines and prediction intervals
+
+Last-value naive predicts $y_t$ at all horizons; seasonal naive repeats most recent full period at corresponding phase. Drift projects average historical change: $y_t+h(y_t-y_0)/t$ for t>0 and regular indexing. Each uses only observed history. Report them even if sophisticated models win; complexity must add measured value. For horizon beyond one season, repeat observed seasonal anchors or recursively repeat predicted values, never use unrealized future truth.
+
+A prediction interval [l,u] aims to cover future observations at a declared nominal probability under assumptions. Empirical coverage = $N^{-1}\sum \mathbf 1(l\le y\le u)$ and mean width=$N^{-1}\sum(u-l)$. Narrow intervals may under-cover; trivially wide intervals can cover everything but be unhelpful. A simple interval score for central nominal $1-\alpha$ (alpha>0) is
+
+$$IS_\alpha=(u-l)+\frac2\alpha(l-y)\mathbf1(y<l)+\frac2\alpha(y-u)\mathbf1(y>u).$$
+
+Smaller is better, penalizing width and misses. With [9,13], y=14, alpha=.2, width4, above by1 -> score4+10=14. For y=12 inside ->4. An interval for a future observation differs from a confidence interval for a mean. Model assumptions, estimation and regime changes affect coverage; empirical validation is essential. Use separate calibration origins, not test, to estimate residual quantiles. Overlapping origins may share realized target dates and common training history, so errors are dependent; don't use naive independent standard errors. Consider blocked bootstrap or appropriate dependence-aware analysis, and report counts/subgroups.
+
+## 4. Execute exact metric and split checks
+
+### Standard library: original error fixture and interval score
+
+No packages. Compute point error, bias, coverage, interval scores and training-only MASE; explicit denominator checks. Deliberately undefined MASE case returns None.
 
 ```python
 import math
-y=[12.,14.]; pred=[10.,10.]; e=[a-b for a,b in zip(y,pred)]
-assert sum(abs(v) for v in e)/len(e)==3.
-assert abs(math.sqrt(sum(v*v for v in e)/len(e))-math.sqrt(10))<1e-12
-coverage=sum(9<=v<=13 for v in y)/len(y)
-assert coverage==.5
+def point(actual,pred):
+    if not actual or len(actual)!=len(pred):raise ValueError('matched nonempty lists required')
+    e=[a-p for a,p in zip(actual,pred)];n=len(e)
+    return sum(abs(v) for v in e)/n,math.sqrt(sum(v*v for v in e)/n),sum(e)/n
+def interval_score(y,l,u,alpha):
+    if l>u or not 0<alpha<1:raise ValueError('invalid interval')
+    return u-l+2/alpha*(max(l-y,0)+max(y-u,0))
+def scale(train,s):
+    if not 1<=s<len(train):raise ValueError('insufficient training history')
+    return sum(abs(train[i]-train[i-s]) for i in range(s,len(train)))/(len(train)-s)
+y=[12.,14.];p=[10.,10.];mae,rmse,bias=point(y,p)
+print('MAE RMSE bias',mae,round(rmse,6),bias,'coverage',sum(9<=a<=13 for a in y)/len(y))
+print('interval scores',[interval_score(a,9,13,.2) for a in y])
+q=scale([10,12,13,15],1);print('MASE',round(mae/q,6))
+q=scale([5,5,5],1);print('constant scale MASE',mae/q if q>0 else None)
+assert mae==3 and abs(rmse-math.sqrt(10))<1e-12
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+**Expected output (verified locally):**
+
+    MAE RMSE bias 3.0 3.162278 3.0 coverage 0.5
+    interval scores [4.0, 14.0]
+    MASE 1.8
+    constant scale MASE None
+
+The sign convention measures underprediction as positive. The zero denominator is not a successful forecast metric. Interval score captures both sharpness and misses under a declared alpha.
+
+### NumPy/scikit-learn: horizon matrix and chronological gap
+
+Requires NumPy and scikit-learn. Preserve original ramp `[10,...,17]` and origins [3,4,5], horizon2. Each row records errors for two predictions made from one origin. Verify expected matrix and split gaps. `TimeSeriesSplit` operates on ordered sample rows; for multi-horizon labels inspect actual target timestamps, not just row indices. Its gap is not a complete availability policy.
 
 ```python
 import numpy as np
-y=np.arange(10.,18.); origins=[3,4,5]; horizon=2
-errors=[]
+from sklearn.model_selection import TimeSeriesSplit
+y=np.arange(10.,18.);origins=[3,4,5];errors=[]
 for t in origins:
-    available=y[:t+1]; forecast=np.repeat(available[-1],horizon)
-    errors.append(y[t+1:t+1+horizon]-forecast)
-E=np.array(errors)
+    available=y[:t+1];forecast=np.repeat(available[-1],2);errors.append(y[t+1:t+3]-forecast)
+E=np.array(errors);print('error matrix',E.tolist(),'MAE by horizon',np.abs(E).mean(axis=0).tolist(),'equal-weight',np.abs(E).mean())
 np.testing.assert_allclose(E,[[1.,2.]]*3)
-np.testing.assert_allclose(np.abs(E).mean(axis=0),[1.,2.])
+for train,test in TimeSeriesSplit(n_splits=3,test_size=2,gap=1).split(np.arange(12)):
+    print('train end',train[-1],'gap',test[0]-train[-1]-1,'validation',test.tolist())
+    assert train.max()+1<test.min()
 ```
 
-## Professional library implementation
-TimeSeriesSplit creates chronological training/validation index blocks. Its gap can enforce a separation policy, but the caller still defines horizons, release delays and retraining cadence.
+**Expected output (verified locally):**
+
+    error matrix [[1.0, 2.0], [1.0, 2.0], [1.0, 2.0]] MAE by horizon [1.0, 2.0] equal-weight 1.5
+    train end 4 gap 1 validation [6, 7]
+    train end 6 gap 1 validation [8, 9]
+    train end 8 gap 1 validation [10, 11]
+
+One-step MAE=1, two-step=2. Equal weighting produces 1.5, but if h2 matters twice as much, weighted average (1+2·2)/3=5/3. The split gap separates rows; add larger gaps if targets overlap beyond the training cutoff or release schedule requires it.
+
+### End-to-end rolling-origin benchmark with calibrated intervals
+
+Requires NumPy, Pandas, scikit-learn and Matplotlib. Simulate a daily trend/seasonal series with later level change. Define horizons 1..7, expanding origins spaced seven days so forecast target windows do not overlap, immediate release. Compare last value, seasonal naive and a fitted Ridge direct-horizon model. Use origins [69,76,83,90] for residual calibration and [104,111,118,125,132,139] for final evaluation (data length 147). At every origin refit Ridge on all history through that origin using only complete labels at each h; same forecasting code for both stages. Alpha=1 fixed before evaluation. Calibration computes per-horizon 80th percentile of absolute errors for each method to form symmetric illustrative intervals; four calibration cases per horizon are too few for reliable coverage, and this is not a finite-sample conformal guarantee. In final stage widths frozen, record predictions keyed by method/origin/horizon before joining truth. Report MAE by horizon, pooled RMSE, empirical coverage, width and skill versus seasonal naive; display plot. No tuning on test.
+
+```python
+import numpy as np
+import pandas as pd
+from sklearn.linear_model import Ridge
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(28);t=np.arange(147);y=30+.08*t+3*np.sin(2*np.pi*t/7)+np.where(t>=115,2.5,0)+rng.normal(0,.65,len(t));H=7
+methods=['naive','seasonal naive','ridge direct'];cal_orig=[69,76,83,90];test_orig=[104,111,118,125,132,139]
+def row(history,o,h):return [history[-1],history[-7],np.mean(history[-7:]),o+h,np.sin(2*np.pi*(o+h)/7),np.cos(2*np.pi*(o+h)/7)]
+def forecasts(history,o):
+    out={'naive':np.repeat(history[-1],H),'seasonal naive':history[-H:].copy()};p=[]
+    for h in range(1,H+1):
+        origins=range(6,len(history)-h);X=[row(history[:i+1],i,h) for i in origins];z=[history[i+h] for i in origins]
+        p.append(Ridge(alpha=1.).fit(X,z).predict([row(history,o,h)])[0])
+    out['ridge direct']=np.array(p);return out
+def predict_rows(origins):
+    rows=[]
+    for o in origins:
+        for method,p in forecasts(y[:o+1].copy(),o).items():
+            for h,f in enumerate(p,1):rows.append({'origin':o,'h':h,'target_index':o+h,'method':method,'forecast':f})
+    return pd.DataFrame(rows)
+cal=predict_rows(cal_orig);cal['truth']=y[cal.target_index];cal['abs_error']=(cal.truth-cal.forecast).abs()
+widths=cal.groupby(['method','h']).abs_error.quantile(.8).rename('half_width')
+test=predict_rows(test_orig).join(widths,on=['method','h']);assert not test.duplicated(['method','origin','h']).any()
+test['low']=test.forecast-test.half_width;test['high']=test.forecast+test.half_width
+# Join outcomes only after constructing all predictions and intervals.
+test['truth']=y[test.target_index];test['error']=test.truth-test.forecast;test['abs_error']=test.error.abs();test['covered']=(test.low<=test.truth)&(test.truth<=test.high)
+mae=test.groupby(['method','h']).abs_error.mean().unstack();base=test[test.method=='seasonal naive'].abs_error.mean()
+for method in methods:
+    a=test[test.method==method];print(method,'MAE by h',np.round(mae.loc[method].to_numpy(),3).tolist(),'overall MAE',round(a.abs_error.mean(),4),'RMSE',round(float(np.sqrt((a.error**2).mean())),4),'coverage',round(a.covered.mean(),4),'width',round((a.high-a.low).mean(),4),'skill vs seasonal',round(1-a.abs_error.mean()/base,4))
+print('forecast rows',len(test),'origins',test_orig,'calibration rows',len(cal));assert len(test)==len(methods)*len(test_orig)*H
+fig,ax=plt.subplots(1,2,figsize=(9,3.5));
+for method in methods:ax[0].plot(np.arange(1,H+1),mae.loc[method],'o-',label=method)
+ax[0].set(xlabel='horizon',ylabel='MAE',title='held-out origins');ax[0].legend(fontsize=8)
+for method in methods:
+    a=test[test.method==method];ax[1].plot(np.arange(1,H+1),a.groupby('h').covered.mean(),'o-',label=method)
+ax[1].axhline(.8,ls='--',color='gray',label='nominal .8');ax[1].set(xlabel='horizon',ylabel='empirical coverage',ylim=(0,1.05),title='frozen calibration widths');ax[1].legend(fontsize=7);fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    naive MAE by h [2.715, 4.802, 5.925, 5.142, 1.772, 1.738, 1.546] overall MAE 3.3772 RMSE 3.9929 coverage 0.7381 width 7.5703 skill vs seasonal -1.6374
+    seasonal naive MAE by h [1.141, 1.13, 1.325, 1.065, 1.314, 1.443, 1.546] overall MAE 1.2805 RMSE 1.8698 coverage 0.619 width 2.2715 skill vs seasonal 0.0
+    ridge direct MAE by h [0.756, 0.825, 1.471, 1.78, 1.375, 2.108, 1.878] overall MAE 1.4561 RMSE 1.8216 coverage 0.2857 width 1.3281 skill vs seasonal -0.1372
+    forecast rows 126 origins [104, 111, 118, 125, 132, 139] calibration rows 84
+
+Forecast rows are keyed by method/origin/horizon, so models compare identical cases. At each later test origin previously observed test values may enter history because refitting is the declared operational schedule; no future value enters that origin's fit. The calibration windows end before final origins. Intervals are intentionally simple, fitted on earlier errors only; poor coverage after a regime change is useful diagnostic evidence, not a reason to adjust them on test. The plotted empirical metrics are actual local synthetic results, not production benchmarks. For production use longer calibration and evaluation sets, release-time snapshots, robust handling of missing forecasts/failures, and dependence-aware uncertainty. Measure by entity and regime, not only overall means. Preserve forecast records and versioned protocol.
+
+## 5. Practice and worked solutions
+
+**1. Point metrics.** Actual [4,8,10], predicted [5,5,11]. Errors [-1,3,-1], MAE=5/3, RMSE=sqrt(11/3)≈1.915, bias=1/3. Signs cancel, magnitudes don't.
+
+**2. Horizon weighting.** Original ramp errors [1,2] each origin. MAE h1=1,h2=2. If weights .25,.75, aggregate .25·1+.75·2=1.75. State weights before inspecting outcomes.
+
+**3. Interval.** [9,13] y=14 alpha=.2 gives width4 plus 10 miss penalty=14; y=12 score4. For y=8 score also14. Coverage across y=[12,14] is .5. Don't present two cases as calibrated 80% or 95% interval.
+
+**4. MASE and skill.** Training naive scale 2, model holdout MAE3 -> MASE1.5. If matched test naive MAE4, skill=1-3/4=.25, improvement 25% relative to that baseline. Historical scale and test baseline are distinct. At zero denominator report undefined.
+
+**5. Debug.** Weekly forecast tested by updating actual y after every day, but deployment predicts all seven at Monday origin. This evaluates a rolling one-step task, not fixed seven-step. Freeze Monday information and generate all horizons using recursive/direct/multioutput strategy, score by h and compare same origins.
+
+**6. Mini-project.** The executed backtest solves naive/seasonal/Ridge comparison, stored predictions, calibration and per-horizon evaluation. Extend to sliding versus expanding history with a predetermined window and separate validation to select cadence. Add multiple entities and report macro/pooled choices, missed forecasts and block-aware uncertainty. Freeze test before selecting. Avoid MAPE on zero targets.
+
+**Interview:** Why naive baseline? Tests added complexity. Why store predictions at origin? Prevents retrospective leakage. Why report horizon metrics and intervals separately? Point accuracy and uncertainty differ, and cost varies by horizon. **Revision:** recreate deployment information schedule, compare matched cases, state denominators, calibrate using history and report honest uncertainty.
+
+## References
+
+- [Forecasting: accuracy](https://otexts.com/fpp3/accuracy.html)
+- [Forecasting: time series cross-validation](https://otexts.com/fpp3/tscv.html)
+- [Scikit-learn TimeSeriesSplit](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-forecasting-and-evaluation-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+List evaluation origins, available training timestamps and horizons before fitting. At each origin create the permitted training data, fit or update according to policy and save forecasts. Join predictions to later realized values by entity, origin and horizon. Compute per-horizon errors first, then a documented weighted aggregate and baseline comparison.
+
+### Guided mathematical steps
+
+**Step 1.** e lists truth-minus-forecast errors at the two horizons.
+
+$$e=(12-10,14-10)=(2,4)$$
+
+**Step 2.** Average absolute errors in target units.
+
+$$\mathrm{MAE}=(|2|+|4|)/2=3$$
+
+**Step 3.** Square, average and root in that order.
+
+$$\mathrm{RMSE}=\sqrt{(2^2+4^2)/2}=\sqrt{10}$$
+
+**Step 4.** Only the first of two targets lies within the stated [9,13] interval; the tiny count is not a reliable coverage estimate.
+
+$$\widehat{\mathrm{coverage}}=1/2=0.5$$
+
+### Solved numerical example
+
+For true future values [12,14] and predictions [10,10], errors are [2,4], MAE=3 and RMSE=sqrt(10), about 3.1623. A [9,13] interval covers the first target but not the second, giving 50% coverage on this tiny illustration.
+
+### Guided teaching lab
+
+Truth [12,14] versus forecasts [10,10] gives errors [2,4]. MAE is three; mean squared error ten and RMSE sqrt ten about 3.162278. The common interval [9,13] covers twelve but not fourteen, so empirical coverage is one-half on only two illustrative cases.
+
+### Assumptions
+
+Targets eventually become observable and predictions are stored before that reveal. Time steps and update policies are well-defined.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import math
+y = [12.0, 14.0]
+pred = [10.0, 10.0]
+e = [a - b for a, b in zip(y, pred)]
+assert sum((abs(v) for v in e)) / len(e) == 3.0
+assert abs(math.sqrt(sum((v * v for v in e)) / len(e)) - math.sqrt(10)) < 1e-12
+coverage = sum((9 <= v <= 13 for v in y)) / len(y)
+assert coverage == 0.5
+```
+
+```python
+import numpy as np
+y = np.arange(10.0, 18.0)
+origins = [3, 4, 5]
+horizon = 2
+errors = []
+for t in origins:
+    available = y[:t + 1]
+    forecast = np.repeat(available[-1], horizon)
+    errors.append(y[t + 1:t + 1 + horizon] - forecast)
+E = np.array(errors)
+np.testing.assert_allclose(E, [[1.0, 2.0]] * 3)
+np.testing.assert_allclose(np.abs(E).mean(axis=0), [1.0, 2.0])
+```
 
 ```python
 import numpy as np
@@ -79,53 +262,3 @@ for train,test in TimeSeriesSplit(n_splits=3,test_size=2,gap=1).split(np.arange(
     assert train.max()+1<test.min()
     assert len(test)==2
 ```
-
-## Output interpretation
-The naive synthetic ramp errors increase with horizon exactly as expected. Interval coverage on two cases illustrates counting only; it is far too small to establish calibrated uncertainty.
-
-## Visualization
-```text
-origin -> available history -> fit/update -> horizon forecasts -> later observations -> paired baseline errors
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Persist origin/horizon keys, compare the same cases for every model and audit data release times. Report failures, missing forecasts and business-weighted errors rather than silently dropping difficult origins.
-
-## Assumptions
-Targets eventually become observable and predictions are stored before that reveal. Time steps and update policies are well-defined.
-
-## Advantages
-Rolling origins reproduce repeated deployment decisions and reveal horizon-specific degradation. Simple baselines make added complexity accountable.
-
-## Limitations
-Historical regimes may not cover future changes. Overlapping errors are dependent and intervals may be misspecified.
-
-## Common mistakes
-Selecting models on final test windows, using realized future covariates, mixing horizons in an unexplained mean and reporting MAPE with zero targets distort conclusions.
-
-## Comparison with alternatives
-A static holdout is simpler but samples fewer origins. Rolling and sliding evaluations trade computation and recency; their protocols should match the intended decision.
-
-## Coding exercises
-Compute MAE separately for horizons one and two in the synthetic ramp. Answer: one and two respectively. Their equal-weight average is 1.5, but a business policy may weight horizons differently.
-
-## Mathematical exercises
-Why can two overlapping forecast windows have dependent errors? Answer: they share training history and often the same realized target dates, violating independent-observation assumptions.
-
-## Quiz with answer explanations
-Does a chronological index split alone define the whole forecasting evaluation protocol? A: yes; B: no. Answer B. Horizon, availability, fitting cadence and aggregation still need specification.
-
-## Real-world mini-project
-Create a complete rolling-origin naive/seasonal-naive benchmark on a documented synthetic series. Deliver saved predictions, per-horizon metrics, interval diagnostics and an optional fitted-model comparison with real executed results.
-
-## Interview questions
-Why report a naive baseline? Answer: it tests whether model complexity adds value. Why store forecasts at origin? Answer: it prevents later information from contaminating reconstructed predictions.
-
-## Revision summary
-Forecast evaluation is a time-indexed experiment. Preserve availability, origin and horizon, compare identical cases and measure uncertainty separately.
-
-## Further reading
-- [Forecasting accuracy](https://otexts.com/fpp3/accuracy.html).
-- [Scikit-learn TimeSeriesSplit](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html).

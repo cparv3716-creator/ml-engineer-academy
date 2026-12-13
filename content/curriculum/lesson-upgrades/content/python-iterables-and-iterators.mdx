@@ -1,0 +1,242 @@
+---
+id: python-iterables-and-iterators
+title: "Iterables and iterators"
+status: published
+---
+
+Required lesson IDs: `python-oop-classes-and-objects`, `python-exception-handling`.
+
+# Iterables and iterators
+
+## Introduction and objectives
+
+A training loop often reads one record at a time, perhaps from a file that is larger than available memory. Python separates a source of data from the state of traversing that source. This separation makes `for` work with lists, files, ranges and user-defined streams through one interface.
+
+You know loops, classes and exceptions. Learn iterable versus iterator, `iter`, `next`, `StopIteration`, cursor state, independent traversals and the effect of exhaustion on multiple ML epochs. Build a repeatable minibatch source with explicit handling of the last incomplete batch.
+
+## The iteration protocol
+
+An iterable is an object from which `iter(source)` can obtain an iterator. An iterator represents a traversal: `next(cursor)` returns the next item or raises `StopIteration` when exhausted. Its `__iter__` returns itself and its `__next__` advances its own state. An iterator is itself iterable, but calling `iter(cursor)` does not rewind it. A reusable source such as a list can provide a fresh iterator on each call; some sources (including many streams) are one-shot. Legacy sequence iteration also exists, but these examples use the explicit protocol.
+
+```text
+reusable source [2,4,6]
+       | iter(source)       | iter(source)
+    cursor A               cursor B
+    next -> 2              next -> 2
+    next -> 4              next -> 4
+    next -> 6              (can advance independently)
+    next -> StopIteration
+```
+
+A `for` loop effectively obtains one iterator, repeatedly requests items, and stops at `StopIteration`. It does not catch every error as exhaustion. Once exhausted, a conforming iterator continues to signal exhaustion. `next(cursor, default)` supplies a default for exhaustion; choose a unique sentinel when ordinary data could equal the default. For example None may be a valid missing observation, so it is not always a safe end marker. Mutation of the underlying source during traversal can cause confusing results even with independent cursors; avoid it or document a snapshot policy.
+
+## Trace a cursor explicitly
+
+The list remains intact while the iterator moves. Starting with [2,4,6], requesting one item gives 2. The remaining traversal gives [4,6]. Repeating consumption gives an empty list. Creating a new iterator from the unchanged source restores the full sequence. This matters for data loaders: reusing an exhausted iterator in the next epoch can silently train on no examples.
+
+### Source versus traversal state
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+values = [2, 4, 6]
+cursor = iter(values)
+print(next(cursor))
+print(list(cursor))
+print(list(cursor))
+print(list(iter(values)))
+print(next(cursor, "END"))
+print(values)
+```
+
+**Expected stdout:**
+
+```text
+2
+[4, 6]
+[]
+[2, 4, 6]
+END
+[2, 4, 6]
+```
+
+The first next consumes exactly one item. list consumes every remaining item, so the second conversion is empty. iter(values) obtains a new cursor; the original list was never modified. The string END is unambiguous for this integer-only source, but a general data stream can contain that string, so use a unique object sentinel instead.
+
+## Build a reusable iterable
+
+A custom cursor needs a stopping condition and a position that advances. The reusable source stores only its range definition and creates a new cursor each time. Separating them prevents one caller from accidentally advancing another caller's traversal. The following source accepts a nonnegative integer stop (exclusive). No external package is needed.
+
+### Implement the iterator protocol from scratch
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+class CounterCursor:
+    def __init__(self, stop):
+        self.stop = stop
+        self.position = 0
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self.position >= self.stop:
+            raise StopIteration
+        value = self.position
+        self.position += 1
+        return value
+
+class CounterSource:
+    def __init__(self, stop):
+        if type(stop) is not int or stop < 0:
+            raise ValueError("nonnegative integer stop required")
+        self.stop = stop
+    def __iter__(self):
+        return CounterCursor(self.stop)
+
+source = CounterSource(3)
+left, right = iter(source), iter(source)
+print(next(left), next(right))
+print(list(left), list(right))
+print(list(source), list(source))
+print(list(CounterSource(0)))
+```
+
+**Expected stdout:**
+
+```text
+0 0
+[1, 2] [1, 2]
+[0, 1, 2] [0, 1, 2]
+[]
+```
+
+Each cursor starts at position zero. next checks the exclusive stop before producing a value, then increments position. The source constructor checks its domain and its iter method constructs a separate cursor. left and right can advance independently. The zero-stop source is empty. For this simple counter, Python range is the practical reusable iterable; the class makes the protocol visible.
+
+## Minibatch arithmetic and data contract
+
+For a source containing n items and positive batch size b, integer division gives full batches q and remainder r:
+
+$$
+n=qb+r,\qquad 0\le r<b.
+$$
+
+For n=5 and b=2, q=5//2=2, r=5-2·2=1. Keeping the partial batch gives q+1=3 batches; dropping it gives q=2. With r=0 both policies give q batches. A loader must state the final-batch policy because it changes which examples a training loop sees. Empty input gives zero batches, not one empty batch. Count actual items when consuming a stream of unknown length rather than assuming n.
+
+Python provides `itertools.batched` starting in 3.12; it groups successive items into tuples and normally keeps an incomplete final batch. On older versions use an explicit implementation or compatible library. Zipping a cursor with itself also consumes successive items: `zip(cursor,cursor)` pairs adjacent items because each pair advances the same cursor twice. For an odd length, the unmatched last value is consumed and no incomplete pair is returned; this is why a declared remainder policy is safer.
+
+### Worked repeatable batch source and standard-library comparison
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Python 3.12+ for itertools.batched; no external package.
+
+```python
+from itertools import batched
+
+class BatchSource:
+    def __init__(self, values, size):
+        if type(size) is not int or size <= 0:
+            raise ValueError("positive batch size required")
+        self.values = tuple(values)
+        self.size = size
+    def __iter__(self):
+        for i in range(0, len(self.values), self.size):
+            yield self.values[i:i + self.size]
+
+source = BatchSource([0, 1, 2, 3, 4], 2)
+print(list(source))
+print(list(source))
+print(list(batched(range(5), 2)))
+print(list(BatchSource([], 2)))
+cursor = iter(range(5))
+print(list(zip(cursor, cursor)))
+```
+
+**Expected stdout:**
+
+```text
+[(0, 1), (2, 3), (4,)]
+[(0, 1), (2, 3), (4,)]
+[(0, 1), (2, 3), (4,)]
+[]
+[(0, 1), (2, 3)]
+```
+
+The tuple snapshots the outer input for this bounded fixture; nested mutable objects are still shared. The iter method uses yield (explained in the generators lesson), so each call creates a fresh traversal. Slices keep the last partial batch. itertools.batched agrees. The zip example deliberately drops an unmatched item. Do not materialize an unbounded stream into a tuple; use a streaming generator or a reopenable source instead.
+
+## Practice with complete solutions
+
+1. What does `iter(cursor) is cursor` return for a proper iterator? Solution: True. `iter` is not a reset method. Obtain a new iterator from a reusable source when repeatability is intended.
+2. Numerical: n=9, b=4. Solution: two full batches of 4, one remaining item; keeping partial gives three batches, dropping gives two. For n=8 both give two.
+3. Debug an epoch loop which sets `cursor=iter(records)` once before `for epoch in range(2)`. Solution: move `iter(records)` inside each epoch, or iterate the reusable records directly each time. For a one-shot file, reopen it per epoch or use a documented caching policy. Test both epoch counts.
+4. **ML mini-project:** adapt BatchSource to drop the last incomplete batch. Hint: inside the loop assign `batch = self.values[i:i+self.size]`; if len(batch) is smaller than size and drop_last is true, stop; otherwise yield. Solution: for the five-item fixture with drop_last=True the output is `[(0,1),(2,3)]`; with False it is `[(0,1),(2,3),(4,)]`. Test empty input and a zero size (which must fail in initialization), and avoid dropping evaluation examples unless the evaluation contract explicitly allows it.
+5. **Interview:** why might a data loader be iterable but not itself an iterator? Solution: a reusable iterable describes the data and creates independent traversal states, enabling repeated epochs and concurrent consumers; an iterator is the stateful traversal. Repeatability also depends on data ownership, random sampling and mutation.
+
+## Revision and references
+
+Separate source and cursor, distinguish ordinary errors from exhaustion, obtain fresh iterators deliberately, and verify minibatch coverage. Laziness can reduce memory but does not guarantee replay or determinism.
+
+- [Iterator types](https://docs.python.org/3/library/stdtypes.html#iterator-types)
+- [Python iterator protocol](https://docs.python.org/3/tutorial/classes.html#iterators)
+- [itertools.batched](https://docs.python.org/3/library/itertools.html#itertools.batched)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-iterators-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+A for loop first asks for an iterator, then repeatedly asks for the next item. It executes the body for each value returned. StopIteration marks normal completion, so it is handled by the loop machinery. Other exceptions indicate an actual failure and should not automatically be treated as end-of-data.
+
+### Solved numerical example
+
+Start with values [2,4,6]. Calling next once returns 2. Converting the remaining iterator to a list gives [4,6], and a second conversion yields []. Creating a new iterator from the original list returns the complete sequence again. The list was unchanged; only one cursor was consumed.
+
+### Guided teaching lab
+
+cursor starts before two. next returns two; list(cursor) consumes [4,6]. A second list(cursor) is empty. list(iter(values)) sees all [2,4,6] because that expression creates a fresh traversal. The exhausted cursor returns the explicit END default through next(cursor,"END").
+
+### Assumptions
+
+Examples are finite and single-threaded. Concurrent consumers require an explicit synchronization and partition policy. A fresh cursor does not guarantee identical randomized ordering unless that behavior is separately controlled.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+values = [2, 4, 6]
+cursor = iter(values)
+assert next(cursor) == 2
+assert list(cursor) == [4, 6]
+assert list(cursor) == []
+assert list(iter(values)) == [2, 4, 6]
+assert next(cursor, 'END') == 'END'
+```
+
+```python
+class CounterCursor:
+    def __init__(self, stop):
+        self.stop, self.position = stop, 0
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self.position >= self.stop:
+            raise StopIteration
+        value = self.position
+        self.position += 1
+        return value
+class CounterSource:
+    def __init__(self, stop):
+        self.stop = stop
+    def __iter__(self):
+        return CounterCursor(self.stop)
+source = CounterSource(3)
+left, right = iter(source), iter(source)
+assert next(left) == next(right) == 0
+assert list(left) == list(right) == [1, 2]
+assert list(source) == list(source) == [0, 1, 2]
+```

@@ -1,0 +1,227 @@
+---
+id: development-package-management
+title: "Package management"
+status: published
+---
+
+Required lesson IDs: `development-virtual-environments`.
+
+# Package management
+
+## A library is a dependency with an identity and a version
+
+Your data-cleaning script imports NumPy and pandas. Another engineer runs it and gets a different result or an import error. A Python package installation is part of the runtime contract, not an invisible implementation detail. Package management lets you declare the distributions a project needs, install compatible versions and inspect the actual resolved environment.
+
+You will distinguish distribution and import names, read version constraints, use the intended interpreter's pip, record installed versions and verify a small numerical result. You need basic virtual environments. No package download is required for the locally executed examples; they inspect packages already installed in the authoring environment.
+
+## Distribution, import and dependency graph
+
+A distribution is an installable project identified by packaging metadata. A module/package is what Python imports. They may have different names: `scikit-learn` is a distribution name and `sklearn` is an import name. A distribution can provide multiple import packages; namespace packages can be contributed by multiple distributions. `importlib.metadata` reports installed distribution metadata. It does not prove that every import works or that the package is trustworthy.
+
+```text
+project
+  | direct requirements
+  +-- library A
+  |      +-- dependency C
+  +-- library B
+         +-- dependency C (possibly another constraint)
+```
+
+Dependencies of dependencies are transitive dependencies. The resolver selects compatible versions under declared constraints, availability, Python version, platform markers and other metadata. Native libraries, binary builds and system drivers can impose extra requirements beyond a package name and version.
+
+## Commands for a project-specific environment
+
+Create and verify a project venv first. Use its interpreter or a verified activated `python`. The following commands assume you have an approved dependency declaration and package source:
+
+```bash
+python -m pip --version
+python -m pip install -r requirements.txt
+python -m pip check
+python -m pip freeze
+```
+
+`pip install -r` reads requirements and may download packages and build or install code; review the file and trust the package source. `pip check` checks installed declared dependency compatibility, not every native runtime failure, security vulnerability or numerical behavior. `pip freeze` reports installed distributions; a snapshot taken in a broad environment can include unrelated packages. Keep a small project-specific environment rather than blindly freezing everything on your laptop. When recording a freeze, avoid exposing private index URLs or local paths embedded in direct references.
+
+A direct-requirements file might express a range, for example `numpy>=2.0,<3`. That is an illustrative policy, not a claim that all versions in the interval exist or are compatible with your complete project. A tested, platform-aware lockfile can record a resolved environment, sometimes with hashes and markers. Exact version pins alone do not guarantee identical wheels, native drivers or results across platforms. Re-run meaningful tests after dependency changes.
+
+## Parse constraints with a packaging library
+
+Avoid string comparisons of versions: lexicographic text ordering would put `2.10` before `2.9`, although the version ordering goes the other way. The `packaging` library implements Python packaging version/specifier semantics, including special release forms. For a requirement `numpy>=2.0,<3`, the numeric release interval includes 2.0 and excludes 3.0. The hypothetical version 2.5.5 satisfies the simple range; 1.9 and 3.0.0 do not. Pre-release and other version semantics have additional rules, so use the library rather than inventing your own parser.
+
+### Check version candidates with packaging
+
+**Requires:** packaging.
+
+```python
+from packaging.requirements import Requirement
+from packaging.version import Version
+
+requirement = Requirement("numpy>=2.0,<3")
+print("name:", requirement.name)
+for candidate in ["1.9", "2.0", "2.5.5", "3.0.0"]:
+    print(candidate, Version(candidate) in requirement.specifier)
+print("numeric order:", Version("2.10") > Version("2.9"))
+```
+
+**Expected stdout:**
+
+```text
+name: numpy
+1.9 False
+2.0 True
+2.5.5 True
+3.0.0 False
+numeric order: True
+```
+
+Requirement parses the distribution name and specifier set. Membership checks the candidates against the constraints; it does not query an index or install any version. Version compares parsed version components instead of plain strings.
+
+## Inspect installed metadata and import behavior
+
+Use `python -m pip show numpy` or the standard-library metadata API to identify installed distributions. The actual `numpy.__version__` from a successful import is another useful observation. If a distribution is missing, handle PackageNotFoundError or document the dependency explicitly. If metadata exists but import fails, check the selected interpreter, module name, native libraries and actual traceback. The next lab requires installed NumPy.
+
+### Inspect NumPy distribution metadata and run a smoke test
+
+**Requires:** numpy.
+
+```python
+from importlib.metadata import version, packages_distributions
+import numpy as np
+
+installed = version("numpy")
+mapping = packages_distributions()
+print("version recorded:", bool(installed))
+print("distribution mapping:", any(name.lower() == "numpy" for name in mapping.get("numpy", [])))
+print("import version recorded:", bool(np.__version__))
+values = np.array([2.0, 4.0, 6.0])
+print("mean:", float(values.mean()))
+assert float(values.mean()) == 4.0
+```
+
+**Expected stdout:**
+
+```text
+version recorded: True
+distribution mapping: True
+import version recorded: True
+mean: 4.0
+```
+
+The library is already installed for this execution. Metadata identifies the distribution while the actual import and known computation check runtime behavior. The mean is (2+4+6)/3=4. The booleans avoid a fabricated fixed version. In your own setup record the actual version and interpreter. Some unusual editable installs may not report a mapping in the same way.
+
+## Trust, optional dependencies, and environment records
+
+Package installation may execute code. Verify package identity, publisher/source policy and version requirements before installing. Avoid typographical near-matches and arbitrary extra indexes; never include credential-bearing URLs in committed requirements or shared output. Use the organization's approved mirrors and scanning policies where applicable. Dependency compatibility is not the same as vulnerability review or provenance verification.
+
+Optional I/O engines (for example, openpyxl for Excel or pyarrow for some Parquet workflows) must be declared when examples require them. A successful pandas import does not establish that every optional engine is installed. Include native system requirements and optional feature tests in project documentation. Record actual distribution versions for the packages involved in an experiment; do not claim an environment snapshot reproduces another operating system automatically.
+
+## Practice with full solutions
+
+### 1. Compare two constraint policies
+
+A project declares `numpy>=2.0,<3`. Machine A resolves to a 2.1 release and machine B to a 2.2 release. Does either machine necessarily violate the constraint?
+
+**Solution.** No. Both can satisfy the range, assuming their specific release forms and all other constraints are compatible. They are not the same resolved environment. Record the actual versions and use a reviewed lock or exact tested pins appropriate to the deployment platform if stronger repeatability is required.
+
+### 2. Capture versions for a small report
+
+Write a non-secret JSON record of installed NumPy and pandas distribution versions. The example requires both packages.
+
+### Worked distribution-version record
+
+**Requires:** numpy, pandas.
+
+```python
+from importlib.metadata import version
+import json
+
+record = {name: version(name) for name in ["numpy", "pandas"]}
+restored = json.loads(json.dumps(record, sort_keys=True))
+print(sorted(restored))
+print("versions recorded:", all(isinstance(v, str) and bool(v) for v in restored.values()))
+print("round trip:", restored == record)
+```
+
+**Expected stdout:**
+
+```text
+['numpy', 'pandas']
+versions recorded: True
+round trip: True
+```
+
+The metadata API retrieves actual installed distribution versions. The JSON round trip preserves the selected mapping. Print actual values in your run record, not private environment variables. This is a focused record, not a complete resolved lockfile.
+
+### 3. Diagnose a missing optional feature
+
+Pandas imports successfully, but reading a Parquet file raises an error about a missing engine. What should you do?
+
+**Solution.** Read the actual error and relevant pandas documentation. Determine the approved compatible Parquet engine for the project and declare it as a dependency of the feature. Install with the intended interpreter in the project environment, verify import and test a small synthetic Parquet round trip. Do not assume importing pandas alone installed every optional backend. No Parquet engine is used in this lesson.
+
+### 4. ML mini-project: reproducible dependency note
+
+**Worked plan.** Start in a clean venv, declare the small report's direct dependencies, install through the selected interpreter from approved sources, and check declared compatibility. Record resolved versions and relevant Python/OS metadata. Run a deterministic NumPy mean check and a synthetic pandas operation with a known result. Store the requirements and test instructions with the code; exclude `.venv`. When a dependency changes, rebuild an isolated environment, compare versions, run all correctness tests and review performance/security changes separately. Mark platforms not tested.
+
+## Interview and revision
+
+- Distribution name, import name and resolved version are distinct concepts.
+- Version ranges permit multiple candidates; exact pins or locks have platform and tooling scope.
+- The same interpreter with `-m pip` targets the intended environment.
+- pip check verifies declared dependency compatibility, not every runtime or security property.
+- Record actual installed versions and run meaningful smoke tests; do not commit secrets.
+
+References: [pip user guide](https://pip.pypa.io/en/stable/user_guide/), [Python packaging version specifiers](https://packaging.python.org/en/latest/specifications/version-specifiers/), [importlib.metadata](https://docs.python.org/3/library/importlib.metadata.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `development-package-management-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+A lower bound of 2.0 and exclusive upper bound 3 permits multiple versions. Two machines can satisfy the same range yet run different resolved versions. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+A lower bound of 2.0 and exclusive upper bound 3 permits multiple versions. Two machines can satisfy the same range yet run different resolved versions.
+
+### Guided teaching lab
+
+The requirement numpy at least 2.0 but below 3 admits example 2.5.5 and excludes 3.0.0. That is a specifier-membership demonstration, not a claim that either is the learner’s installed version. metadata.version records the actual observed distribution string.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+from importlib.metadata import version, packages_distributions
+numpy_version = version("numpy")
+assert isinstance(numpy_version,str) and numpy_version
+mapping = packages_distributions()
+assert "numpy" in mapping
+assert any(name.lower()=="numpy" for name in mapping["numpy"])
+```
+
+```python
+from packaging.requirements import Requirement
+from packaging.version import Version
+requirement = Requirement("numpy>=2.0,<3")
+assert Version("2.5.5") in requirement.specifier
+assert Version("3.0.0") not in requirement.specifier
+assert requirement.name == "numpy"
+```
+
+```python
+from importlib.metadata import version
+import json
+record = {name:version(name) for name in ["numpy","pandas"]}
+assert all(isinstance(value,str) and value for value in record.values())
+assert json.loads(json.dumps(record)) == record
+```

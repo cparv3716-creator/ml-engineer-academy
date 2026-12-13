@@ -4,47 +4,259 @@ title: "Debugging"
 status: published
 ---
 
-# Debugging
-
-## Introduction
-Debugging is the process of turning an observed failure into a small explanation and a regression check. Start from reproducible evidence rather than changing many lines until the output looks right.
-
-## Learning objectives
-- `python-debugging-apply`: apply debugging to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `python-exception-handling`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Debugging
 
-## Why the concept exists
-Diagnose incorrect feature summaries using minimal input fixtures and explicit numerical expectations. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+## Debugging is a scientific investigation
 
-## Real-world motivation
-Diagnose incorrect feature summaries using minimal input fixtures and explicit numerical expectations.
+A training script reports a plausible score. Then someone discovers that every sample was accidentally shifted one position. A bug is not necessarily an exception. It is a mismatch between intended and actual behavior. Debugging begins with a specification, a reproducible case, and an observable discrepancy; it ends when a tested repair meets the intended contract.
 
-## Intuitive explanation
-Treat a bug as a disagreement between a predicted state and an observed state; locate the earliest disagreement.
+You will learn to read tracebacks, minimize a failure, inspect state, distinguish wrong values from crashing programs, use a debugger deliberately, and preserve the fix with regression tests. Prerequisites: functions, exceptions, collections, and arithmetic.
 
-## Detailed theory
-Read a traceback from its final exception message back through the relevant frames. Distinguish the line where failure surfaced from the earlier line that created an invalid value. Reduce input while preserving the failure. Inspect types, lengths, keys and units before inspecting every row. A breakpoint pauses execution so you can examine locals, step into a call, step over it or continue; do not leave an interactive breakpoint in unattended jobs. Use repr to reveal hidden whitespace and exception chaining to preserve the original cause when adding context. Avoid broad except blocks that transform every failure into a plausible default. After finding the cause, write a failing assertion for the minimal case and confirm that the repair fixes that case without changing the intended behavior on ordinary inputs. Debugging tools observe execution; they cannot decide the intended specification for you.
+## A workflow you can repeat
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: The sum is 3 and count 2. True division yields 1.5; floor division yields 1, an error of -0.5. An all-even input can hide this bug.
+```text
+expected behavior -> reproduce -> reduce input -> form hypothesis
+                          ^                         |
+                          |                         v
+                       test repair <- fix <- inspect actual state
+                          |
+                          v
+                      regression test
+```
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+1. Write the expected output from the problem definition, not from the code.
+2. Capture the actual output, error category, input shape, environment, and version with a non-sensitive fixture.
+3. Reduce the case until removing more information would remove the failure. Keep ordinary and boundary examples.
+4. Inspect the earliest point at which an assumption fails. Check type, shape, missingness, ordering, units, and indexing.
+5. Change one hypothesis at a time. Fix the cause, not merely the visible symptom.
+6. Test the minimal failure, neighboring boundaries, and previously working examples. Add a regression test that would have failed before the fix.
 
-## Step-by-step derivation
+## Read a traceback from the relevant frames
+
+In Python, a traceback names the call chain leading to an exception, with source lines where available. The final exception type and message describe the detected failure. Earlier frames provide context. The innermost frame is not necessarily where the wrong input originated. Walk back until you find the first violated assumption.
+
+The following fence intentionally fails. Do not treat its nonzero exit as a defect in the lesson.
+
+### Intentional crash: a malformed feature count
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def load_count(raw):
+    return int(raw)
+
+def prepare_batch(text):
+    count = load_count(text)
+    return count * 2
+
+print(prepare_batch("two"))
+```
+
+**Expected stdout:**
+
+No standard output.
+
+**Expected error:** `ValueError` (nonzero exit is intentional).
+
+Read the last line first: ValueError describes the invalid conversion. The innermost frame is int(raw) in load_count. The calling frame is prepare_batch, which supplied text. Changing multiplication would not repair the problem. Validate the text at ingestion and propagate a useful error or follow an explicit missing-data policy.
+
+## Inspect representation and preserve exception causes
+
+Hidden spaces, strings containing numbers, a stale path, and inconsistent units often explain failures more quickly than stepping through every statement. `repr` exposes the string's quotes and escape characters; `type` reports the runtime type. For arrays inspect the shape and dtype first, then a small permitted slice. Do not print entire confidential datasets.
+
+When translating a low-level error into a domain-specific one, use explicit chaining with `raise ... from error`. A generic message without the cause makes debugging much harder.
+
+### Inspect data and translate a conversion error
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+raw = "  12\n"
+print(repr(raw), type(raw).__name__)
+
+def parse_count(text):
+    try:
+        return int(text)
+    except ValueError as error:
+        raise ValueError("count must be an integer") from error
+
+print(parse_count(raw))
+try:
+    parse_count("two")
+except ValueError as error:
+    print(str(error))
+    print("cause:", type(error.__cause__).__name__)
+```
+
+**Expected stdout:**
+
+```text
+'  12\n' str
+12
+count must be an integer
+cause: ValueError
+```
+
+The repr shows the newline; int accepts surrounding whitespace in this case. The new message communicates the input contract while __cause__ retains the original exception. This lab catches the error only at its demonstration boundary.
+
+## Worked numerical investigation: the silent mean bug
+
+Let $x_i$ be the $i$-th observed value, $n$ the positive count, and $\bar{x}$ the arithmetic mean.
+
+$$
+\bar{x}=\frac{1}{n}\sum_{i=1}^{n}x_i
+$$
+
+For observations $1,2$, the sum is $3$ and the count is $2$, so the mean is $3/2=1.5$. The floor-division expression `3 // 2` returns `1` instead, because it rounds the quotient down to the next lower integer. The signed error is $1-1.5=-0.5$. If you had tested only `[2, 4]`, both division operators would give the numerical value 3. The ordinary case hid the bug.
+
+Trace the result:
+
+| Step | Intended | Buggy |
+|---|---:|---:|
+| Sum | 3 | 3 |
+| Count | 2 | 2 |
+| Division | 3 / 2 | 3 // 2 |
+| Output | 1.5 | 1 |
+
+The first discrepancy is the division, not the input list or accumulator.
+
+### Reproduce and repair the mean
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def buggy_mean(values):
+    return sum(values) // len(values)
+
+def mean(values):
+    if not values:
+        raise ValueError("empty sequence")
+    return sum(values) / len(values)
+
+print("buggy:", buggy_mean([1, 2]))
+print("correct:", mean([1, 2]))
+print("ordinary:", mean([2, 4]))
+try:
+    mean([])
+except ValueError as error:
+    print("boundary:", error)
+```
+
+**Expected stdout:**
+
+```text
+buggy: 1
+correct: 1.5
+ordinary: 3.0
+boundary: empty sequence
+```
+
+The repaired function divides using true division. It also makes the undefined empty-input case explicit. The lab assumes a sequence of valid finite real numbers; validating that domain is a separate responsibility. The ordinary case still works after the change.
+
+## Pause and inspect with a debugger
+
+Save a script such as the mean example locally and run the Python standard debugger from a terminal:
+
+```bash
+python -m pdb mean_demo.py
+```
+
+At the `(Pdb)` prompt, `b 5` sets a breakpoint on an executable line 5 (adjust the line number to the saved file), `c` continues, `n` steps to the next line in the current frame, `s` steps into a call, `p values` inspects an expression, `where` displays the stack, and `q` quits. `breakpoint()` in source pauses at that line using the configured hook, ordinarily pdb. VS Code can provide analogous breakpoints, variables, call stack, and stepping through the Python extension. Choose the correct interpreter and inspect the program with the same fixture. Remove interactive breakpoints from automated jobs. This interactive workflow requires a real terminal or supported IDE; the lesson's automated examples do not run it.
+
+Logging is useful when you cannot pause a distributed job. A debugger is useful when you can reproduce a problem in a controlled process. A test is useful when you want the repair checked in the future.
+
+## Practice: the off-by-one error
+
+### 1. Predict the number of windows
+
+A contiguous window of width two over `[1, 2, 3]` should yield `[1, 2]` then `[2, 3]`. With sequence length n and positive window width w at most n, the last start is n minus w. Counting start zero through that inclusive bound gives n minus w plus one. Width equal to length produces one window; width zero is not allowed by this contract.
+
+### 2. Repair the loop
+
+A programmer uses `range(len(values) - width)`. What does it omit? Write a repaired function and show a width-one boundary.
+
+### Worked solution: window count and regression
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def windows(values, width):
+    if not 1 <= width <= len(values):
+        raise ValueError("invalid width")
+    return [values[i:i + width] for i in range(len(values) - width + 1)]
+
+print(windows([1, 2, 3], 2))
+print(windows([1], 1))
+assert windows([1, 2, 3], 2) == [[1, 2], [2, 3]]
+assert windows([1], 1) == [[1]]
+try:
+    windows([1], 0)
+except ValueError:
+    print("zero width rejected")
+else:
+    raise AssertionError("expected rejection")
+```
+
+**Expected stdout:**
+
+```text
+[[1, 2], [2, 3]]
+[[1]]
+zero width rejected
+```
+
+Range excludes its stop. Adding one includes the last valid start without crossing the sequence boundary. The assertions test independently calculated results and the zero-width case confirms the input contract. A bug in sliding-window feature construction can otherwise omit training examples.
+
+### 3. An ingestion mystery
+
+A CSV-derived count is the string `"0"`, and the code decides whether a row is missing using `if not count`. What is misleading? What minimal fixture should you choose?
+
+**Solution.** The nonempty string is truthy even though its numerical value is zero. Missing text, zero, and malformed input are distinct. Choose `"0"`, `""`, and `"bad"` as synthetic fixtures. Define an explicit missingness rule before parsing. Convert nonempty valid text to an integer, preserve zero, and reject malformed text with a clear diagnostic. Test that no valid zero row is silently discarded.
+
+### 4. A train/evaluation issue
+
+Validation results vary because a split is created before seeding the random generator. How would you investigate?
+
+**Solution.** Record the split-generation code, seed policy and dataset version. Use a tiny synthetic fixture; set the seed before generating the split and compare the selected IDs across two independent runs in the same runtime. Fix ordering or use an explicit generator. Verify that training and validation IDs remain disjoint. A reproducible split is not proof of generalization or absence of leakage from other features.
+
+## Interview and revision
+
+- How do you debug a program with no traceback? Start from an independently specified expected result and find the first incorrect intermediate state.
+- Why is a minimal failing example useful? It reduces possible causes and becomes a cheap regression test.
+- Why not catch every exception and return zero? It may turn a real failure into a plausible but false feature or metric.
+- What does a regression test do? It checks that the specific repaired behavior remains correct as the implementation changes.
+
+References: [Python errors and exceptions](https://docs.python.org/3/tutorial/errors.html), [pdb](https://docs.python.org/3/library/pdb.html), [traceback](https://docs.python.org/3/library/traceback.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-debugging-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 The sum is 3 and count 2. True division yields 1.5; floor division yields 1, an error of -0.5. An all-even input can hide this bug. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
 
-## Solved numerical example
+### Solved numerical example
+
 The sum is 3 and count 2. True division yields 1.5; floor division yields 1, an error of -0.5. An all-even input can hide this bug.
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
+### Guided teaching lab
+
+For [1,2], sum is three and count two. Floor division gives one; ordinary division gives 1.5. For width two and three values, legal window starts are zero and one; excluding one loses the final [2,3] window.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def buggy_mean(values): return sum(values)//len(values)
@@ -57,12 +269,6 @@ assert mean([2, 4]) == 3
 try: mean([])
 except ValueError as error: assert str(error) == "empty sequence"
 ```
-
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
-
-## Professional library implementation
-Logging observes a running pipeline over time; a debugger inspects a paused state; tests preserve expected behavior after a fix. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
 
 ```python
 import traceback
@@ -77,46 +283,6 @@ except ValueError as error:
     assert isinstance(error.__cause__, ValueError)
 ```
 
-## Output interpretation
-The minimal [1, 2] case exposes floor-division truncation; the repaired mean is 1.5. The chained error retains the original conversion failure.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-The sum is 3 and count 2. True division yields 1.5; floor division yields 1, an error of -0.5. An all-even input can hide this bug. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Diagnose incorrect feature summaries using minimal input fixtures and explicit numerical expectations. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-Treat a bug as a disagreement between a predicted state and an observed state; locate the earliest disagreement. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-An interactive debugger requires a running process and can alter timing. Race conditions and production-only environments may need additional instrumentation.
-
-## Common mistakes
-Do not change data and code simultaneously during diagnosis. Avoid printing confidential rows. A passing ordinary case does not establish correctness at boundaries.
-
-## Comparison with alternatives
-Logging observes a running pipeline over time; a debugger inspects a paused state; tests preserve expected behavior after a fix.
-
-## Coding exercises
-Find and repair an off-by-one moving window that omits the final valid window.
-
-Answer: There are n-width+1 windows for a positive width no larger than n; reject invalid widths.
-
-Run this worked solution and then change one boundary input:
-
 ```python
 def windows(values, width):
     if not 1 <= width <= len(values): raise ValueError("invalid width")
@@ -124,25 +290,3 @@ def windows(values, width):
 assert windows([1, 2, 3], 2) == [[1, 2], [2, 3]]
 assert windows([1], 1) == [[1]]
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: The sum is 3 and count 2. True division yields 1.5; floor division yields 1, an error of -0.5. An all-even input can hide this bug.
-
-Answer: The sum is 3 and count 2. True division yields 1.5; floor division yields 1, an error of -0.5. An all-even input can hide this bug. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-After repairing a bug, what best protects against its return? A: delete the failing input; B: keep a regression test for it.
-
-Answer B. A retained minimal failing case documents the specification and catches the same behavior later.
-
-## Real-world mini-project
-Diagnose incorrect feature summaries using minimal input fixtures and explicit numerical expectations. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not change data and code simultaneously during diagnosis. Avoid printing confidential rows. A passing ordinary case does not establish correctness at boundaries. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-Debugging is the process of turning an observed failure into a small explanation and a regression check. Start from reproducible evidence rather than changing many lines until the output looks right. Remember the checked outcome: The minimal [1, 2] case exposes floor-division truncation; the repaired mean is 1.5. The chained error retains the original conversion failure. The main caution is: An interactive debugger requires a running process and can alter timing. Race conditions and production-only environments may need additional instrumentation.
-
-## Further reading
-- [Python debugger](https://docs.python.org/3.12/library/pdb.html).

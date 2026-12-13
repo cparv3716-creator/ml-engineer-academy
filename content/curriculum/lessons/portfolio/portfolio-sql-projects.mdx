@@ -1,49 +1,285 @@
 ---
 id: portfolio-sql-projects
-title: "SQL portfolio: validated ingestion, NULL-aware summaries and parity"
+title: "SQL projects"
 status: published
 ---
 
-# SQL portfolio: validated ingestion, NULL-aware summaries and parity
-
-## Introduction
-A SQL portfolio project should demonstrate reliable data modeling and query semantics, not only a long list of SELECT statements. This capstone loads a synthetic CSV into a constrained local SQLite table and verifies its report against an independent dataframe calculation.
-
-## Learning objectives
-- `portfolio-sql-projects-apply`: use parameterized ingestion, preserve NULL semantics and validate query cardinality and aggregate parity.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `data-tools-sql`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# SQL projects
 
-## Why the concept exists
-Operational analysis often belongs near stored data. Correct constraints and joins can prevent bad rows or misleading row multiplication before aggregates are computed.
+## Project brief: a validated relational report
+An ML engineer often receives data from a relational database rather than a CSV already cleaned for a notebook. SQL can enforce a record contract, aggregate close to stored data and join information by stable keys. Incorrect joins, duplicates and NULL handling can create subtle training and reporting errors. In this portfolio project, build a local SQLite ingestion and reporting tool on the synthetic study-session data used in the Python and EDA projects.
 
-## Real-world motivation
-A reporting job may summarize study sessions by cohort. Missing minutes must remain SQL NULL, and duplicate session IDs should fail rather than silently inflate counts.
+Review SQL basics (SELECT, WHERE, GROUP BY and JOIN). You will define table grain, keys and constraints, insert values safely, handle missingness, check join cardinality, test rollback and compare reports with an independent Python calculation. The reference runner `content/curriculum/projects/code/portfolio_lab.py` includes `sql_project`. From `content/curriculum/`, `python projects/code/portfolio_lab.py sql` uses `datasets/study_sessions.csv` and an in-memory SQLite database. This lesson extends the reference with explicit validation and transaction/relationship tests; it does not change the reference code or data. No external database service or credentials are needed.
 
-## Intuitive explanation
-Define the table's rules first, load values without building SQL strings and ask the database for a report whose denominators you can explain by hand.
+## Design the data model before a query
+The grain of the main table is one study session. It is not one learner or one cohort. A stable session ID is the primary key; the same learner may legitimately have several sessions. Cohort is A or B in this synthetic exercise. Minutes are a finite nonnegative number or absent. For this standalone lab we project `session_id,cohort,minutes` from the six-row bundled CSV. An empty minutes token is Python None and SQL NULL; zero is valid. Reject negative, nonfinite, malformed or duplicate input. Use parameterized statements rather than string concatenation of values.
 
-## Detailed theory
-A primary key enforces session identity; a CHECK can constrain valid minutes, while NULL handling follows SQL three-valued logic. Parameterized statements separate values from executable SQL syntax. COUNT(*) counts rows, COUNT(column) counts non-NULL values and AVG ignores NULL inputs. GROUP BY defines result granularity. Joins require stated cardinality and post-join row-count checks; a many-to-many join can multiply observations. Use transactions for consistent ingestion and test empty/duplicate/invalid inputs. The complete sql_project function uses an in-memory SQLite database, so no external server or credentials are needed. Its result is compared directly with the data capstone.
+| Column | Type and constraints | Purpose |
+|---|---|---|
+| id | TEXT PRIMARY KEY NOT NULL, nonempty | one record per session |
+| cohort | TEXT NOT NULL, CHECK in A/B | known group |
+| minutes | REAL or NULL, nonnegative finite bound | measurement |
 
-## Mathematical formulation
-For a group, missing count is $COUNT(*)-COUNT(minutes)$, and AVG is observed sum divided by non-NULL count when that count is positive. A join with a rows on one side and b matching rows on the other can produce a times b rows for that key.
+SQLite uses dynamic typing in ordinary tables; a type affinity alone is not a complete schema validator. Explicit application validation and database constraints complement each other. SQLite can treat a floating NaN as NULL when passed by a driver, so reject raw nonfinite inputs before insertion. Here the database checks nonnegative finite-range numeric type as defense in depth. Production databases may use different numeric types, stricter modes and transaction semantics. Never assume a local SQLite constraint verifies another engine's behavior.
 
-## Explanation of every symbol
-COUNT(*) is total grouped rows, COUNT(minutes) observed minute values and a,b multiplicities of a joined key. SQL NULL is not numeric zero or an ordinary equality-comparable value.
+```text
+source CSV -> parse + validate domain -> transaction -> constrained sessions
+                                              |              |
+                                       fail -> rollback    GROUP BY
+                                                             |
+                        independent Python report <- compare counts + means
+                                                             |
+                                     join grain/cardinality checks
+```
 
-## Step-by-step derivation
+### NULL and aggregate arithmetic
+SQL NULL represents unknown or absent information, not the number zero. `minutes = NULL` does not produce true for missing values; use `minutes IS NULL`. SQL conditions can be true, false or unknown, and WHERE retains only true rows. `COUNT(*)` counts every result row, `COUNT(minutes)` counts non-NULL values, and `AVG(minutes)` ignores NULLs, returning NULL when no observed values remain. For a group $g$, write $N_g$ for row count, $n_g$ for observed count and $S_g$ for the sum of observed minutes. Then
+
+$$
+m_g=N_g-n_g,\qquad \bar x_g=S_g/n_g\quad(n_g>0).
+$$
+
+Group A values 30,45,NULL give $N_A=3$, $n_A=2$, $m_A=1$, $S_A=75$ and $\bar x_A=37.5$. Group B 60,0,45 gives $N_B=3$, $n_B=3$, $m_B=0$, $S_B=105$ and $\bar x_B=35$. The zero is counted. For an all-NULL group, count of rows can be positive while AVG is NULL. For an empty table, an aggregate without GROUP BY yields one row with count 0 and NULL average; a grouped aggregate may yield no group rows. Distinguish missing group from an observed group with all missing measurements.
+
+## Lab 1 — complete SQLite ingestion, aggregation and transaction tests
+Use `sqlite3` and the standard library. This code contains the projected six-row CSV fixture, a strict parser and SQL schema. `with db:` commits on success and rolls back the active transaction if an exception escapes the block; the connection is explicitly closed in `finally`. The rollback test inserts a valid row followed by an existing ID. The error escapes the transaction context, so the first insertion is undone. This is a native local execution example; browser support for the SQLite module is not assumed.
+
+```python
+import csv
+import io
+import math
+import sqlite3
+fixture = 'id,cohort,minutes\ns1,A,30\ns2,A,45\ns3,A,\ns4,B,60\ns5,B,0\ns6,B,45\n'
+
+def records(text):
+    reader = csv.reader(io.StringIO(text), strict=True)
+    if next(reader,None) != ['id','cohort','minutes']:
+        raise ValueError('bad header')
+    for row in reader:
+        if len(row)!=3 or not row[0] or row[0].strip()!=row[0] or row[1] not in ('A','B'):
+            raise ValueError('bad row identity or cohort')
+        identity, cohort, raw = row
+        value = None if raw=='' else float(raw)
+        if value is not None and (not math.isfinite(value) or value<0):
+            raise ValueError('invalid minutes')
+        yield identity, cohort, value
+
+schema = """CREATE TABLE sessions(
+    id TEXT PRIMARY KEY NOT NULL CHECK(length(id)>0),
+    cohort TEXT NOT NULL CHECK(cohort IN ('A','B')),
+    minutes REAL CHECK(minutes IS NULL OR
+        (typeof(minutes) IN ('integer','real') AND minutes>=0 AND minutes<=1.7976931348623157e308)))"""
+query = """SELECT cohort,COUNT(*) AS n,COUNT(minutes) AS observed,
+    COUNT(*)-COUNT(minutes) AS missing,AVG(minutes) AS mean
+    FROM sessions GROUP BY cohort ORDER BY cohort"""
+db = sqlite3.connect(':memory:')
+try:
+    db.execute(schema)
+    with db:
+        db.executemany('INSERT INTO sessions VALUES (?,?,?)', records(fixture))
+    result = db.execute(query).fetchall()
+    print('Report:', result)
+    print('IS NULL:', db.execute('SELECT id FROM sessions WHERE minutes IS NULL').fetchall())
+    print('Zero:', db.execute('SELECT id FROM sessions WHERE minutes=0').fetchall())
+    try:
+        with db:
+            db.executemany('INSERT INTO sessions VALUES (?,?,?)', [('new','A',1),('s1','A',2)])
+    except sqlite3.IntegrityError:
+        print('Duplicate rejected; transaction rolled back')
+    print('Rows after rollback:', db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0])
+    try:
+        list(records('id,cohort,minutes\nx,A,inf\n'))
+    except ValueError as exc:
+        print('Invalid input rejected:', exc)
+finally:
+    db.close()
+```
+
+**Expected output:**
+
+```text
+Report: [('A', 3, 2, 1, 37.5), ('B', 3, 3, 0, 35.0)]
+IS NULL: [('s3',)]
+Zero: [('s5',)]
+Duplicate rejected; transaction rolled back
+Rows after rollback: 6
+Invalid input rejected: invalid minutes
+```
+
+The generator validates the header and each row before yielding typed values; the database enforces uniqueness as the transaction consumes them. The schema explicitly rejects missing IDs and unexpected cohorts. The SQL placeholders `?,?,?` bind values without injecting them into SQL syntax. The query groups exactly one row per cohort and computes separate denominators. `IS NULL` finds s3 while equality to zero finds s5. The duplicate primary key raises `IntegrityError`; the exception is caught outside `with db`, so the whole insertion transaction rolls back. Row count stays six, proving the earlier `new` insert was not committed. The final caught invalid-value case verifies raw nonfinite rejection before insertion. A real CLI should handle all parser/IO/constraint errors, and fixed finite float bounds do not address overflow of large aggregates. Use an appropriate numeric domain for the actual problem.
+
+## Join cardinality is part of correctness
+Suppose you join session rows to mentor records by cohort. If both tables have multiple rows with the same cohort, every compatible pair is produced. Let $a_k$ be the number of left rows with key $k$ and $b_k$ the number of right rows with key $k$. For an ordinary equality inner join on non-NULL keys, output rows are
+
+$$
+J=\sum_k a_k b_k.
+$$
+
+This follows by pairing each of the $a_k$ rows with every one of the $b_k$ matches. With two sessions for key A and three mentors for A, the join produces $2\times3=6$ rows. If session minutes are 10 and 20, their source sum is 30, but summing after that join gives $3(10+20)=90$. A many-to-many join may be legitimate for a relationship table; it is not legitimate to aggregate repeated session measures as if each joined row were a distinct session. The mean for one uniformly repeated key may coincidentally remain unchanged, but mixed multiplicities can bias pooled means. Define desired output grain first.
+
+```text
+Left sessions             Right mentors          Joined pairs
+s1 (A,10) --------------> m1 (A)                s1-m1, s1-m2, s1-m3
+s2 (A,20) --------------> m2 (A)                s2-m1, s2-m2, s2-m3
+                         m3 (A)
+2 session rows            3 matches             6 joined rows
+30 minutes total                               90 if summed incorrectly
+```
+
+To preserve session grain, join to a genuinely unique cohort table (one row per cohort, enforced by a primary key). If mentor-level detail is required, aggregate the mentor table first to one row per cohort or compute measures at the original grain before joining. An inner join drops sessions with no match; a left join retains them, filling unmatched right columns with NULL. Count unmatched and duplicated IDs after joins; don't rely on a blind DISTINCT to repair an incorrectly specified key.
+
+## Lab 2 — actual SQL join and independent NumPy match count
+
+```python
+import sqlite3
+with sqlite3.connect(':memory:') as db:
+    db.execute('CREATE TABLE sessions(id TEXT PRIMARY KEY,cohort TEXT,minutes REAL)')
+    db.executemany('INSERT INTO sessions VALUES (?,?,?)',[('s1','A',10),('s2','A',20)])
+    db.execute('CREATE TABLE mentors(id TEXT PRIMARY KEY,cohort TEXT)')
+    db.executemany('INSERT INTO mentors VALUES (?,?)',[('m1','A'),('m2','A'),('m3','A')])
+    before = db.execute('SELECT COUNT(*),SUM(minutes) FROM sessions').fetchone()
+    wrong = db.execute('SELECT COUNT(*),SUM(s.minutes) FROM sessions s JOIN mentors m ON s.cohort=m.cohort').fetchone()
+    fixed = db.execute("""WITH mentor_counts AS (
+        SELECT cohort,COUNT(*) AS mentors FROM mentors GROUP BY cohort)
+        SELECT COUNT(*),SUM(s.minutes),MAX(m.mentors)
+        FROM sessions s LEFT JOIN mentor_counts m ON s.cohort=m.cohort""").fetchone()
+    print('Before:', before)
+    print('Expanded:', wrong)
+    print('Corrected rows,sum,mentor count:', fixed)
+```
+
+**Expected output:**
+
+```text
+Before: (2, 30.0)
+Expanded: (6, 90.0)
+Corrected rows,sum,mentor count: (2, 30.0, 3)
+```
+
+The initial source has two session records. A direct join to three mentor matches multiplies both counts and sums. The common table expression `mentor_counts` groups the right table to one row per cohort, preserving left session grain when joined. `MAX` reports the single cohort's count in this small fixture; a multi-cohort report would group by cohort and label that metric appropriately. Validate real join cardinality, not just a synthetic count. Add a session in a new cohort to compare inner versus left join behavior.
+
+```python
+import numpy as np
+left = np.array(['A','A'])
+right = np.array(['A','A','A'])
+matches = left[:,None] == right[None,:]
+print('Shape:', matches.shape)
+print(matches.astype(int).tolist())
+print('Pairs:', int(matches.sum()))
+```
+
+**Expected output:**
+
+```text
+Shape: (2, 3)
+[[1, 1, 1], [1, 1, 1]]
+Pairs: 6
+```
+
+Broadcasting compares each of two left keys with each of three right keys, forming a 2-by-3 matrix. Every true cell corresponds to a joined pair. This explains multiplication, not an efficient database join implementation: the full comparison matrix takes space proportional to the product of input sizes. Actual relational engines use indexes, hash/merge joins and query plans. Avoid creating such a full matrix for large data.
+
+## Lab 3 — parity, missing groups and parameterized values
+A credible portfolio project does not merely check that SQL ran. Compare to an independent implementation and test a separate all-missing group. In this edge fixture we expand the cohort domain to include C. `COUNT(minutes)` is zero for C, `AVG` returns NULL and Python's `None` maps naturally to it. A parameterized note round-trips apostrophes without interpreting the value as SQL. Never construct user-supplied identifiers or clauses by concatenation; placeholders bind values, not arbitrary SQL syntax. Choose any dynamic identifier from a trusted allowlist.
+
+```python
+import sqlite3
+rows=[('A',30.),('A',45.),('A',None),('B',60.),('B',0.),('B',45.),('C',None)]
+expected=[]
+for group in sorted({r[0] for r in rows}):
+    all_values=[v for g,v in rows if g==group]
+    observed=[v for v in all_values if v is not None]
+    expected.append((group,len(all_values),len(observed),sum(observed)/len(observed) if observed else None))
+with sqlite3.connect(':memory:') as db:
+    db.execute('CREATE TABLE sessions(cohort TEXT,minutes REAL)')
+    db.executemany('INSERT INTO sessions VALUES (?,?)',rows)
+    actual=db.execute('SELECT cohort,COUNT(*),COUNT(minutes),AVG(minutes) FROM sessions GROUP BY cohort ORDER BY cohort').fetchall()
+    db.execute('CREATE TABLE notes(id TEXT PRIMARY KEY,note TEXT)')
+    note="It's a quoted value, not SQL syntax."
+    db.execute('INSERT INTO notes VALUES (?,?)',('n1',note))
+    roundtrip=db.execute('SELECT note FROM notes WHERE id=?',('n1',)).fetchone()[0]
+print('Parity:', actual==expected)
+print('All missing:', actual[-1])
+print('Note preserved:', roundtrip==note)
+```
+
+**Expected output:**
+
+```text
+Parity: True
+All missing: ('C', 1, 0, None)
+Note preserved: True
+```
+
+The Python expected report groups source rows independently. SQL aggregates the same raw values and sorts by key, so comparing ordered tuples is meaningful. In group C, `None` is not a zero mean. The parameterized note is bound as a value; embedded punctuation does not change the SQL statement. This example uses a real local database, not a deployed database service. For decimals or floating arithmetic on large inputs, compare within an explicitly justified numeric tolerance rather than relying on exact equality.
+
+## Production thinking: reliable queries and training data
+Use database constraints and a transaction boundary aligned with the atomic unit of ingestion. A retry should not duplicate rows; specify reject versus intentional upsert semantics. Verify input row count, unique ID count, non-NULL counts, unmatched join keys and output grain before using a table for model training. A many-to-one join should preserve one row per left ID if every left row has a match and left grain is unique; a left join to a unique right key should retain every left row. A time-aware feature join also needs the availability cutoff (see Feature stores), not merely the latest matching ID. A split by learner may be necessary when sessions from the same learner recur; random session splits can leak learner-specific information.
+
+An index can speed a frequently queried key but costs storage and write overhead; establish correct output before optimization. `EXPLAIN QUERY PLAN` in SQLite helps inspect plans, but its plan and timings do not establish behavior in a production warehouse. Use permissions, backups, schema migrations and concurrency tests in the actual deployment environment. For a public portfolio use only synthetic or appropriately permitted data. Report database version and exact queries, not only screenshots.
+
+## Exercises and complete solutions
+
+**1. NULL semantics.** Rows contain `[NULL,0,10]`. What are total, observed count, missing count and average? Solution: 3, 2, 1, $(0+10)/2=5$. `COUNT(minutes)` includes zero. `WHERE minutes IS NULL` returns only the absent row.
+
+**2. Join calculation.** Key A occurs twice on left and three times on right, B four times on left and once on right, C once on left and not at all on right. Solution: inner join returns $2\cdot3+4\cdot1+1\cdot0=10$ rows. Left join returns 11 because C's unmatched row remains. These counts assume the stated non-NULL equality keys and no additional predicates.
+
+**3. Debugging.** A developer uses `WHERE minutes = NULL` and gets no rows. Solution: NULL comparisons with `=` evaluate to unknown, not true; replace with `WHERE minutes IS NULL`. Do not replace NULL with zero merely to make equality work. Test both missing and actual zero IDs from Lab 1.
+
+**4. Transaction coding.** Why catch `IntegrityError` outside `with db` in Lab 1? Solution: the context must see the exception to roll back the active transaction. Catching it inside without explicit rollback can allow earlier valid inserts to commit. The observed row count must remain 6. Add a regression test that selects `id='new'` after failure and expects no row. A real transaction with configured autocommit requires matching explicit transaction semantics.
+
+**5. Interview/design.** A mentor join triples the sum of session minutes. Solution: inspect the right-key multiplicity and desired grain; the source session key must be preserved. Aggregate mentor counts per cohort or join to an enforced unique cohort dimension, then validate row and ID counts and compare expected sums. If the desired analysis truly concerns session-mentor pairs, report that separate grain and do not call their repeated minutes total session minutes.
+
+## Portfolio deliverable
+Provide a schema, CSV parser, parameterized loader and grouped report. Include valid and invalid fixtures, all-NULL and empty cases, rollback evidence and join expansion/correction. Reproduce the reference six-row results, then use the independent EDA calculations to confirm them. Include a README with native command, SQLite version, dataset provenance, assumptions and limits. Distinguish a local in-memory test from a production warehouse. The strongest evidence is a query and tests that explain exactly why its output has the stated grain.
+
+## Further reading
+- [Python sqlite3](https://docs.python.org/3/library/sqlite3.html) — placeholders, transactions and row results.
+- [SQLite aggregate functions](https://www.sqlite.org/lang_aggfunc.html) — COUNT and AVG semantics.
+- [SQLite SELECT](https://www.sqlite.org/lang_select.html) — joins and grouping.
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `portfolio-sql-projects-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Declare table columns, types, key and domain constraints. Convert empty CSV measurements to Python None for SQL NULL. Insert through placeholders inside a transaction. Query grouped row/observed counts and means, then compare with hand and dataframe fixtures. Add a duplicate-key test and a join that intentionally reveals multiplication.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** m denotes nullable minutes in the three-row SQL fixture.
+
+$$\mathrm{COUNT}(*)=3,\quad\mathrm{COUNT}(m)=2$$
+
+**Step 2.** AVG excludes the NULL duration, preserving observed-value semantics.
+
+$$\mathrm{AVG}(m)=(30+45)/2=37.5$$
+
+**Step 3.** For one repeated shared key, every left-right pair forms a match.
+
+$$N_{\mathrm{matches}}=2\cdot3=6$$
+
+### Solved numerical example
+
 Rows with minutes 30,45,NULL produce COUNT(*)=3, COUNT(minutes)=2 and AVG=37.5. A two-row key joined with three matching rows yields six combinations, which can distort a later sum.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Guided teaching lab
+
+Durations thirty,forty-five,NULL yield row count three, observed count two, mean 37.5. Two left occurrences of one key joined with three right occurrences create six matching pairs. The full sql subcommand reads the same fixture as data analysis for an independent report.
+
+### Assumptions
+
+The fixture has a stable session key and one row per session. SQLite behavior is used deliberately and portability requires database-specific checks.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import sqlite3
@@ -54,18 +290,13 @@ with sqlite3.connect(':memory:') as db:
     assert row==(3,2,37.5)
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
-left=np.array([1,1]); right=np.array([1,1,1])
-matches=(left[:,None]==right[None,:])
-assert matches.sum()==6
+left = np.array([1, 1])
+right = np.array([1, 1, 1])
+matches = left[:, None] == right[None, :]
+assert matches.sum() == 6
 ```
-
-## Professional library implementation
-Run `python projects/code/portfolio_lab.py sql` for full CSV ingestion and the cohort report. SQLite is a real relational engine, though its typing and concurrency behavior differ from production database products.
 
 ```python
 import sqlite3
@@ -75,53 +306,3 @@ with sqlite3.connect(":memory:") as db:
     db.execute("INSERT INTO notes VALUES (?,?)",("n1",value))
     assert db.execute("SELECT note FROM notes WHERE id=?",("n1",)).fetchone()==(value,)
 ```
-
-## Output interpretation
-The aggregate verifies NULL denominators, and the placeholder example round-trips a value without constructing SQL. This is local database execution, not a deployed analytical warehouse.
-
-## Visualization
-```text
-CSV validation -> constrained table + transaction -> parameterized queries -> cardinality checks -> Python/dataframe parity
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Document table grain and join keys. Inspect query plans when scale matters, but establish correctness before adding indexes or optimization.
-
-## Assumptions
-The fixture has a stable session key and one row per session. SQLite behavior is used deliberately and portability requires database-specific checks.
-
-## Advantages
-The project is offline, reproducible and demonstrates constraints, safe values and independent query verification.
-
-## Limitations
-An in-memory toy database does not establish production concurrency, storage or permission behavior. SQL dialect differences require review.
-
-## Common mistakes
-Comparing NULL with equals, concatenating untrusted values into SQL, omitting join cardinality checks and equating row count with observed measurements cause common errors.
-
-## Comparison with alternatives
-Dataframe code is convenient in-process; SQL pushes operations into a relational engine. Use parity fixtures to confirm equivalent semantics rather than assuming syntax similarity is enough.
-
-## Coding exercises
-Attempt to insert the same session ID twice. Answer: the primary key should raise an integrity error; report the data-contract failure rather than replacing rows accidentally.
-
-## Mathematical exercises
-What does AVG return for an all-NULL group in SQLite? Answer: NULL, not zero, because there are no observed numeric values to average.
-
-## Quiz with answer explanations
-Does COUNT(minutes) include rows with NULL minutes? A: yes; B: no. Answer B. COUNT(*) includes them; COUNT(column) excludes NULL values.
-
-## Real-world mini-project
-Deliver schema, parameterized loader, cohort queries, independent parity tests and a README. Extend with a mentor table and explicitly test many-to-one versus many-to-many joins.
-
-## Interview questions
-Why primary keys? Answer: enforce grain and identity. Why placeholders? Answer: separate values from SQL structure and avoid quoting/injection bugs.
-
-## Revision summary
-A credible SQL project proves schema, NULL and join semantics. Parameterize values and compare reports independently.
-
-## Further reading
-- [Python SQLite](https://docs.python.org/3/library/sqlite3.html).
-- [SQLite aggregate functions](https://www.sqlite.org/lang_aggfunc.html).

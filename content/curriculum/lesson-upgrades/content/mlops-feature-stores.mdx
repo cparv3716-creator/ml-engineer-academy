@@ -1,0 +1,327 @@
+---
+id: mlops-feature-stores
+title: "Feature stores"
+status: published
+---
+
+Required lesson IDs: `mlops-ml-lifecycle-in-production`.
+
+# Feature stores
+
+## Why features need their own contracts
+A feature is an input with a meaning: for example, the number of purchases an account made in the last seven days. A column called `purchases_7d` is not enough to specify that meaning. Which time zone defines a day? Do refunded purchases count? Is the window anchored at the instant we score? What happens if an event is delayed? A feature store coordinates feature definitions, their historical values, and the values available to a serving application. It helps teams reuse those definitions and avoid computing subtly different inputs in different places.
+
+Imagine a fraud-screening model scores a transaction at noon. A report written at 6 PM includes a corrected account balance as of 10 AM. That balance describes an earlier event but was not known at noon. If a training join uses it for the noon transaction, evaluation has information that deployment lacked. The model may look excellent offline and fail live. The solution is not simply a faster key-value database. It is a time-aware contract.
+
+After this lesson you can define features, distinguish event time and availability time, build a deterministic historical join, enforce time-to-live (TTL), and specify how to verify the offline and online paths. Review the production lifecycle lesson first. The following synthetic data use integer day numbers, with all timestamps in the same clock domain; the same reasoning applies to UTC timestamps.
+
+## What a feature store manages
+
+| Part | Job | Typical failure |
+|---|---|---|
+| Entity key | Identify the object, such as an account | Colliding IDs across tenants |
+| Feature definition | Specify calculation, dtype, units, window, owner, version | Same name but changed semantics |
+| Offline history | Preserve time-indexed rows and revisions for training | Future information leaking into historical examples |
+| Online store | Serve a recent materialized value with a latency budget | Stale values after a failed refresh |
+| Registry | Describe definitions, lineage and access policy | Registry says a feature exists but data are missing |
+| Materialization | Move or compute eligible values for the online path | Lag or overwritten revisions |
+
+A warehouse is excellent for historical analytics; a low-latency key-value database can be excellent for current retrieval. Neither alone guarantees point-in-time correct training. A feature-store system can coordinate both; start with shared transformation code and validated SQL before introducing a specialized product. For a small batch-scored workload, a versioned table and a tested join may be enough.
+
+## Build a point-in-time mental model
+
+An event can happen before its value becomes usable. Event time is when the fact occurred. Availability time is when the exact value or revision became eligible for use by the prediction system. In a real pipeline that might be after ingestion, validation, aggregation and publication. Ingestion timestamp alone is insufficient if publication happens later. The time at which a prediction would have been made is the origin. Use the serving system's actual information cutoff, not the notebook's run date.
+
+Consider the following single-feature history. Values are synthetic counts; revisions of the same event are explicit, and an older revision remains retrievable.
+
+| Entity | Event day | Available day | Revision | Value |
+|---|---:|---:|---:|---:|
+| u1 | 1 | 1 | 1 | 10 |
+| u1 | 2 | 4 | 1 | 20 |
+| u1 | 2 | 5 | 2 | 22 |
+| u1 | 5 | 5 | 1 | 30 |
+| u2 | 1 | 2 | 1 | 90 |
+
+For u1 at origin day 3, only value 10 is known. At day 4, value 20 is available. At day 5, value 30 has the newest event day; the correction to day 2 is relevant to historical questions but does not replace the newer event. For a query about day 2's event specifically, use a different explicit lookup key and revision contract. For u2 at day 1 there is no eligible value. Treat a missing history as missing, not as a convenient zero.
+
+```text
+time (days)       1       2       3       4       5
+                  |       |       |       |       |
+u1 event 1:       10 available -------------------->
+u1 event 2:               occurs --------20 avail--22 correction
+u1 event 5:                                       30 avail
+                                  ^ origin 3
+                                  knows 10, not 20
+```
+
+### Mathematical rule and worked solution
+For entity $e$ and prediction origin $t$, row $i$ has entity $e_i$, event time $s_i$, availability time $a_i$, revision $r_i$, and value $v_i$. Let $T$ denote the maximum permitted age, in the same time unit as $t$ and $s_i$. With a nonnegative TTL, the eligible set is
+
+$$
+E(e,t)=\{i:e_i=e,\ s_i\leq t,\ a_i\leq t,\ t-s_i\leq T\}.
+$$
+
+The four conditions correspond to entity match, event not in the future, value actually available, and freshness. If TTL is disabled, omit the fourth condition. Select the maximum tuple $(s_i,a_i,r_i)$ in lexicographic order from the eligible set; event time takes precedence, then availability time, then revision. Define a uniqueness constraint for the entity and tuple so a conflicting duplicate is rejected rather than arbitrarily selected. Write the resulting value as $f(e,t)=v_{i^*}$ for the selected row $i^*$. If the set is empty, return a documented missing state.
+
+For u1 at day 3, TTL 3 days:
+
+1. Filter entity: four rows remain.
+2. Filter event day at most 3: rows (1,1,1), (2,4,1), (2,5,2) remain.
+3. Filter availability at most 3: only (1,1,1) remains.
+4. Age is $3-1=2$ days, within TTL 3; select value 10.
+5. Changing TTL to one day removes this row because age 2 exceeds 1. The two day-2 records are still unavailable. Return missing.
+
+This selection rule recreates what the system knew, not an estimate of the unknown future. Boundary equality is allowed here. If the scoring contract uses strict cutoffs or excludes simultaneous updates, define that policy before evaluating data. Ensure TTL is based on the appropriate semantic event, not on a fresh re-publication of old data. An availability-time-only freshness check can incorrectly renew stale history.
+
+## Lab 1 — pure Python historical lookup
+The following implementation checks entity identity, both times and TTL, with explicit tie rejection. It returns the selected row so downstream code can report feature age and provenance. The inputs are small and assumed to have validated typed timestamps, entity IDs and revisions. A production ingestion path must check those separately. No package or external service is required.
+
+```python
+history = [
+    ('u1', 1, 1, 1, 10), ('u1', 2, 4, 1, 20),
+    ('u1', 2, 5, 2, 22), ('u1', 5, 5, 1, 30),
+    ('u2', 1, 2, 1, 90),
+]
+def lookup(rows, entity, origin, ttl=None):
+    if ttl is not None and ttl < 0:
+        raise ValueError('negative TTL')
+    eligible = [r for r in rows if r[0] == entity
+                and r[1] <= origin and r[2] <= origin
+                and (ttl is None or origin - r[1] <= ttl)]
+    if len({r[:4] for r in eligible}) != len(eligible):
+        raise ValueError('duplicate feature version')
+    return max(eligible, key=lambda r: r[1:4], default=None)
+
+def value(row):
+    return None if row is None else row[4]
+for entity, day, ttl in [('u1', 3, 3), ('u1', 3, 1),
+                         ('u1', 4, 3), ('u1', 5, 3), ('u2', 1, 3)]:
+    print(entity, day, ttl, '->', value(lookup(history, entity, day, ttl)))
+try:
+    lookup(history + [history[0]], 'u1', 3)
+except ValueError as exc:
+    print('Rejected:', exc)
+```
+
+**Expected output:**
+
+```text
+u1 3 3 -> 10
+u1 3 1 -> None
+u1 4 3 -> 20
+u1 5 3 -> 30
+u2 1 3 -> None
+Rejected: duplicate feature version
+```
+
+Each tuple contains entity, event, availability, revision and value. The list comprehension applies the four eligibility predicates independently. The tuple set detects repeated version keys; `max` compares event, availability and revision in that order, and the `default` avoids an exception for an empty set. The printed `None` is absence, not a count of zero. The caught duplicate exception is intentional. Change the origin to 4 while keeping TTL 1: day 2 is two days old, so no row qualifies. In a production store, enforce the key uniqueness on all history at ingest (the local function checks only eligible rows).
+
+## Lab 2 — vectorize eligibility and visualize the error
+The mask approach is useful when exploring many historical records in NumPy. Array positions correspond to the same rows across all arrays. At day 3 the incorrect mask ignores availability; the correct one includes it. Note that a filter on event day alone admits a future revision as well as a late event. With only one account and prevalidated rows, choose the latest by a sort on the documented keys, not by input order. No scaling or fitting is involved.
+
+```python
+import numpy as np
+s = np.array([1, 2, 2, 5])
+a = np.array([1, 4, 5, 5])
+r = np.array([1, 1, 2, 1])
+v = np.array([10, 20, 22, 30])
+t = 3
+bad = s <= t
+good = bad & (a <= t) & (t - s <= 3)
+def choose(mask):
+    ids = np.flatnonzero(mask)
+    order = np.lexsort((r[ids], a[ids], s[ids]))
+    return None if not len(ids) else int(v[ids[order[-1]]])
+print('Event-only:', bad.tolist(), choose(bad))
+print('Time-aware:', good.tolist(), choose(good))
+```
+
+**Expected output:**
+
+```text
+Event-only: [True, True, True, False] 22
+Time-aware: [True, False, False, False] 10
+```
+
+The masks have shape (4,), one boolean per record. `&` performs elementwise conjunction; parenthesize comparisons. `flatnonzero` gives positions of true values. `lexsort` uses its last key as primary, so event day is primary and revision is the final tie breaker. The event-only value 22 is a correction available on day 5; it must not appear at origin day 3. Try origin 4 to verify the correct value becomes 20. A vectorized mask for a single origin is not an efficient general many-entity temporal join; use partitioned/indexed storage for large datasets.
+
+```python
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(figsize=(8, 3.6))
+for level, (event, available, name) in enumerate([
+        (1, 1, '10'), (2, 4, '20'), (2, 5, '22 (revision)'), (5, 5, '30')]):
+    ax.plot([event, available], [level, level], color='gray', linewidth=2)
+    ax.scatter(event, level, marker='o', facecolors='none', edgecolors='black')
+    ax.scatter(available, level, marker='s', label='Available' if level == 0 else None)
+ax.axvline(3, linestyle='--', color='black', label='Prediction origin')
+ax.set(yticks=range(4), yticklabels=['10','20','22 (revision)','30'],
+       xlabel='Day', title='Feature values and their availability')
+ax.set_xticks(range(1, 6)); ax.legend(); fig.tight_layout()
+plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+Circles mark the event, squares the day the value becomes available, and the horizontal segment represents delay. The vertical origin line separates known squares from future squares. Values 20 and 22 have events on the left but availability on the right. The plot is constructed from synthetic rows, not an observed production timeline.
+
+## Lab 3 — SQL historical training join
+A training dataset contains many prediction rows, each with its own origin. SQL can express the same lookup by using a correlated subquery for each request, or by joining eligible candidates and ranking within each unique request. The following native SQLite example uses in-memory tables, a uniqueness constraint and parameterized inserts. A production warehouse may use window functions and partition pruning, but keep exactly the same time and tie semantics. This example preserves request rows with no available feature by using a scalar subquery; an inner join would silently drop them.
+
+```python
+import sqlite3
+with sqlite3.connect(':memory:') as db:
+    db.execute('CREATE TABLE history(entity TEXT NOT NULL, event INTEGER NOT NULL,\n        available INTEGER NOT NULL, rev INTEGER NOT NULL, value INTEGER NOT NULL,\n        PRIMARY KEY(entity,event,available,rev))')
+    db.executemany('INSERT INTO history VALUES (?,?,?,?,?)', [
+        ('u1',1,1,1,10), ('u1',2,4,1,20), ('u1',2,5,2,22),
+        ('u1',5,5,1,30), ('u2',1,2,1,90)])
+    db.execute('CREATE TABLE requests(id INTEGER PRIMARY KEY, entity TEXT, origin INTEGER, ttl INTEGER)')
+    db.executemany('INSERT INTO requests VALUES (?,?,?,?)', [
+        (1,'u1',3,3),(2,'u1',3,1),(3,'u1',4,3),(4,'u1',5,3),(5,'u2',1,3)])
+    query = """SELECT q.id, (SELECT h.value FROM history h
+        WHERE h.entity=q.entity AND h.event<=q.origin
+        AND h.available<=q.origin AND q.origin-h.event<=q.ttl
+        ORDER BY h.event DESC,h.available DESC,h.rev DESC LIMIT 1)
+        FROM requests q ORDER BY q.id"""
+    rows = db.execute(query).fetchall()
+print(rows)
+expected = [(1,10),(2,None),(3,20),(4,30),(5,None)]
+print('Fixture parity:', rows == expected)
+```
+
+**Expected output:**
+
+```text
+[(1, 10), (2, None), (3, 20), (4, 30), (5, None)]
+Fixture parity: True
+```
+
+The SQL primary key enforces nonduplicated history versions globally. The correlated subquery is evaluated for the current request `q`; all three time constraints appear in WHERE. DESC sorting and LIMIT 1 reproduce the Python choice. No match gives SQL NULL, represented as None. Outer ordering makes the result deterministic and each original request is represented exactly once. Compare this to the hand-worked outcomes. For large workloads evaluate query plans, indexes and storage layout; correctness comes before optimization. Keep historical revision rows instead of overwriting them with the latest value.
+
+## From a correct join to an operational feature pipeline
+
+A reusable feature needs a contract. For example: owner `risk-features`, entity `(tenant, account)`, feature `purchases_7d_v1`, integer count of settled purchases in the seven-day interval before scoring, event time UTC, maximum value age 15 minutes, allowed missing reason `not_yet_materialized`, and a reviewed fallback to abstention if this feature is required. The exact window closure, filter for settled purchases, transformation version, source partition and availability cutoff must be identical offline and online. For sensitive features verify access on both paths and avoid exporting raw identifiers to logs.
+
+```text
+                Versioned calculation + definition
+                  /                         \
+     Historical event/revision log      Materialization jobs
+                |                           |
+training origins + as-of/TTL join     online keyed feature rows
+                |                           |
+    train/evaluate model          request + freshness gate -> score
+                  \                         /
+                shared fixture parity + observability
+```
+
+Online serving usually does not replay all history on every request. Instead it reads a materialized record with timestamp and definition version. Validate freshness and availability at request time. A failed update may leave the last known value, but it must not appear current. Use versioned keys when changing semantics; dual-write or compare versions during migration. Publish feature data with documented atomicity, monitor lag and missingness by source and model, and align the training treatment of missing/default values with serving. A late correction should produce a revision and its actual availability time, not rewrite historical truth silently. Test a case before the correction and one after it.
+
+A feature store does not establish correctness by product name. A shared name can hide different code; a registry entry can reference missing data; event timestamps can be wrong. Validate transformations on known fixtures, track schema and data-quality gates, and explicitly choose whether stale or missing inputs lead to safe fallback or error. Never fill missing history from a later value. Features derived from labels require strict availability rules too, and sensitive data requires lawful collection, minimization, access and retention controls. Compare the fraction of missing or expired required features across training and serving; a difference can indicate skew, not necessarily concept drift.
+
+## Practice with full solutions
+
+**1. Conceptual.** A purchase occurs on day 4, is ingested day 5 and becomes usable after validation day 6. Can it be used at origin 5? Hint: Which timestamp is the actual knowledge cutoff?
+
+Solution: no. Availability for this definition is day 6; ingestion day 5 alone does not establish that the feature was usable. For origin 6 it may be eligible if the entity and TTL match. The history needs the actual publication time.
+
+**2. Numerical.** For u1 at origin 4 with TTL 2, list candidates and the selected value. Hint: compare $4-s_i$ for each known record.
+
+Solution: row (1,1,1) has age 3 and expires; row (2,4,1) has age 2 and is known, so it qualifies at the boundary. Correction (2,5,2) is unavailable and event 5 is in the future. Value 20 is selected. With TTL 1 no candidate remains.
+
+**3. Coding/debugging.** A developer drops availability from SQL and reports value 22 for origin 3. Repair the query and give a regression test. Hint: keep both time conditions in the same subquery.
+
+Solution: add `h.available<=q.origin` to the WHERE alongside event and freshness predicates. For request `(1,'u1',3,3)`, the expected scalar is 10; for `(2,'u1',3,1)` it is NULL. Compare the complete ordered fixture from Lab 3. Add correction visibility tests with a copy of the history that omits the day-5 event: origin 4 selects 20, origin 5 selects 22 (TTL at least 3). This checks both release visibility and tie order.
+
+**4. Applied system design.** Two online replicas use different feature-definition versions during a migration. Both return numbers within the valid range. What should be tested? Hint: the numbers may represent different windows.
+
+Solution: pin model-to-feature definition versions, compare raw source, timestamps and computed values under a shared fixture, log version mismatch separately, and route each model only to its compatible feature path. Dual-materialize with a reviewed transition; verify freshness and roll back to the previous compatible model and feature pair if needed. A range check cannot establish semantic parity.
+
+**5. Interview question.** Why does a historical feature join need both occurrence and availability timestamps? Why might a warehouse's latest table be inadequate?
+
+Solution: occurrence says when a fact applies, availability says when it could have informed a decision. A latest-only table loses the historical revisions and actual cutoffs, so a training simulation might benefit from future corrections. A versioned history plus deterministic as-of semantics recreates the information boundary.
+
+## Mini-project: feature contract and parity test
+Create a synthetic account history containing two entities, a duplicate version, one delayed event and a correction. Create request IDs and origin times. Ingest valid rows into SQLite, reject the duplicate, compute a Python lookup and a SQL lookup with identical TTL semantics, and compare each ID's value, missingness and selected version. For a simulated online materialization, store the lookup result for one current origin and verify that reading it at that origin matches the offline calculation. Advance the origin without updating the materialization; check that your stale policy triggers. Deliver the history, deterministic tests, feature definition, missingness/lag metrics, and a README stating this is a local simulation. The labs provide the complete historical join and exact expected outputs; the online exercise can be implemented as a dictionary keyed by `(entity, feature_version)` with an explicit event timestamp, then age-checked on each read. Do not claim a live store from those fixtures.
+
+## Revision
+- A feature is a versioned meaning plus a value, not merely a column name.
+- Historical eligibility includes entity, event time, availability time and freshness; select a deterministic latest eligible row.
+- Offline/online parity requires semantics, defaults, timestamps, materialization and version checks, not just similar shapes.
+- Start with correctness and an operational contract; select store infrastructure only when the workload requires it.
+
+## Further reading
+- [Feast point-in-time joins](https://docs.feast.dev/getting-started/concepts/point-in-time-joins) — historical retrieval concepts; confirm the exact availability semantics in your implementation.
+- [SQLite SELECT](https://www.sqlite.org/lang_select.html) — filtering, ordering and result construction.
+- [Google Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml) — training-serving skew and monitoring.
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-feature-stores-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Filter records to the requested entity. Remove future events and values not yet available. Apply freshness and revision policy, then select the latest eligible record deterministically. If none exists, use a documented missing-feature rule rather than reaching into future records. Reuse the same semantics when creating training rows and serving features.
+
+### Guided mathematical steps
+
+**Step 1.** t0 is prediction origin; both conditions must hold for a historical value to have been usable.
+
+$$t_{\mathrm{event}}\le t_0,\quad t_{\mathrm{available}}\le t_0$$
+
+**Step 2.** The newer event meets the event-time condition but fails availability at origin three.
+
+$$2\le3\ \mathrm{but}\ 4>3$$
+
+**Step 3.** The older eligible value fails the independent one-day event-age freshness rule.
+
+$$3-1=2>\mathrm{TTL}=1$$
+
+### Solved numerical example
+
+For origin day three, a value with event day two and availability day four is ineligible. A prior value with event day one and availability day one remains the latest known value, even though its event is older.
+
+### Guided teaching lab
+
+At origin day three, event day two with availability four is still unknown. Event/availability one supplies value ten. At origin four the newer value twenty becomes eligible. For another entity no matching row yields None, not an invented zero.
+
+### Assumptions
+
+Availability timestamps are trustworthy and the latest-record policy is appropriate. Ties and corrections require explicit deterministic rules.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+def lookup(rows,entity,origin):
+    candidates=[r for r in rows if r['entity']==entity and r['event']<=origin and r['available']<=origin]
+    return max(candidates,key=lambda r:(r['event'],r['available']))['value'] if candidates else None
+rows=[{'entity':'u1','event':1,'available':1,'value':10.},{'entity':'u1','event':2,'available':4,'value':20.}]
+assert lookup(rows,'u1',3)==10.
+assert lookup(rows,'u1',4)==20.
+assert lookup(rows,'u2',4) is None
+```
+
+```python
+import numpy as np
+event = np.array([1, 2])
+available = np.array([1, 4])
+origin = 3
+eligible = (event <= origin) & (available <= origin)
+assert eligible.tolist() == [True, False]
+assert not np.array_equal(event <= origin, eligible)
+```
+
+```python
+import sqlite3
+with sqlite3.connect(":memory:") as db:
+    db.execute("CREATE TABLE f(entity TEXT,event INTEGER,available INTEGER,value REAL)")
+    db.executemany("INSERT INTO f VALUES (?,?,?,?)",[("u1",1,1,10.),("u1",2,4,20.)])
+    row=db.execute("SELECT value FROM f WHERE entity=? AND event<=? AND available<=? ORDER BY event DESC,available DESC LIMIT 1",("u1",3,3)).fetchone()
+    assert row==(10.,)
+```

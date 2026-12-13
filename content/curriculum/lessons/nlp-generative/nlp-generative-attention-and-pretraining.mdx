@@ -1,60 +1,209 @@
 ---
 id: nlp-generative-attention-and-pretraining
-title: "Attention and pretraining: causal shifts, masks and token loss"
+title: "Attention and pretraining"
 status: published
 ---
 
-# Attention and pretraining: causal shifts, masks and token loss
-
-## Introduction
-Pretraining converts unlabeled sequences into prediction targets. Attention controls which context each prediction may read; target shifting and masking control what it must predict. These mechanics determine whether a training loss measures learning or accidental access to the answer.
-
-## Learning objectives
-- `nlp-generative-attention-and-pretraining-apply`: construct next-token inputs and targets, calculate a masked token loss and distinguish data, objective and architecture.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `nlp-generative-llm-fundamentals-and-tokenization`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Attention and pretraining
 
-## Why the concept exists
-Large text collections often lack human task labels. Self-supervised objectives derive targets from the data itself, enabling reusable representations while creating opportunities for leakage through incorrect alignment or masks.
+## 1. Learn from text without manual task labels
 
-## Real-world motivation
-A domain language model may continue pretraining on licensed technical documents. Correct document boundaries, deduplication, held-out documents and loss masks are required before interpreting a decreasing training curve.
+Self-supervised pretraining derives labels from the input corpus. In causal next-token prediction, the label for an input prefix is the following token. The network uses causal attention to restrict which input positions it can read. In masked language modeling, selected original tokens are reconstruction targets for corrupted input. These are different objectives. Pretraining does not automatically make a model follow instructions, ground claims or solve every task. Data quality, architecture, objective and optimization all matter.
 
-## Intuitive explanation
-Give the model a prefix and ask for the next piece, not the same visible piece. Attention is the rule about what pages it may read; the objective is the answer sheet used to score its prediction.
+For a domain model trained on technical documents, preserve document boundaries, deduplicate and respect licensing/privacy. Hold out entire independent documents or source groups before tokenization statistics and window construction; near-duplicate training/evaluation content can make loss deceptively low. Useful large-model pretraining requires resources well beyond our tiny CPU laboratory.
 
-## Detailed theory
-For causal next-token training, input tokens at positions zero through T-2 align with targets one through T-1. Some framework model classes perform that shift internally; doing it again skips tokens. A causal attention mask prevents looking ahead. Padding or prompt positions may have ignored loss labels while still serving as allowed context under the intended objective. Packed documents require an explicit boundary policy; concatenation can teach artificial cross-document transitions. Pretraining quality depends on corpus rights, deduplication, contamination control and domain coverage, not only architecture size. Useful large-model pretraining is a compute-intensive separate project, not demonstrated by a tiny tensor lab.
+## 2. The two masks and the target shift
 
-## Mathematical formulation
-$L=-\frac{\sum_{i,t}m_{it}\log P(x_{i,t+1}\mid x_{i,\leq t})}{\sum_{i,t}m_{it}}$. Here m selects scored targets. The denominator counts valid target tokens rather than batches, sequences or padded positions.
+Let a token sequence be $x_0,\ldots,x_{T-1}$ with $T\ge2$. Inputs are positions $0$ through $T-2$ and targets positions $1$ through $T-1$. For token IDs `[2,5,7,3]`, inputs `[2,5,7]`, targets `[5,7,3]`. Position zero reads token 2 and predicts 5; position one reads 2,5 and predicts 7. A causal attention mask allows key index $j\le t$ at query position $t$. It does not hide the current input. If labels are unshifted the model can learn to copy, rather than predict. Some causal model classes shift labels internally; do not also manually shift them unless the API explicitly requires pre-aligned targets.
 
-## Explanation of every symbol
-i indexes sequences, t input positions, x token IDs, P predicted probabilities and m a zero/one loss mask. The context includes tokens through t; the target is at t+1. The total mask sum must be positive to define the average.
+The loss mask is different. Let $m_{it}\in\{0,1\}$ identify scored target at batch row $i$, position $t$. A prompt token may be legal context but not a scored target (common in supervised response training). Padding target positions should be ignored, and padded keys should be excluded by the attention mask. In a packed sequence of different documents, decide whether to allow cross-document attention/transitions, use boundary separators, reset positions and mask boundary targets as needed. Simply concatenating text can invent transitions. Here we use separately padded documents.
 
-## Step-by-step derivation
-Take a sequence with an end marker, remove its last token to form inputs and remove its first token to form targets. Align corresponding positions. Apply the causal attention mask before score normalization, compute target negative log probabilities, multiply by the loss mask, sum and divide by the valid-token count. Attention masks and loss masks solve different problems and should be tested separately.
-
-## Solved numerical example
-For token IDs [2,5,7,3], inputs are [2,5,7] and targets [5,7,3]. If valid target losses are [1,2] and a padded loss is 100, mask [1,1,0] yields mean 1.5, not 103/3 and not 103.
-
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
-
-```python
-tokens=[2,5,7,3]; inputs=tokens[:-1]; targets=tokens[1:]
-assert inputs==[2,5,7] and targets==[5,7,3]
-losses=[1.,2.,100.]; mask=[1,1,0]
-mean=sum(v*m for v,m in zip(losses,mask))/sum(mask)
-assert mean==1.5
+```text
+input IDs:     2    5    7    PAD
+next targets:  5    7    3    IGNORE
+causal keys:  [2] [2,5] [2,5,7]  (ignore padded query loss)
+loss mask:     1    1    1      0
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+For predicted probability $P(x_{i,t+1}\mid x_{i,\le t})$ of the observed target, define individual NLL $\ell_{it}=-\log P(x_{i,t+1}\mid x_{i,\le t})$. The mean token objective is
+
+$$
+L=\frac{\sum_{i,t}m_{it}\ell_{it}}{\sum_{i,t}m_{it}}.
+$$
+
+Denominator must be positive. In practice select finite valid losses (rather than multiply infinities by zero). Original fixture losses $(1,2,100)$, mask $(1,1,0)$: numerator $1+2=3$, denominator 2, mean 1.5. Another sequence with one valid loss 3 yields combined mean $(1+2+3)/3=2$. Averaging sequence means instead gives $(1.5+3)/2=2.25$, a different weighting. Adding ignored finite losses changes neither numerator nor denominator. If batches have sums 6,4 and counts 3,1, combined mean 2.5, not unweighted mean of batch means 3. In distributed training and gradient accumulation, token counts need correct global aggregation, especially with variable sequence lengths.
+
+### Pure Python: construct a padded batch and inspect alignment
+
+No dependencies. ID 0 is reserved for padding, -100 is an ignored label (not a vocabulary token), 2 and 3 serve as start/end markers in this local fixture. Each input/target pair is constructed before padding. We retain a key-valid flag, loss-valid flag and original doc identity. Empty/no-target input is rejected.
+
+```python
+def collate(docs,pad=0,ignore=-100):
+    if not docs or any(len(s)<2 for s in docs):raise ValueError('every sequence needs a target')
+    T=max(len(s)-1 for s in docs);X=[];Y=[];valid=[]
+    for s in docs:
+        n=len(s)-1;X.append(s[:-1]+[pad]*(T-n));Y.append(s[1:]+[ignore]*(T-n));valid.append([True]*n+[False]*(T-n))
+    return X,Y,valid
+X,Y,M=collate([[2,5,7,3],[2,9,3]])
+for i,(x,y,m) in enumerate(zip(X,Y,M)):print('document',i,'inputs',x,'targets',y,'valid',m)
+losses=[1.,2.,100.];mask=[True,True,False]
+print('masked mean',sum(v for v,ok in zip(losses,mask) if ok)/sum(mask))
+print('valid target count',sum(v!=-100 for row in Y for v in row))
+```
+
+**Expected output (verified locally):**
+
+    document 0 inputs [2, 5, 7] targets [5, 7, 3] valid [True, True, True]
+    document 1 inputs [2, 9, 0] targets [9, 3, -100] valid [True, True, False]
+    masked mean 1.5
+    valid target count 5
+
+The second document gets one padded input and ignored target; neither has a target belonging to the other document. Inspect this table before running a training job. For real tokenization, handle EOS insertion and truncation carefully; splitting a document into windows may require preserving overlap with a loss mask that avoids double-counting evaluation targets.
+
+## 3. Numerically stable cross entropy and alignment tests
+
+At each position logits $z\in\mathbb R^V$ are raw scores over vocabulary size $V$. For valid class ID $y$, negative log likelihood is
+
+$$
+\ell=-\log\frac{e^{z_y}}{\sum_j e^{z_j}}=-z_y+\log\sum_j e^{z_j}.
+$$
+
+Use a stable log-sum-exp or library cross entropy. Uniform logits all zero give $\ell=\log V$, regardless of correct target. Gradient for one valid position is $p_j-\mathbf1_{j=y}$, divided by total valid target count for the averaged objective. Ignored target positions contribute no direct loss gradient; their input states may still receive gradients if legal context for other supervised positions.
+
+### NumPy and Matplotlib: visualize causal and loss masks
+
+Here a length-three first sequence and length-two second sequence are padded. The figure shows the second sequence's permitted keys and target supervision. Padded query row can still read valid prefix keys; its output is ignored. We avoid fully masked rows in this simple batch. The first two queries cannot read future keys.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+T=3;causal=np.tril(np.ones((T,T),dtype=bool));valid=np.array([True,True,False])
+allowed=causal&valid[None,:];print('allowed matrix',allowed.astype(int).tolist())
+loss=np.array([[1.,2.,100.],[3.,100.,100.]])
+m=np.array([[True,True,False],[True,False,False]])
+print('token mean',loss[m].mean(),'mean of per-row means',np.mean([r[a].mean() for r,a in zip(loss,m)]))
+fig,ax=plt.subplots(1,2,figsize=(6,3),layout='constrained')
+ax[0].imshow(allowed,cmap='Greens',vmin=0,vmax=1);ax[0].set(title='Allowed context keys',xlabel='key',ylabel='query')
+ax[1].imshow(valid[None,:],cmap='Greens',vmin=0,vmax=1);ax[1].set(title='Scored targets',xlabel='position',yticks=[]);plt.show()
+```
+
+**Expected output (verified locally):**
+
+    allowed matrix [[1, 0, 0], [1, 1, 0], [1, 1, 0]]
+    token mean 2.0 mean of per-row means 2.25
+
+One mask is a query-by-key matrix; the other is a position vector. They can differ even when padding lengths coincide. For response-only supervision, prompt positions remain valid keys but receive ignored labels. A left-padded causal batch can contain entirely masked early query rows; handle the framework's behavior explicitly rather than propagating NaNs.
+
+### PyTorch CPU: native ignore index and future-token test
+
+This verifies a real forward/backward computation on an untrained small causal encoder block. The first fixture reproduces original uniform logits with two valid targets. Next we use explicit shifted/padded IDs, additive causal mask and key padding mask; we compare library CE against direct selected-token CE and verify future invariance. PyTorch is required, no downloads.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+import torch.nn.functional as F
+logits=torch.zeros(1,3,4,requires_grad=True);targets=torch.tensor([[1,2,-100]])
+l=F.cross_entropy(logits.reshape(-1,4),targets.reshape(-1),ignore_index=-100);l.backward()
+print('uniform CE',round(l.item(),6),'ignored gradient',logits.grad[0,2].tolist())
+torch.manual_seed(2);V,d=12,8
+X=torch.tensor([[2,5,7],[2,9,0]]);Y=torch.tensor([[5,7,3],[9,3,-100]])
+valid=X.ne(0);emb=nn.Embedding(V,d);pos=nn.Embedding(3,d);block=nn.TransformerEncoderLayer(d,2,16,dropout=0.,batch_first=True).eval();head=nn.Linear(d,V)
+causal=torch.triu(torch.ones(3,3,dtype=torch.bool),diagonal=1)
+def forward(x):return head(block(emb(x)+pos(torch.arange(3)),src_mask=causal,src_key_padding_mask=~valid))
+z=forward(X);loss=F.cross_entropy(z.reshape(-1,V),Y.reshape(-1),ignore_index=-100)
+explicit=F.cross_entropy(z[Y.ne(-100)],Y[Y.ne(-100)])
+print('logit shape',tuple(z.shape),'valid targets',int(Y.ne(-100).sum()),'loss agrees',torch.allclose(loss,explicit))
+loss.backward();print('finite embedding grad',bool(torch.isfinite(emb.weight.grad).all()))
+with torch.no_grad():
+    changed=X.clone();changed[0,2]=8;other=forward(changed)
+    print('earlier logits unchanged',torch.allclose(z[0,:2],other[0,:2],atol=1e-6))
+```
+
+**Expected output (verified locally):**
+
+    uniform CE 1.386294 ignored gradient [0.0, 0.0, 0.0, 0.0]
+    logit shape (2, 3, 12) valid targets 5 loss agrees True
+    finite embedding grad True
+    earlier logits unchanged True
+
+The uniform loss is $\log4$ and all ignored-position logit gradients are zero. A Boolean True in the `TransformerEncoderLayer` masks disallowed positions. The native loss and selected CE agree. Changing final input affects no earlier positions under the causal mask. This validates data/objective mechanics and actual autograd, not a trained language model. For a model API with internal target shift, pass labels per its contract rather than manually using this alignment.
+
+## 4. Pretraining pipeline and evaluation
+
+Collect permitted text, record source/version, filter or redact under governance, deduplicate before splitting, tokenize with a frozen documented vocabulary, construct batches and inspect alignment, train with causal or masked objective, evaluate on independent held-out documents and monitor source/domain slices. Log total valid tokens, loss sums, learning rate, gradient norms, throughput and checkpoint state. Save tokenizer and corpus version with weights. Validation loss can be inflated or deflated by inconsistent masking or tokenization; compare under a common scoring protocol. For multiple batches aggregate summed NLL and valid counts first, then exponentiate global mean for PPL. Avoid averaging per-batch perplexities. Downstream instruction or preference tuning and factuality evaluation are separate stages.
+
+## 5. Practice and solved answers
+
+**1. Shift:** tokens `(2,8,4,3)`. Inputs `(2,8,4)`, targets `(8,4,3)`. Position one predicts 4, reading 2 and 8. A model seeing position two input would see its answer, so causal restriction matters.
+
+**2. Mask:** losses `(0.4,1.2,99,0.8)`, mask `(1,1,0,1)`. Sum 2.4, count 3, mean 0.8. Appending ignored padding does not change it. Empty valid count is undefined; skip or explicitly reject.
+
+**3. Gradient:** uniform vocabulary size four, valid target index two and two valid targets total. Probability .25 each. Mean loss derivative vector `(0.125,0.125,-0.375,0.125)` for that position; ignored position gradient zero.
+
+**4. Debugging:** loss suddenly near zero because current token also target. Inspect decoded input/target pair, test manual shift or model's internal shift, and test earlier logits after perturbing later tokens. Do not diagnose only from tensor shape.
+
+**5. Validation:** batches have total NLL 6 and 4, counts 3 and 1. Overall NLL 2.5 and PPL $e^{2.5}\approx12.1825$. Unweighted batch mean would be three and is not the defined token mean.
+
+**Interview:** Can context tokens be ignored in loss? Yes, context and scoring masks differ. Why hold out documents rather than random overlapping windows? Shared text can leak predictions. Why use ignore index rather than special vocabulary token? It excludes targets from CE instead of making padding a target class. **Revision:** inspect shift, independent masks, denominators, document boundaries and source provenance before costly training.
+
+## References
+
+- [Hugging Face causal language modeling](https://huggingface.co/docs/transformers/tasks/language_modeling)
+- [PyTorch CrossEntropyLoss](https://docs.pytorch.org/docs/stable/generated/torch.nn.CrossEntropyLoss.html)
+- [Attention Is All You Need](https://arxiv.org/abs/1706.03762)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `nlp-generative-attention-and-pretraining-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Take a sequence with an end marker, remove its last token to form inputs and remove its first token to form targets. Align corresponding positions. Apply the causal attention mask before score normalization, compute target negative log probabilities, multiply by the loss mask, sum and divide by the valid-token count. Attention masks and loss masks solve different problems and should be tested separately.
+
+### Guided mathematical steps
+
+**Step 1.** For the four-token sequence, x is the input prefix and y its next-token targets; shift exactly once.
+
+$$x=(t_0,t_1,t_2),\quad y=(t_1,t_2,t_3)$$
+
+**Step 2.** ell_i are position losses, m_i validity indicators; normalize by the positive valid count.
+
+$$L=\frac{\sum_i m_i\ell_i}{\sum_i m_i}=\frac{1(1)+1(2)+0(100)}{1+1+0}=1.5$$
+
+### Solved numerical example
+
+For token IDs [2,5,7,3], inputs are [2,5,7] and targets [5,7,3]. If valid target losses are [1,2] and a padded loss is 100, mask [1,1,0] yields mean 1.5, not 103/3 and not 103.
+
+### Guided teaching lab
+
+Sequence [2,5,7,3] yields inputs [2,5,7], targets [5,7,3]. Loss values [1,2,100] with valid mask [1,1,0] contribute one plus two and denominator two, giving 1.5. The padded one hundred affects neither numerator nor denominator.
+
+### Assumptions
+
+The objective is causal next-token prediction and token boundaries are fixed. Loss masks are binary in the core calculation. There is at least one valid target.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+tokens = [2, 5, 7, 3]
+inputs = tokens[:-1]
+targets = tokens[1:]
+assert inputs == [2, 5, 7] and targets == [5, 7, 3]
+losses = [1.0, 2.0, 100.0]
+mask = [1, 1, 0]
+mean = sum((v * m for v, m in zip(losses, mask))) / sum(mask)
+assert mean == 1.5
+```
 
 ```python
 import numpy as np
@@ -65,66 +214,3 @@ mask=np.array([[1,1,0],[1,0,0]])
 np.testing.assert_allclose((loss*mask).sum()/mask.sum(),2.)
 assert mask.sum()==3
 ```
-
-## Professional library implementation
-PyTorch cross entropy can ignore selected labels. Flatten batch and time while preserving the vocabulary axis; this example supplies already aligned logits and targets.
-
-Optional framework example: requires the named package. Syntax is checked, but execution is not claimed unless the batch evidence explicitly records it. No pretrained weights are downloaded by this snippet.
-
-```python optional
-import torch
-logits=torch.zeros(1,3,4)
-targets=torch.tensor([[1,2,-100]])
-loss=torch.nn.functional.cross_entropy(logits.reshape(-1,4),targets.reshape(-1),ignore_index=-100)
-assert torch.allclose(loss,torch.log(torch.tensor(4.)))
-```
-
-## Output interpretation
-The target-shift assertion prevents an off-by-one objective. The weighted mean combines valid tokens across sequences rather than giving short and long sequences equal weight unintentionally.
-
-## Visualization
-```text
-raw documents -> tokenization / boundaries -> input-target shift -> causal model -> valid-token loss
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Inspect a decoded batch with target alignment before training. Track valid tokens, duplicate documents and data-source proportions. Hold out complete documents and record whether a model class shifts labels internally.
-
-## Assumptions
-The objective is causal next-token prediction and token boundaries are fixed. Loss masks are binary in the core calculation. There is at least one valid target.
-
-## Advantages
-Self-supervision obtains many training targets without manual class labels. Token-level objectives permit detailed diagnostics and comparable accounting within one tokenizer protocol.
-
-## Limitations
-Text continuation can learn harmful correlations and does not ensure task alignment or factual accuracy. Corpus contamination can invalidate evaluation.
-
-## Common mistakes
-Training to copy the current visible token, double shifting targets, confusing attention masks with ignored labels and averaging over padding can produce deceptively good or poorly scaled losses.
-
-## Comparison with alternatives
-Masked pretraining reconstructs selected corrupted positions. Supervised fine-tuning uses curated task responses. Preference optimization introduces comparative feedback beyond a plain next-token corpus objective.
-
-## Coding exercises
-Append one padded position with mask zero. Answer: the valid-token average must remain unchanged. Add this as an invariant test before introducing variable-length batches.
-
-## Mathematical exercises
-Two batches have summed losses 6 and 4 with valid counts 3 and 1. What is the combined mean? Answer: (6+4)/(3+1)=2.5, not the unweighted average of batch means, which is three.
-
-## Quiz with answer explanations
-Can a token be visible context while excluded from the loss? A: yes; B: no. Answer A. Context access and target scoring are distinct masks.
-
-## Real-world mini-project
-Build a local next-token batch constructor with padding and document boundaries. Deliver decoded alignment tables, causal-mask tests, zero-valid-target rejection and token-weighted validation loss. An optional tiny model may test the pipeline, with compute and data limitations stated.
-
-## Interview questions
-Why inspect decoded targets? Answer: tensors can have valid shapes while teaching the wrong shift. Why weight validation by tokens? Answer: the stated objective averages scored tokens rather than batches.
-
-## Revision summary
-Pretraining correctness starts with data boundaries, target alignment and separate context/loss masks. Token-count denominators and contamination controls determine what the loss means.
-
-## Further reading
-- [Transformers causal language modeling](https://huggingface.co/docs/transformers/tasks/language_modeling).
-- [PyTorch CrossEntropyLoss](https://docs.pytorch.org/docs/stable/generated/torch.nn.CrossEntropyLoss.html).

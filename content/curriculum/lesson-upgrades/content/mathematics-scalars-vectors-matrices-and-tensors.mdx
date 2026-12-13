@@ -1,0 +1,275 @@
+---
+id: mathematics-scalars-vectors-matrices-and-tensors
+title: "Scalars, vectors, matrices and tensors"
+status: published
+---
+
+Required lesson IDs: `mathematics-summation-notation`.
+
+# Scalars, vectors, matrices and tensors
+
+## 1. A number is not a batch of numbers
+
+A single temperature, a patient's vector of measurements, a spreadsheet of many patients and a batch of images can all be represented numerically. Their containers have different axes. If you train a network with predictions shaped as a column and targets shaped as a vector, subtraction can silently create a matrix of every possible pair instead of one error per patient. Learning to inspect shapes is therefore a mathematical and engineering skill, not just syntax.
+
+**Learning objectives:** distinguish scalar, vector, matrix and tensor order; annotate axes; calculate feature centering; derive broadcasting compatibility; detect shape bugs and memory costs. **Prerequisites:** summation notation and basic Python lists.
+
+## 2. Objects and their shapes
+
+A scalar is a single real value such as a learning rate $\eta=0.01$. A vector is an ordered sequence of values, for example a three-dimensional measurement $x=(5.1,3.5,1.4)^T$. The superscript $T$ denotes a column convention here. A matrix is a rectangular array; a data matrix $X\in\mathbb R^{n\times d}$ has $n$ observations and $d$ features. The symbol $X_{ij}$ refers to row $i$, column $j$. For mathematical examples indices begin at 1; Python uses zero.
+
+A tensor in array programming generalizes these containers to arbitrarily many axes. An order-three array $T_{ijk}$ might represent sample $i$, time step $j$, and feature $k$. In differential geometry the word tensor has additional transformation rules; here we mean the numerical array abstraction. The order is the number of axes, not the number of elements or the algebraic rank of a matrix.
+
+| Object | Example array shape | Number of axes | Data entries |
+| --- | --- | ---: | ---: |
+| Scalar | `()` | 0 | 1 |
+| Vector | `(4,)` | 1 | 4 |
+| Column matrix | `(4,1)` | 2 | 4 |
+| Feature table | `(150,4)` | 2 | 600 |
+| Sequence batch | `(32,20,8)` | 3 | 5120 |
+| Image batch (NHWC) | `(16,28,28,3)` | 4 | 37632 |
+
+A shape specifies axis lengths, not what those axes mean. `(16,3,28,28)` might be NCHW, with channels before height and width. The same counts do not imply interchangeable ordering. A vector `(d,)` in NumPy is not literally a two-dimensional row `(1,d)` or column `(d,1)`. Transposing a one-axis array leaves its shape unchanged; inserting a singleton axis changes it. `reshape` changes how entries are arranged into dimensions; `transpose` permutes axes. Blind reshaping an image can scramble semantic coordinates.
+
+## 3. Centering a data matrix by feature
+
+Place two sensors in columns and two observations in rows:
+
+$$
+X=\begin{bmatrix}1&10\\3&14\end{bmatrix}.
+$$
+
+Define $\mu_j=\frac1n\sum_{i=1}^n X_{ij}$, the mean of feature $j$. Here $n=2$ and $d=2$. Calculate separately:
+
+$$
+\mu_1=(1+3)/2=2,\qquad \mu_2=(10+14)/2=12.
+$$
+
+Define centered entries $Z_{ij}=X_{ij}-\mu_j$. The same feature mean is subtracted from every row:
+
+$$
+Z=\begin{bmatrix}1-2&10-12\\3-2&14-12\end{bmatrix}
+=\begin{bmatrix}-1&-2\\1&2\end{bmatrix}.
+$$
+
+Why must each centered column sum to zero in exact arithmetic? Substitute the definition and apply finite-sum linearity:
+
+$$
+\sum_i Z_{ij}=\sum_i X_{ij}-\sum_i\mu_j
+$$
+$$
+=\sum_i X_{ij}-n\mu_j
+$$
+$$
+=\sum_i X_{ij}-n\frac1n\sum_i X_{ij}=0.
+$$
+
+The result is a data matrix of unchanged shape. Centering preserves feature units and relative differences. It costs $O(nd)$ arithmetic for dense data. In a predictive pipeline estimate $\mu$ using training data only and reuse it for validation, test and future inference; test means need not be zero. Recomputing them on test data would change the learned transformation.
+
+## 4. Broadcasting, derived dimension by dimension
+
+NumPy broadcasting aligns axes starting from the right. Missing leading axes are treated as length one. Two aligned lengths are compatible if they are equal or at least one is 1. The output uses the non-singleton length (including zero when aligned with one). For positive lengths this is their maximum. This means a feature vector of shape `(d,)` acts as `(1,d)` when subtracted from `(n,d)`; it supplies one value per feature, reused across observations. No explicit copy of a broadcast operand is required, although the arithmetic result can be large.
+
+```text
+matrix     (n, d)     row0 [x00 x01 ...]
+mean       (1, d)     mean [ m0  m1 ...] repeats for each row
+result     (n, d)     Z[i,j] = X[i,j] - mean[j]
+
+column     (3, 1)     prediction per observation
+vector     (1, 3)     target treated as a row
+result     (3, 3)     every prediction versus every target -- WRONG for paired loss
+```
+
+For predictions $p=(1,2,3)^T$ represented as `(3,1)` and targets $y=(1,2,3)$ represented as `(3,)`, the result is
+
+$$
+p-y=\begin{bmatrix}0&-1&-2\\1&0&-1\\2&1&0\end{bmatrix}.
+$$
+
+The nine squares sum to 12, so a careless `.mean()` returns $12/9=4/3$ although predictions are perfect. The intended paired residual vector is $(0,0,0)$ and MSE is 0. Before subtracting, require both arrays to have matching intended shapes. `p[:,0]` removes the single feature axis explicitly; `p.ravel()` works for this particular scalar-output case, but flattening arbitrary multioutput predictions can hide an alignment bug. Never drop a batch dimension unintentionally with a general `squeeze()` call.
+
+## 5. Native Python: model the axes explicitly
+
+**Purpose and requirements.** Use only lists, loops and arithmetic for a nonempty rectangular numeric table.
+
+```python
+def center(rows):
+    if not rows or not rows[0]:
+        raise ValueError("nonempty matrix required")
+    n, d = len(rows), len(rows[0])
+    if any(len(row) != d for row in rows):
+        raise ValueError("ragged matrix")
+    means = [sum(row[j] for row in rows)/n for j in range(d)]
+    z = [[row[j]-means[j] for j in range(d)] for row in rows]
+    return means, z
+
+means, z = center([[1,10],[3,14]])
+print(means)
+print(z)
+```
+
+**Expected printed output**
+
+```text
+[2.0, 12.0]
+[[-1.0, -2.0], [1.0, 2.0]]
+```
+
+The inner sum fixes a feature and iterates through observations. The second comprehension reconstructs every row with the same feature means. Ragged lists are rejected instead of silently ignoring cells.
+
+## 6. NumPy: test the bug before any metric
+
+**Purpose and requirements.** Use NumPy to confirm the centered matrix and deliberately expose a legal but wrong broadcast.
+
+```python
+import numpy as np
+X = np.array([[1.,10.],[3.,14.]])
+mu = X.mean(axis=0, keepdims=True)
+Z = X-mu
+print("Shapes:", X.shape, mu.shape, Z.shape)
+print("Centered sums:", Z.sum(axis=0))
+p = np.array([[1.],[2.],[3.]])
+y = np.array([1.,2.,3.])
+wrong = p-y
+right = p[:,0]-y
+print("Wrong:", wrong.shape, f"{np.mean(wrong**2):.4f}")
+print("Right:", right.shape, np.mean(right**2))
+```
+
+**Expected printed output**
+
+```text
+Shapes: (2, 2) (1, 2) (2, 2)
+Centered sums: [0. 0.]
+Wrong: (3, 3) 1.3333
+Right: (3,) 0.0
+```
+
+`keepdims` retains the reduced axis at length one. The wrong residual matrix includes off-diagonal comparisons. Fix the single-output axis explicitly before reducing. Try changing the target to `[1.,2.,4.]` and predict the intended MSE of 1/3.
+
+In the accompanying registered broadcasting experiment, change the array dimensions and predict whether the aligned dimensions are compatible. Compare cases with singleton dimensions and a mismatched non-singleton pair. A green compatible result says only that arithmetic is defined; it does not establish that the semantics are correct.
+
+## 7. Professional preprocessing on real data
+
+**Purpose and requirements.** Center the measured Iris features with a train-only fitted transformer.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+X = load_iris().data
+train, test = train_test_split(X, test_size=.2, random_state=7)
+scaler = StandardScaler(with_std=False).fit(train)
+train_z = scaler.transform(train)
+test_z = scaler.transform(test)
+print("Shapes:", train_z.shape, test_z.shape)
+print("Training means near zero:", np.allclose(train_z.mean(axis=0), 0))
+print("Training mean reused:", np.allclose(test_z, test-train.mean(axis=0)))
+```
+
+**Expected printed output**
+
+```text
+Shapes: (120, 4) (30, 4)
+Training means near zero: True
+Training mean reused: True
+```
+
+This demonstrates leakage-safe transformation, not a predictive performance study. `with_std=False` disables scaling. Reuse the fitted object, and never call `fit_transform` on the test set.
+
+Notice the training set's centered means are approximately zero, but the test means are not required to be zero. The all-row centering example in the original source is a valid descriptive calculation, not a predictive evaluation. For an actual ML workflow, a scikit-learn pipeline fits preprocessing within each training fold. Column labels and feature units should be carried alongside tensors, because shapes alone do not reveal units or column order. Typed arrays are more efficient than heterogeneous lists for vectorized arithmetic, while labeled DataFrames are useful for schema checks.
+
+## 8. Exercises with solutions
+
+**1. Memory estimate.** How many float64 entries and bytes are in `(10,20,3)`? Hint: multiply axis lengths. Solution: $10\cdot20\cdot3=600$ entries, each 8 bytes, so 4800 data bytes excluding metadata. A `(100000,1)` minus `(100000,)` would yield $10^{10}$ entries, about 80 GB at float64, illustrating why the residual bug may exhaust memory.
+
+**2. Broadcast shapes.** Are `(4,3)` and `(3,)` compatible? Yes: pad the second to `(1,3)`, then align equal or singleton dimensions, yielding `(4,3)`. Are `(4,3)` and `(4,)` compatible? No: 3 and 4 differ and neither is 1. If adding a per-row offset, use `(4,1)` instead.
+
+**3. Center one row.** Use `X.mean(axis=0, keepdims=True)` on a `(1,d)` matrix. Solution: output shape `(1,d)` and equals the only row; subtraction gives one all-zero row. On a multirow matrix the retained dimension ensures broadcasting along observations. Do not confuse this with standardization, which also divides by a scale.
+
+**4. Debugging.** A batch of one image suddenly becomes `(28,28,3)` from `(1,28,28,3)` after `squeeze`. Solution: the batch axis was lost. Keep it or use `np.squeeze(arr, axis=...)` only for a specifically intended singleton axis. A model expecting four axes may reject the squeezed array or interpret it incorrectly.
+
+**5. Application.** A model stores a four-feature mean vector for training. Test data has the same shape but reversed feature order. Solution: the subtraction is legal but wrong because features no longer align. Reorder columns according to the training feature names before transforming; reject unexpected or missing columns.
+
+**6. Interview.** Why is a vector of length four not a fourth-order tensor? Order counts axes, and the vector has one. Matrix rank counts independent row or column directions; it is a separate concept. Can broadcasting save memory? It can avoid repeating operands but not necessarily the large output array.
+
+## 9. Revision
+
+Name each axis and write input and output shapes before arithmetic. Treat paired errors as pairs, not all combinations. Center features using their training means. Use `keepdims` or an explicit singleton axis when alignment is intentional. Inspect dtype and memory as well as shape.
+
+
+## Further reading
+
+- [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html)
+- [NumPy array manipulation](https://numpy.org/doc/stable/reference/routines.array-manipulation.html)
+- [StandardScaler](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.StandardScaler.html)
+- [Original curriculum lesson](https://raw.githubusercontent.com/cparv3716-creator/ml-engineer-academy/main/content/curriculum/lessons/mathematics/mathematics-scalars-vectors-matrices-and-tensors.mdx)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mathematics-scalars-vectors-matrices-and-tensors-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Start with two rows $(1,10)$ and $(3,14)$. Compute each column mean: $(1+3)/2=2$ and $(10+14)/2=12$. Subtract the same two-component mean from every row to obtain $(-1,-2)$ and $(1,2)$. Each centered column sums to zero because subtracting its mean once per row subtracts exactly its original column sum. A mean vector of shape `(2,)` aligns with the feature axis of `(2,2)`.
+
+### Guided mathematical steps
+
+**Step 1.** X has two observation rows and two feature columns in this fixture.
+
+$$X=\begin{bmatrix}1&10\\3&14\end{bmatrix},\quad X\in\mathbb R^{2\times2}$$
+
+**Step 2.** mu lists the feature means across observations.
+
+$$\mu=( (1+3)/2,(10+14)/2 )=(2,12)$$
+
+**Step 3.** Center entry i,j by its feature j mean; Z is the centered matrix.
+
+$$Z_{ij}=X_{ij}-\mu_j$$
+
+**Step 4.** Compute every entry and check zero sums per feature.
+
+$$Z=\begin{bmatrix}-1&-2\\1&2\end{bmatrix},\quad\sum_iZ_{ij}=0$$
+
+### Solved numerical example
+
+Predictions of shape `(3,1)` subtracted from targets of shape `(3,)` broadcast to `(3,3)`. The result contains all nine pairwise differences, not three paired residuals. Reshaping both to `(3,)` produces exactly three errors.
+
+### Guided teaching lab
+
+Rows [1,10] and [3,14] have column means [2,12]. Subtracting gives [-1,-2] and [1,2], whose column sums vanish. Prediction column [1,2,3] minus target vector [1,2,3] forms a (3,3) table; only its diagonal is the intended three matched zero residuals.
+
+### Assumptions
+
+Each row describes the same feature schema. The descriptive centering example uses all rows; a predictive pipeline must fit its means only on training rows.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+X = np.array([[1., 10.], [3., 14.]])
+Z = X - X.mean(axis=0)
+np.testing.assert_allclose(Z, [[-1., -2.], [1., 2.]])
+np.testing.assert_allclose(Z.sum(axis=0), [0., 0.])
+p = np.array([[1.], [2.], [3.]])
+y = np.array([1., 2., 3.])
+assert (p-y).shape == (3, 3)
+assert (p.ravel()-y).shape == (3,)
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import StandardScaler
+X = load_iris().data
+Z = StandardScaler(with_std=False).fit_transform(X)
+np.testing.assert_allclose(Z.mean(axis=0), np.zeros(4), atol=1e-12)
+assert Z.shape == X.shape
+```

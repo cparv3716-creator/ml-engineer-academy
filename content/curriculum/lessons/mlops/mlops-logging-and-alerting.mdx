@@ -1,49 +1,237 @@
 ---
 id: mlops-logging-and-alerting
-title: "Logging and alerting: signals that lead to a useful response"
+title: "Logging and alerting"
 status: published
 ---
 
-# Logging and alerting: signals that lead to a useful response
-
-## Introduction
-Operational logs describe events; metrics summarize behavior; alerts request a response to a defined condition. A useful ML alert identifies an owner and action rather than merely announcing that some number changed.
-
-## Learning objectives
-- `mlops-logging-and-alerting-apply`: calculate an error-rate window, separate missing observations from success and write an actionable alert policy.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `python-logging`, `mlops-model-monitoring-data-drift-and-concept-drift`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Logging and alerting
 
-## Why the concept exists
-A deployed predictor can fail silently, return stale results or degrade under load. Human attention is limited, so monitoring should prioritize conditions where timely investigation changes outcomes.
+## An alert should lead to an action
 
-## Real-world motivation
-An inference service may return HTTP success while producing invalid empty predictions. Alerting only on process uptime misses that contract failure; logging raw requests to compensate can expose sensitive data.
+A prediction endpoint returns HTTP 200 but produces empty scores for some valid requests. Uptime alone says it is healthy. Meanwhile a dashboard showing 100,000 log lines is not useful to the engineer who needs to locate the failure. Observability uses logs (individual events), metrics (aggregated quantities) and traces (relationships/timing across a request). An alert is a notification triggered by a condition that has an owner and response. It is not simply a graph that changed.
 
-## Intuitive explanation
-A smoke alarm should say where the problem is and what to inspect. A dashboard is a view of measurements; an alert is an operational commitment to respond.
+Learn to define service-level indicators and objectives, compute error rates and burn ratios, handle missing telemetry, design sustained alerts, and generate structured privacy-conscious logs. The prerequisites are Python logging and monitoring concepts; all labs use supplied synthetic observations, not live traffic or a notification service.
 
-## Detailed theory
-Define service-level indicators such as valid-request success, latency and freshness, then objectives and observation windows. Denominators should count the relevant attempts, with explicit treatment of client-invalid requests and missing telemetry. Error-budget burn compares failure consumption with an allowed rate, but short and long windows serve different purposes. Alert labels should include service/model/schema revisions and a runbook link without high-cardinality raw payloads. Deduplicate correlated alerts and route by ownership. Label-based model-quality alerts need maturity and sample-size criteria. Suppression during maintenance must be explicit and expire; silence should not be mistaken for healthy telemetry.
+## What to record and why
 
-## Mathematical formulation
-Window error rate is $e=F/N$ for F eligible failures among N eligible attempts. With target success S, allowed failure rate is $1-S$ and a simple burn ratio is $e/(1-S)$ when the denominator is positive.
+| Signal | Example | Use |
+|---|---|---|
+| Log | Model v1 rejected schema; reason code | Debug an individual class of failure |
+| Metric | Valid-request failures / eligible attempts | Track reliability across a window |
+| Trace | Feature fetch 12 ms, prediction 6 ms | Locate latency bottleneck |
+| Label-based metric | Mature recall with coverage and counts | Detect task-quality change, often delayed |
+| Alert | Candidate failure rate high for sustained windows | Route to owner with first action |
 
-## Explanation of every symbol
-N is observed eligible traffic count, F failure count, S the target success fraction and e observed error fraction. Missing telemetry or N=0 requires a separate no-data state. These are operational metrics, not model accuracy.
+A **service-level indicator** (SLI) is a measurable ratio or quantity, such as the fraction of eligible requests successfully returning a valid prediction within a deadline. A **service-level objective** (SLO) is a target for that indicator over a defined period. An error budget is the amount of failure permitted by the objective. An SLA is a separate contractual commitment if applicable. Define eligibility, successful outcome, time window, missing telemetry and exclusions before computing any rate. An invalid client request might be excluded from an internal valid-request success SLI but separately counted; a model returning malformed output to a valid request counts as a failure even with HTTP 200. Do not change denominators to make the service appear healthier.
 
-## Step-by-step derivation
+```text
+request -> validate -> feature lookup -> model -> response
+    |          |           |             |         |
+    +----------+-----------+-------------+---------+
+              structured events + trace spans
+                          |
+         aggregate eligible counts/latency by time + version
+                          |
+               SLO and alert rule (or no-data state)
+                          |
+             deduplicate -> owner -> runbook -> verify recovery
+```
+
+Record time, service/model/schema version, safe reason code, outcome and a correlation ID where justified. Avoid raw features, prompts, credentials, personally identifying data or entire exception payloads unless explicitly authorized and protected. Use low-cardinality labels for metrics (version, status class, region) rather than every user/request ID; high-cardinality series can become expensive and leak information. Request-level correlation may belong in restricted logs/traces with appropriate sampling and retention. Redact at the boundary; do not rely on an alert viewer to hide a leaked secret.
+
+## Mathematics: error rate and error-budget burn
+
+Let $N$ be eligible observed attempts, $F$ failures among them, and $S$ the target success fraction. For positive $N$ and $0\leq F\leq N$,
+
+$$
+e=F/N,\qquad s_{observed}=1-e.
+$$
+
+If $0\leq S<1$ (the target allows a positive failure fraction), allowed error fraction is $a=1-S$, and the simple burn ratio is
+
+$$
+B=\frac{e}{a}=\frac{F/N}{1-S}.
+$$
+
+For $F=5,N=100,S=0.99$, observed error $e=0.05$ and allowed $a=0.01$. Substitute: $B=0.05/0.01=5$. This rate is five times the allowed error fraction; if sustained under a matching traffic/budget model, it consumes the budget faster than planned. It does not automatically say the full monthly budget is gone. With a 99% success objective over 10,000 eligible attempts, the allowable count is 100 failures; 5 failures consume 5% of that hypothetical count. Real rolling/time-based objectives and traffic variation require the correct policy. For zero allowed error (S=1), burn division is undefined; evaluate failure count directly. For $N=0$, report no data or no traffic, not 100% measured success.
+
+### Aggregation trap
+
+Window A has 1 failure / 10 attempts (10%). Window B has 9 / 990 (approximately 0.91%). Averaging the two percentages yields roughly 5.45%, which weights small and large windows equally. The aggregate across requests is $(1+9)/(10+990)=10/1000=1\%$. Sum numerators and denominators before dividing when the SLI is request-weighted. If a time-weighted SLI is intended, define it explicitly instead.
+
+## Python: a sustained condition with no-data handling
+
+Use a teaching policy: at least 20 eligible attempts in a complete observation window, strict error threshold above 2%, and three consecutive bad windows to page. Zero or incomplete telemetry resets this simplified sustained condition and triggers a separate telemetry investigation state, not a healthy state. Real multi-window burn alerts use more carefully designed time intervals, traffic and SLOs.
+
+```python
+def window_state(failures, attempts, complete, minimum=20):
+    if complete is not True:
+        return 'telemetry-missing'
+    if type(failures) is not int or type(attempts) is not int or not 0 <= failures <= attempts:
+        raise ValueError('invalid counts')
+    if attempts == 0:
+        return 'no-traffic'
+    if attempts < minimum:
+        return 'insufficient-data'
+    return 'bad' if failures / attempts > .02 else 'ok'
+
+windows = [(5,100,True), (4,100,True), (0,0,False),
+           (3,100,True), (4,100,True), (5,100,True), (1,100,True)]
+streak = 0
+for index, row in enumerate(windows, 1):
+    state = window_state(*row)
+    streak = streak + 1 if state == 'bad' else 0
+    print(index, state, 'PAGE' if streak == 3 else '-')
+print('Zero traffic:', window_state(0,0,True))
+```
+
+**Expected output:**
+
+```text
+1 bad -
+2 bad -
+3 telemetry-missing -
+4 bad -
+5 bad -
+6 bad PAGE
+7 ok -
+Zero traffic: no-traffic
+```
+
+Validate integer counts before division. Complete windows with zero traffic are explicitly distinct from missing telemetry. The streak counts consecutive bad observations and pages only at the transition to three, avoiding repeated notifications within one streak in this simulation. A real alert system needs durable state/deduplication and a separate missing-telemetry policy (a monitoring gap may itself require immediate action). An ok window does not prove the incident is resolved; use a documented recovery rule. Try a window of exactly 2/100: the strict above-2% rule marks it ok, so threshold equality is intentional.
+
+## NumPy and visualization: rates and gaps
+
+Represent missing telemetry as NaN for visualization, not zero. A NaN gap breaks the line, making it visibly unknown. Plot the supplied complete windows and illustrative threshold. Compare actual aggregate rate with the simple average of window rates from the aggregation trap.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+attempts = np.array([10, 990])
+failures = np.array([1, 9])
+print(f'Request-weighted rate: {100 * failures.sum()/attempts.sum():.2f}%')
+print(f'Unweighted window mean: {100 * (failures/attempts).mean():.2f}%')
+rate = np.array([5,4,np.nan,3,4,5,1], dtype=float)
+fig, ax = plt.subplots(figsize=(6.5, 3.7))
+ax.plot(np.arange(1, 8), rate, 'o-', label='Observed error rate')
+ax.axhline(2, linestyle='--', label='Illustrative threshold')
+ax.axvspan(2.8, 3.2, alpha=.15, label='Telemetry missing')
+ax.scatter([6], [5], marker='x', s=90, label='Sustained page')
+ax.set(xlabel='Window number', ylabel='Failure rate (%)', ylim=(0,6), title='Supplied window observations')
+ax.legend(fontsize=8)
+plt.tight_layout()
+plt.show()
+```
+
+**Expected output:**
+
+```text
+Request-weighted rate: 1.00%
+Unweighted window mean: 5.45%
+```
+
+Array division calculates per-window rates; sum counts for the aggregate. The missing third point has no observed rate, so the figure does not draw it at zero. Windows 4–6 form the three consecutive bad windows; the page marker is on window 6. This visualization is based on supplied counts, not real telemetry.
+
+## Standard-library logging: a structured event
+
+Python logging provides levels and configurable handlers. The following creates a dedicated logger with a stdout handler for a synthetic alert event. Use a stable JSON schema and allowlisted fields; do not log raw request data. This cell sends no real notification and contains no credentials or live identifiers.
+
+```python
+import json
+import logging
+import sys
+
+logger = logging.getLogger('academy-alert-fixture')
+logger.handlers.clear()
+logger.propagate = False
+logger.setLevel(logging.WARNING)
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(logging.Formatter('%(levelname)s %(message)s'))
+logger.addHandler(handler)
+event = {'kind':'prediction_error_rate', 'model':'toy-v1', 'schema':'v1',
+         'failures':5, 'attempts':100, 'owner':'inference-team',
+         'action':'inspect schema and dependency errors'}
+logger.warning(json.dumps(event, sort_keys=True, allow_nan=False))
+logger.removeHandler(handler)
+handler.close()
+```
+
+**Expected output:**
+
+```text
+WARNING {"action": "inspect schema and dependency errors", "attempts": 100, "failures": 5, "kind": "prediction_error_rate", "model": "toy-v1", "owner": "inference-team", "schema": "v1"}
+```
+
+`getLogger` obtains a named logger; `propagate=False` prevents duplicate records through parent handlers in this controlled fixture. The handler targets stdout so the example is deterministic. JSON serialization provides a parseable payload with a fixed reason and counts, not a full observability integration. In production include real timestamp/window, version, service, severity and secure runbook reference, while redacting sensitive fields. Do not clear handlers of shared production loggers; this dedicated example controls its own handler lifecycle. Configure transport, retention and access separately.
+
+## Practical alert design and runbook
+
+Define the condition, window duration, denominator, evidence minimum, severity, ownership and escalation. A page should require timely action; slower trend investigation can be a ticket/dashboard. Deduplicate by service, model version and condition rather than each request. Suppress known maintenance only through a scoped, expiring rule with recorded owner. A silence does not establish health. Use telemetry completeness monitors and explicit no-traffic expectations. A service-level alert can route to on-call engineering; mature-quality regressions may need the model/data owner and domain specialist. Investigate error categories and versions first; compare candidate vs incumbent, schema/pipeline changes, dependency availability and resource saturation. Apply approved rollback/fallback if necessary, then verify actual recovery across replicas and record incident timeline. Never page on every drift p-value or expose raw user data to compensate for poor diagnostics.
+
+## Practice and solutions
+
+**1. Numerical.** Two failures in 200 requests, objective 99.5% success. Error 2/200=0.01, allowed 0.005, burn 2. It is twice the allowed fraction, not necessarily 200% of the full period budget consumed.
+
+**2. Debug.** Monitoring stops sending metrics after a deployment and a dashboard fills missing values with zero. Solution: label missing telemetry, alert on absence relative to expected collection and cross-check independent request logs/health checks. Do not declare service success without observations.
+
+**3. Coding.** Extend the sustained rule to require four consecutive bad windows. Solution: replace `streak == 3` with `streak == 4`; supplied streaks have maximum 3 so no page. Add one complete bad window after window 6 to trigger page at the fourth consecutive bad window. Retain separate missing/insufficient states; changing the count alone is not a real SLO policy design.
+
+**4. Applied.** A quality alert shows recall 0.6 after one day, but labels mature after 30 days. Solution: report mature-case recall, actual positive denominator, label coverage and cohort/time definition; do not mix immature rows as negatives. Inspect selective observation. Keep service/schema alerts independent; they can act sooner.
+
+**5. Interview.** Why not put user IDs in metric tags? Every unique value may create a new time series, increasing cost and making aggregate metrics noisy; it also risks privacy. Use low-cardinality labels and restricted correlated logs/traces only when justified, with access/retention controls.
+
+## Mini-project and revision
+
+Create 12 synthetic windows containing valid successes, model errors, client-invalid requests, a missing window and zero traffic. Define eligibility; compute per-window and aggregate request-weighted error, burn and completeness. Implement a sustained alert state with deduplication, generate safe structured events and plot gaps. Supply a runbook with owner, first diagnostic, rollback/fallback conditions and recovery check. Test all states locally; notification routing remains unimplemented unless actually configured. Logs describe events, metrics aggregate, traces locate stages, and alerts request action. Trustworthy counts, missing-data states and owner-driven response matter more than arbitrary thresholds.
+
+- [Google SRE monitoring distributed systems](https://sre.google/sre-book/monitoring-distributed-systems/)
+- [Google SRE alerting on SLOs](https://sre.google/workbook/alerting-on-slos/)
+- [Python logging](https://docs.python.org/3/library/logging.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-logging-and-alerting-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Specify which requests belong in the denominator and which outcomes violate the contract. Aggregate over a defined time window, verify telemetry completeness and compute the rate. Compare with a policy that includes minimum evidence and persistence. Route an alert with recent versions, example error categories and a concrete first investigation step.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** F is failures and N eligible attempts in the stated window, with N positive.
+
+$$r=F/N=5/100=0.05$$
+
+**Step 2.** A 99% success objective leaves a 1% allowed error fraction.
+
+$$e_{\mathrm{allowed}}=1-0.99=0.01$$
+
+**Step 3.** This simplified ratio compares observed and allowed error fractions; windowing and sampling policies remain required.
+
+$$\mathrm{burn}=r/e_{\mathrm{allowed}}=0.05/0.01=5$$
+
+### Solved numerical example
+
 Five failures among one hundred eligible requests give 5% error. Against a 99% success objective, the allowed error rate is 1%, so the simplified burn ratio is five. Zero observed requests is no-data, not a measured 100% success window.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Guided teaching lab
+
+Five failures among a hundred eligible requests give 5%. A 99% success objective permits 1% error, so simplified burn is five. The example’s alert threshold is a separate 2% rule with minimum twenty requests. Zero attempts returns insufficient-data rather than ok.
+
+### Assumptions
+
+Telemetry is sufficiently complete and failure definitions match the service contract. Thresholds here are teaching policies, not universal SLO recommendations.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def error_state(failures,total,minimum=20):
@@ -56,18 +244,13 @@ assert error_state(1,100)=='ok'
 assert abs((5/100)/(1-.99)-5)<1e-12
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
 import numpy as np
-failed=np.array([False]*95+[True]*5)
-assert failed.mean()==.05
-window_counts=np.array([100,0,50]); assert (window_counts==0).tolist()==[False,True,False]
+failed = np.array([False] * 95 + [True] * 5)
+assert failed.mean() == 0.05
+window_counts = np.array([100, 0, 50])
+assert (window_counts == 0).tolist() == [False, True, False]
 ```
-
-## Professional library implementation
-Python logging can emit a structured event serialized as JSON. Real alert routing belongs to the chosen monitoring platform and is not configured here.
 
 ```python
 import json
@@ -76,53 +259,3 @@ encoded=json.dumps(event,allow_nan=False)
 assert json.loads(encoded)["attempts"]==100
 assert "features" not in event and "credentials" not in event
 ```
-
-## Output interpretation
-The policy distinguishes alert, healthy observed rate and insufficient data. The JSON event demonstrates useful context without raw features; it does not send a real notification.
-
-## Visualization
-```text
-validated telemetry -> windows + denominators -> actionable condition -> owner + runbook -> response -> reviewed resolution
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Test alerts with fixtures, assign an owner and record response outcomes. Separate paging from informational dashboards and review noisy rules after incidents.
-
-## Assumptions
-Telemetry is sufficiently complete and failure definitions match the service contract. Thresholds here are teaching policies, not universal SLO recommendations.
-
-## Advantages
-Actionable alerts shorten diagnosis and make operational objectives explicit. No-data handling prevents false reassurance.
-
-## Limitations
-Thresholds can miss slow failures or produce noise. Delayed labels limit immediate model-quality visibility.
-
-## Common mistakes
-Treating no traffic as success, paging on every feature p-value, logging secrets and creating alerts without owners or runbooks waste attention and obscure failures.
-
-## Comparison with alternatives
-Logs explain individual events, metrics summarize populations and traces connect stages. Alerts use selected signals to request action rather than replacing those evidence sources.
-
-## Coding exercises
-Add a sustained-condition rule over three windows. Answer: require the chosen condition across explicit windows and preserve a separate missing-window state instead of filling missing values with zero.
-
-## Mathematical exercises
-For two failures in 200 attempts against allowed rate 0.5%, what is burn? Answer: observed rate is 1%, so burn ratio is two.
-
-## Quiz with answer explanations
-Does an empty telemetry window prove there were no failures? A: yes; B: no. Answer B. The service may have no traffic or telemetry may be missing; investigate separately.
-
-## Real-world mini-project
-Build a local alert evaluator over synthetic timestamped request outcomes. Deliver denominator policy, no-data tests, sustained-window logic and a runbook. Label notification delivery as unimplemented unless actually configured and tested.
-
-## Interview questions
-Why minimum sample counts? Answer: tiny windows can produce unstable rates. Why an action field? Answer: an alert should guide a useful response, not merely report a number.
-
-## Revision summary
-Alerts need trustworthy denominators, explicit no-data states and an owner with a response. Distinguish operational health from predictive quality.
-
-## Further reading
-- [Google SRE monitoring](https://sre.google/sre-book/monitoring-distributed-systems/).
-- [Python logging](https://docs.python.org/3/library/logging.html).

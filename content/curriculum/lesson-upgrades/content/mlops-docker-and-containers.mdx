@@ -1,0 +1,240 @@
+---
+id: mlops-docker-and-containers
+title: "Docker and containers"
+status: published
+---
+
+Required lesson IDs: `development-terminal-and-command-line`, `python-modules-and-packages`.
+
+# Docker and containers
+
+## Why a container helps ML engineers
+
+You trained a predictor on a laptop with Python and several packages. Another developer runs the same code, but a compiled dependency is absent and the model file was produced by an incompatible library version. The code repository alone does not specify every part of its runtime. A container image packages a filesystem, runtime metadata and application dependencies. A container is a running instance of an image, with its own process/filesystem view and an ordinarily ephemeral writable layer. Containers share a host kernel (often through a VM on desktop platforms); a virtual machine has a different guest kernel boundary.
+
+The goal is reproducible packaging of trusted inference code, not magical portability or arbitrary hostile-code isolation. This lesson assumes basic terminal usage and Python packages. You will read a Dockerfile, reason about layers and build context, run a deterministic prediction program, and learn native build/run/diagnosis commands. Docker itself is an optional external requirement; no engine build or container execution is claimed by this lesson's local evidence.
+
+## Image, container, registry, volume and runtime
+
+| Term | What it means | Example |
+|---|---|---|
+| Image | Read-only layered content plus execution configuration | A Python runtime and approved app/model |
+| Container | A runtime instance with a writable layer, process and limits | One inference worker |
+| Registry | Storage/distribution of images | An approved private image repository |
+| Tag | Human-readable movable name | `academy-predict:v1` |
+| Digest | Content-addressed identity | `sha256:` followed by a real digest |
+| Volume/mount | Explicit storage connected at runtime | Approved read-only model directory |
+
+A tag can point to different images at different times. Record the resolved image digest and platform, along with source commit, dependency resolution and model digest. A successful build does not prove the application can start, load a model or satisfy its service contract. An image also does not guarantee the same host drivers or CPU/GPU features.
+
+```text
+build context                     build steps/layers
+ app.py  ----------------------> base Python image
+ Dockerfile                     + create user
+ .dockerignore                  + copy approved app/model
+                                + install reviewed dependencies (if any)
+                                         |
+                                   image + digest
+                                  /              \
+                            container A        container B
+                            writable layer    writable layer
+                                  |                |
+                          optional approved persistent volume
+                          (separate from disposable containers)
+```
+
+Layers describe filesystem changes and metadata. Docker can reuse cached layers when their inputs and prior state permit it. Copying frequently changed source before a dependency-install step can invalidate a costly cache; copy a reviewed lock file and install dependencies first when appropriate, then copy code. Keep secrets out of the context and layers. Deleting a copied secret in a later layer does not guarantee that earlier content becomes inaccessible. Use runtime secret injection or the build system's dedicated secret mechanisms, not committed credentials, ordinary build args or `ENV` instructions containing secrets.
+
+## Context size: a meaningful quantitative example
+
+Build context is the set of files available to the builder, not just files the Dockerfile eventually copies. Suppose the project contains a 1,000-byte app, 100-byte requirements file and 1,000,000,000-byte training archive. Use decimal bytes consistently. Total logical file size is $S=1000+100+1000000000=1000001100$ bytes. Only the app and requirements are needed, so $S_{kept}=1100$ bytes. Removed fraction is
+
+$$
+f=\frac{S-S_{kept}}{S}=\frac{1000000000}{1000001100}\approx0.9999989.
+$$
+
+That is about 99.99989% of the logical bytes excluded. Actual transfer compression, caching and build engine behavior can differ; this is a file inventory calculation, not measured network savings. Minimizing context also limits accidental exposure. `.dockerignore` filters the context; a narrow `COPY` then chooses runtime content. The two serve different purposes.
+
+## Native Python lab: inspect a proposed context
+
+The helper below is deliberately not a full Docker ignore-pattern engine. It evaluates a narrow allowlist of known files in a hypothetical learner project. A real build uses an actual `.dockerignore` plus reviewed copy instructions. No Docker dependency is required to run this Python cell.
+
+```python
+files = {'app.py': 1000, 'requirements.txt': 100,
+         'data/train.parquet': 1_000_000_000, '.env': 20, '.venv/cache': 500}
+allowed = {'app.py', 'requirements.txt'}
+kept = {name: size for name, size in files.items() if name in allowed}
+removed = set(files) - set(kept)
+print('Kept:', sorted(kept))
+print('Excluded:', sorted(removed))
+print('Kept logical bytes:', sum(kept.values()))
+print('Total logical bytes:', sum(files.values()))
+```
+
+**Expected output:**
+
+```text
+Kept: ['app.py', 'requirements.txt']
+Excluded: ['.env', '.venv/cache', 'data/train.parquet']
+Kept logical bytes: 1100
+Total logical bytes: 1000001620
+```
+
+The explicit allowlist is safer for this small fixture than accepting every file and guessing which names are sensitive. The inventory includes two additional illustrative files beyond the worked arithmetic, giving the new total. No real directory is read or sent to a builder. In a real project inspect symlinks and generated files as well; `.dockerignore` syntax and evaluation order matter. Do not claim this Python helper faithfully implements Docker's pattern rules.
+
+## Complete native packaging lab: a deterministic CLI
+
+Start in a **new learner-owned directory**, not the academy repository. Create `app.py` with the exact source below. It is a tiny local prediction CLI requiring only Python's standard library. It parses a finite numeric argument and produces machine-readable JSON; no model training, network or private data is used. When running the Python fence directly, its default argument is 3; the same code can be saved as a script and passed a different argument. In native Python, use Python 3.12 or newer. The local author execution exercises the default path; Docker-specific invocations remain unverified.
+
+```python
+import argparse
+import json
+from math import isfinite
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Synthetic prediction')
+    parser.add_argument('x', nargs='?', type=float, default=3.)
+    args = parser.parse_args()
+    if not isfinite(args.x) or not isfinite(2 * args.x + 1):
+        parser.error('finite input and output required')
+    print(json.dumps({'model_version': 'toy-v1', 'prediction': 2 * args.x + 1},
+                     allow_nan=False, sort_keys=True))
+
+if __name__ == '__main__':
+    main()
+```
+
+**Expected output:**
+
+```text
+{"model_version": "toy-v1", "prediction": 7.0}
+```
+
+`argparse` interprets a missing positional argument as the default, and converts a provided value to float. The finite check prevents invalid numeric JSON. `main` is the explicit entry point; importing the module does not run the CLI. This is not an HTTP server and does not prove container isolation. Run `python app.py 4` locally; the mathematical prediction is 9.0. `python app.py nan` should exit with a nonzero usage error, not emit an invalid score. The native container commands below exercise those same behaviors.
+
+Create the following `.dockerignore` in the same directory. The extensionless filename begins with a dot.
+
+```text
+.env
+.env.*
+.git
+.venv
+__pycache__
+*.pyc
+data/
+*.joblib
+*.pkl
+```
+
+This specific CLI needs no fitted artifact; excluding executable-style model files is deliberate. A production inference image should copy only its explicitly approved immutable model files and verify provenance rather than indiscriminately include every model. Keep the learner directory minimal so the context has no other unrelated content.
+
+Create `Dockerfile` (no file extension):
+
+```dockerfile
+FROM python:3.12-slim
+WORKDIR /app
+RUN groupadd --gid 10001 learner && useradd --create-home --uid 10001 --gid 10001 learner
+COPY app.py /app/app.py
+USER 10001:10001
+ENTRYPOINT ["python", "/app/app.py"]
+CMD ["3"]
+```
+
+`FROM` chooses a base image. The tag here is convenient for learning, not immutable. Before a real release resolve a reviewed digest for the selected platform and record it. `WORKDIR` fixes the working directory. `RUN` executes at build time to create an explicit nonroot user and group. `COPY` adds only the approved app; it remains readable by that user. `USER` makes the process run as UID/GID 10001. `ENTRYPOINT` fixes the executable and `CMD` supplies default arguments; a `docker run` argument replaces the default. The exec-array syntax avoids an unnecessary shell. The app writes only stdout, so it is suitable for testing with a read-only root filesystem.
+
+In a native terminal with Docker installed and a reachable trusted registry, run the commands in the following block. They are **unexecuted Docker guidance** here. Initial build may download the base image. Do not use the academy repository as context.
+
+```bash
+docker build -t academy-predict:v1 .
+docker run --rm academy-predict:v1
+docker run --rm --read-only --network none --cap-drop ALL --memory 128m --cpus 0.5 academy-predict:v1 4
+docker image inspect academy-predict:v1 --format '{{.Id}} {{.Architecture}}'
+docker run --rm --entrypoint id academy-predict:v1
+```
+
+If built correctly, the first run should emit the same JSON as the Python lab, and the second should return prediction 9.0. `--rm` removes the stopped container, not its image. `--read-only` restricts root filesystem writes, `--network none` removes ordinary network access, `--cap-drop ALL` removes Linux capabilities for this simple program, and CPU/memory limits restrict resource usage. `id` should show the configured nonroot identity. Image inspection yields environment-dependent identity and architecture; do not invent them in a report. Test these results in your environment and capture actual command output. On platforms where a security flag is unavailable, document the limitation instead of silently dropping it.
+
+For an actual ML dependency stack, use reviewed pinned dependencies with a reproducible lock/resolution (including transitive dependencies, platform and hashes as appropriate). Copy the lock first, install it in a build step, then copy source and approved artifact. Use a minimal supported base, and review/scan and refresh it intentionally; pinning an old vulnerable digest forever is not security. For GPU workloads the host driver, container runtime and framework build must be compatible; do not assume a CPU image becomes a GPU image just by adding a flag.
+
+## Native debugging and production operation
+
+| Symptom | Likely boundary | Diagnose / fix |
+|---|---|---|
+| `COPY` file missing | Context or ignore rule | Check context root and approved files; never fix by copying the entire home directory |
+| ImportError in container only | Dependency mismatch | Inspect installed environment and rebuild from reviewed lock |
+| Permission denied on writing | Nonroot/read-only policy | Use a documented writable temporary location/volume if necessary, not root or privileged mode |
+| Container exits immediately | CLI completed or process crashed | Check exit code/stdout/stderr; CLI completion is expected here |
+| OOM or slow cold start | Resource limit/model loading | Measure startup and peak memory; choose suitable limit and readiness gate |
+| Host port inaccessible | Network or bind address | Only for an actual server, verify listening interface/port and routing; this CLI opens no port |
+
+Use logs and exit codes. A real online service needs readiness (model loaded and schema valid), liveness (process functioning), graceful termination, resource bounds, trusted artifacts and monitoring. Do not mount the Docker socket or broad host directories into a worker without a separately justified privileged design. Containers are a packaging and isolation mechanism, not a guarantee for hostile code; stronger isolation and threat-model-specific controls may be needed. A previous compatible image and configuration must remain available for rollback. Verify image identity after deployment, not just the tag in a configuration file.
+
+## Practice and solutions
+
+**1. Concept.** A container deletes a temporary output; a new container from the same image cannot see the output. Why? A new container gets its own writable layer. Data requiring persistence belongs in an explicit approved external store or volume, with retention and authorization; do not bake mutable output back into a tag.
+
+**2. Numerical.** A 2 MB source tree, 80 MB dependency wheel cache and 800 MB training dataset are in the context. Only source is needed. Hint: units are all decimal MB. Solution: total 882 MB, removed 880 MB, fraction $880/882\approx99.77\%$. This is logical size, not actual build transfer measurement.
+
+**3. Debug.** A developer runs `COPY . .`, includes `.env`, then adds `RUN rm .env`. Solution: prevent the secret from entering the context and any layer. Revoke/rotate the exposed credential, review prior artifacts/registries and rebuild from a clean approved context. Deletion in a later layer is insufficient.
+
+**4. Coding.** Make the CLI return an explicit unit field. Solution: change the JSON dictionary to `{'model_version': 'toy-v1', 'prediction': 2 * args.x + 1, 'unit': 'synthetic-score'}`. Re-run the native script, rebuild a new tagged image and test the output schema. Do not reuse a release identity for changed content; record the new digest and ensure consumers accept the schema.
+
+**5. Interview.** Compare a Python virtual environment, a container and a VM. A virtual environment selects Python packages and interpreter paths but relies on host OS libraries. A container packages more of the filesystem/process environment while sharing the host kernel. A VM has a guest kernel and a different virtualization boundary. The best choice depends on portability, startup cost, operations and isolation requirements.
+
+## Mini-project and acceptance evidence
+
+In a new learner directory save the CLI, ignore file and Dockerfile. Record Python version, platform, exact base identity and final image digest. Run default and custom inputs, nonfinite rejection, nonroot inspection and read-only/no-network smoke tests. Capture real exit codes and outputs; if Docker is unavailable, complete the native Python lab and mark container tests unexecuted. For an extension package a reviewed fitted scikit-learn pipeline with dependency resolution and local parity tests; do not load untrusted pickle objects or upload private data. A reviewer should be able to reproduce the build and understand every assumption.
+
+## Revision and references
+
+A Dockerfile builds an image; a runtime runs containers from it. Minimize context, control dependencies and base identity, keep secrets out of layers, use least privilege and verify the actual runtime. A valid-looking Dockerfile is not evidence of a deployed or secure service.
+
+- [Docker build context](https://docs.docker.com/build/building/context/)
+- [Docker build best practices](https://docs.docker.com/build/building/best-practices/)
+- [Docker engine security](https://docs.docker.com/engine/security/)
+- [Dockerfile reference](https://docs.docker.com/reference/dockerfile/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mlops-docker-and-containers-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Choose the trusted program and its file/dependency contract. Create a minimal learner directory, exclude unrelated files and write a Dockerfile with an explicit workdir and user. Build with recorded inputs, run a bounded smoke test and inspect the result. Add health, shutdown and filesystem tests before considering a service rollout. Record any Docker execution as actual evidence rather than inferring it from a valid-looking file.
+
+### Solved numerical example
+
+A context containing one 1 KB program and a 1 GB training archive can needlessly send the archive to the builder unless excluded. The size example illustrates context ownership; it is not a measured build.
+
+### Guided teaching lab
+
+The fixture starts with app.py,requirements.txt,data/train.parquet,.env,.venv/cache. Its declared filter retains only app.py and requirements.txt. A one-kilobyte program plus a gigabyte archive illustrates why excluding unrelated training data matters, but no build time or transfer measurement is claimed.
+
+### Assumptions
+
+Only trusted application code is packaged. Host and container runtime are correctly configured. The illustrated file filter is deliberately narrow.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+from pathlib import PurePosixPath
+files=['app.py','requirements.txt','data/train.parquet','.env','.venv/cache']
+def included(name):
+    path=PurePosixPath(name)
+    return path.name!='.env' and path.parts[0] not in {'data','.venv'}
+assert [p for p in files if included(p)]==['app.py','requirements.txt']
+```
+
+```python
+import numpy as np
+logical_sizes=np.array([1000,100,1_000_000_000],dtype=np.int64)
+assert logical_sizes[:2].sum()==1100
+assert logical_sizes.sum()>1_000_000_000
+```

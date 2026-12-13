@@ -1,0 +1,261 @@
+---
+id: data-tools-beautifulsoup-and-web-scraping
+title: "BeautifulSoup and web scraping"
+status: published
+---
+
+Required lesson IDs: `data-tools-requests-and-apis`.
+
+# BeautifulSoup and web scraping
+
+A web page is usually structured markup for humans, not a stable data contract. Beautiful Soup parses HTML into a tree that can be searched using tags, attributes and CSS selectors. It is valuable for authorized extraction from static pages, but a parser cannot guarantee permission, completeness or stability. Prefer an official API or approved export when available.
+
+## Learning objectives
+
+- Explain the HTML tree and select nodes using CSS selectors or tag searches.
+- Extract text and attributes while validating required fields and reporting missing optional fields.
+- Resolve relative URLs safely against a known, authorized base.
+- Distinguish HTML parsing from browser execution and build robust offline extraction tests.
+
+Prerequisites: requests/API lesson and Python string/dictionary operations. Install `beautifulsoup4`; its import is `bs4`. All markup here is a synthetic string, not a live website. No collection from any actual site is performed.
+
+## 1. Understand the tree
+
+HTML represents nested elements. An element can have tag name, attributes, text and child elements. For example, a catalog can contain two course cards:
+
+```text
+main
+  article class=course
+    h2: Python
+    a href=/python: Read
+  article class=course
+    h2: SQL
+```
+
+A CSS selector describes a structure. `article.course` selects article elements whose class includes course. `article h2` selects headings within articles. `a[href]` selects anchor elements with an href attribute. `select` returns a list; `select_one` returns the first match or None. `find` searches for tags and can also return None. `get_text(strip=True)` extracts text; use `get_text(' ',strip=True)` when adjacent nested text needs separation. `tag.get('href')` returns None if an attribute is absent.
+
+```python
+from bs4 import BeautifulSoup
+html = """<main><article class="course"><h2>Python</h2><a href="/python">Read</a></article>
+<article class="course"><h2>SQL</h2></article></main>"""
+soup = BeautifulSoup(html,'html.parser')
+rows = []
+for article in soup.select('article.course'):
+    heading, link = article.find('h2'), article.find('a')
+    if heading is None:
+        raise ValueError('required heading missing')
+    rows.append((heading.get_text(' ',strip=True),link.get('href') if link else None))
+print('Records:', rows)
+print('Links present:', sum(link is not None for _,link in rows))
+```
+
+Expected output:
+
+```text
+Records: [('Python', '/python'), ('SQL', None)]
+Links present: 1
+```
+
+The parser uses Python's built-in HTML parser. Other parsers (such as lxml or html5lib) can repair malformed markup differently; choose and test one deliberately. `None` represents a missing optional link. It does not mean that the course itself is missing. Count candidate cards before filtering to measure coverage.
+
+## 2. Define extraction quality metrics
+
+If there are n candidate records and m have a required field, field completeness is $m/n$ for n>0. Here n=2, m=1 for links, so link completeness is $1/2=0.5$ or 50%. If a page yields zero candidates, the ratio is undefined; do not interpret it as perfect completeness or an empty catalog without investigating the source. Report both numerator and denominator. A schema can distinguish required versus optional fields: missing headings might reject a record, while missing links may be retained and reported.
+
+```python
+from bs4 import BeautifulSoup
+html = '<main><article class="course"><a>Read</a></article><article class="course"><h2>SQL</h2></article></main>'
+soup = BeautifulSoup(html,'html.parser')
+accepted, rejected = [], []
+for position, article in enumerate(soup.select('article.course')):
+    heading = article.find('h2')
+    title = heading.get_text(' ',strip=True) if heading else ''
+    if not title:
+        rejected.append((position,'required title missing'))
+    else:
+        accepted.append(title)
+print('Accepted:', accepted)
+print('Rejected:', rejected)
+print('Candidate count:', len(accepted)+len(rejected))
+```
+
+Expected output:
+
+```text
+Accepted: ['SQL']
+Rejected: [(0, 'required title missing')]
+Candidate count: 2
+```
+
+Position is diagnostic for this fixture, not a stable entity identifier. Record approved stable IDs if the page exposes them. Do not silently invent a title or merge all same-name courses. If a source redesign changes selectors, a count check, required-field check or comparison to a documented expected range can reveal the failure.
+
+## 3. Resolve links with an explicit destination policy
+
+A relative href such as `/lesson` is interpreted relative to a base URL. `urljoin` handles path and scheme semantics, unlike string concatenation. However, an absolute or protocol-relative link can replace the base host. For a same-origin catalog extractor, validate scheme, hostname, port and credentials after joining. Do not use a parsed link automatically as a network destination.
+
+```python
+from urllib.parse import urljoin, urlsplit
+base = 'https://example.invalid/catalog/'
+def approved_link(href):
+    if not href:
+        return None
+    target = urlsplit(urljoin(base,href))
+    if (target.scheme!='https' or target.hostname!='example.invalid'
+        or target.username is not None or target.password is not None
+        or target.port not in (None,443)):
+        return None
+    return target.geturl()
+for href in ['/lesson','next','//other.invalid/path','javascript:alert(1)',None]:
+    print(repr(href), '->', approved_link(href))
+```
+
+Expected output:
+
+```text
+'/lesson' -> https://example.invalid/lesson
+'next' -> https://example.invalid/catalog/next
+'//other.invalid/path' -> None
+'javascript:alert(1)' -> None
+None -> None
+```
+
+This is a small pedagogical URL policy, not a production network-security filter. Malformed ports may raise errors, redirects may change destinations, and actual network access needs its own egress restrictions, DNS/address validation, redirect handling and permissions. The example never fetches these URLs. A page-provided base tag may change browser resolution; use a trusted base appropriate to the extraction contract.
+
+## 4. Why an empty result may be wrong
+
+Beautiful Soup parses the markup supplied to it; it does not execute JavaScript or wait for asynchronous network requests. A browser might display cards that are absent from the original HTML. Authentication pages, consent prompts or error pages may also look like successful HTTP responses. Validate content type and page identity and compare the record count with a reasonable expectation.
+
+```python
+from bs4 import BeautifulSoup
+old = '<main><article class="course"><h2>Python</h2></article></main>'
+changed = '<main><section class="course"><h2>Python</h2></section></main>'
+def extract_titles(html):
+    soup = BeautifulSoup(html,'html.parser')
+    cards = soup.select('article.course')
+    if not cards:
+        raise ValueError('no course cards; inspect source structure')
+    return [card.find('h2').get_text(strip=True) for card in cards]
+print(extract_titles(old))
+try:
+    extract_titles(changed)
+except ValueError as e:
+    print(e)
+```
+
+Expected output:
+
+```text
+['Python']
+no course cards; inspect source structure
+```
+
+This source contract expects at least one card. If an empty catalog is valid, design a separate explicit empty-state check. A robust extractor also validates heading presence (as shown earlier). Do not automatically broaden selectors until something returns; you could capture unrelated elements. Keep approved sample fixtures, extraction tests and a versioned schema.
+
+## 5. Responsible collection workflow
+
+Before collection, verify authorization, applicable site terms, robots guidance and data-use constraints. Robots guidance is not itself a grant of permission. Use approved rate limits and minimal requests, avoid bypassing access controls, and respect privacy and retention policies. Public visibility does not mean unrestricted copying or personal-data use. Do not collect fields unnecessary for the purpose. Use approved source URLs, keep a record of provenance and collection date, and avoid storing confidential HTML indiscriminately.
+
+For an authorized static source, the conceptual workflow is: request using a documented client with timeouts and bounded retries; check status and expected content; parse using a known parser; extract only needed fields; validate and log sanitized errors; compare with prior snapshot; persist only approved data. If content is dynamically loaded, consult an official export or authorized API instead of assuming browser automation is permitted. Treat scraped markup and text as untrusted data and never execute page-provided commands.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** For completeness, count valid fields separately and use all candidate cards as the denominator. For the coding task, test whether each selector returns a node before reading its text or attributes.
+
+**Conceptual.** Does `select('article.course')` execute scripts embedded in HTML? No; it searches the parsed tree. Dynamic content not in the supplied markup is absent.
+
+**Numerical.** Five cards have three valid links and four titles. Link completeness is 3/5=60%; title completeness is 4/5=80%. These are separate metrics; without knowing which rows overlap, the number with both fields cannot be inferred exactly (it is between 2 and 3).
+
+**Debugging.** A heading selector returns None and `.get_text()` raises an AttributeError. Validate node existence first, then nonempty text. Reject or quarantine missing required fields; don't substitute a guessed title.
+
+**Coding.** Extract title and link safely from an explicitly trusted fixture; report missing title.
+
+```python
+from bs4 import BeautifulSoup
+soup = BeautifulSoup('<article class="course"><a href="/x">Read</a></article>','html.parser')
+def title(card):
+    node = card.find('h2')
+    if node is None or not node.get_text(strip=True):
+        raise ValueError('required heading missing')
+    return node.get_text(strip=True)
+try:
+    print(title(soup.select_one('article.course')))
+except ValueError as e:
+    print(e)
+```
+
+Expected output:
+
+```text
+required heading missing
+```
+
+**Applied.** An approved catalog changed from article cards to sections. Obtain an authorized saved fixture, inspect the new structure, update the selector and tests, compare counts and IDs against the old version, and review unexpected missing fields before accepting results. Do not report the initial zero-card extraction as evidence that all courses were removed.
+
+**Interview.** Why separate transport and parsing code? The parser can be tested deterministically with offline fixtures, while network tests concern permissions, failures, timing and service changes. This also makes schema regressions easier to identify.
+
+## References
+
+[Beautiful Soup documentation](https://www.crummy.com/software/BeautifulSoup/bs4/doc/), [Python urllib.parse](https://docs.python.org/3/library/urllib.parse.html), [Robots Exclusion Protocol RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `data-tools-beautifulsoup-and-web-scraping-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Two article nodes produce two candidate records, but only one has a link. Link completeness is 1/2, not proof that the second course is absent. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+Two article nodes produce two candidate records, but only one has a link. Link completeness is 1/2, not proof that the second course is absent.
+
+### Guided teaching lab
+
+The first article yields title Python and relative link /python. The second yields SQL and None because there is no anchor. Resolving /lesson against https://example.invalid/catalog/ produces the host-root path /lesson. Without the leading slash, lesson would resolve under /catalog/.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+from bs4 import BeautifulSoup
+html = """<main><article class="course"><h2>Python</h2><a href="/python">Read</a></article>
+<article class="course"><h2>SQL</h2></article></main>"""
+soup = BeautifulSoup(html, "html.parser")
+rows = []
+for article in soup.select("article.course"):
+    heading, link = article.find("h2"), article.find("a")
+    rows.append((heading.get_text(strip=True), link.get("href") if link else None))
+assert rows == [("Python","/python"),("SQL",None)]
+```
+
+```python
+from bs4 import BeautifulSoup
+from urllib.parse import urljoin, urlparse
+soup = BeautifulSoup('<a href="/lesson">Lesson</a>', "html.parser")
+url = urljoin("https://example.invalid/catalog/", soup.a["href"])
+assert url == "https://example.invalid/lesson"
+assert urlparse(url).scheme == "https"
+```
+
+```python
+from bs4 import BeautifulSoup
+soup = BeautifulSoup('<article class="course"><a>Read</a></article>', "html.parser")
+article = soup.select_one("article.course")
+assert article.find("h2") is None
+def title(article):
+    node = article.find("h2")
+    if node is None: raise ValueError("required heading missing")
+    return node.get_text(strip=True)
+try: title(article)
+except ValueError: pass
+else: raise AssertionError("missing heading hidden")
+```

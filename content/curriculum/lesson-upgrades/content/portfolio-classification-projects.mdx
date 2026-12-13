@@ -1,0 +1,293 @@
+---
+id: portfolio-classification-projects
+title: "Classification projects"
+status: published
+---
+
+Required lesson IDs: `supervised-logistic-regression-sigmoid-and-log-odds`, `evaluation-model-selection`.
+
+# Classification projects
+
+## Project brief: classify, evaluate and explain mistakes
+A classification model predicts a category rather than a continuous number. A good portfolio project must show which categories it predicts correctly, where it fails, whether it improves on a simple baseline and how the evaluation boundary was protected. The bundled Iris dataset is an accessible three-class teaching problem: identify an Iris species from four flower measurements. It requires no external download. This is not a business, clinical or production classifier.
+
+The repository reference `content/curriculum/projects/code/portfolio_lab.py` defines `classification_project`; run `python projects/code/portfolio_lab.py classification` from the curriculum directory. Preserve its 150 rows, stratified 80/20 split (seed 31), standardized logistic regression and most-frequent baseline. The complete standalone implementation below adds explicit row identity, class-level metrics and a confusion-matrix plot. Because logistic regression and model selection prerequisites may be planned, we recap the essentials: a classifier maps input features to class scores; validation selects model choices, while a final test evaluates a fixed recipe. Read the available foundations first.
+
+## Define inputs, labels and evaluation protocol
+`sklearn.datasets.load_iris()` supplies 150 feature rows and a corresponding integer target vector. Four inputs are sepal length, sepal width, petal length and petal width (cm). Label mapping is 0=setosa, 1=versicolor, 2=virginica, 50 rows each. Record the dataset's official description and citation; do not pretend the labels are invented by the model or that the curated sample reflects a deployment population.
+
+For this fixed educational split, use 120 training rows and 30 held-out rows. Stratification maintains ten test rows of each class. Stratification preserves proportions; it does not guarantee statistical independence when rows share individuals, locations or time periods. In a real repeated-subject task, split by subject; in an evolving task, use an appropriate time boundary. Fit preprocessing and classifier on training rows only. Choose hyperparameters with training-only validation when needed; the reference fixes its settings. The baseline predicts the most frequent training class (in the equal-count tie, the library's deterministic tie convention applies), so balanced test accuracy is one third.
+
+```text
+150 Iris rows (4 features, 3 labels)
+            | stratify + split stable row IDs
+     120 train                      30 test
+     /        \                        |
+ dummy       scaler -> classifier     |
+     \        fitted pipeline -> predictions
+      +-------------------------------+
+          fixed class order -> confusion matrix
+          baseline + per-class precision/recall/F1
+```
+
+## How the model produces classes
+Logistic regression in a multiclass multinomial formulation assigns each class $c$ a score $z_c=w_c^T x+b_c$, where $x$ is the standardized feature vector, $w_c$ the class coefficient vector, and $b_c$ an intercept. The softmax transforms scores into a nonnegative vector summing to one:
+
+$$
+p_c=\frac{e^{z_c}}{\sum_{j=1}^{K}e^{z_j}},\qquad \hat y=\arg\max_c p_c.
+$$
+
+Here $K=3$ classes. A common training objective minimizes negative log probability of the true class plus regularization of coefficients. The library handles numerical optimization and the reference uses its multiclass behavior for these three labels. Subtracting the maximum score before exponentiating is algebraically equivalent and helps avoid overflow. For scores $(0,\log 2,0)$, exponentials are $(1,2,1)$, sum 4, probabilities $(0.25,0.5,0.25)$ and predicted class 1. These normalized scores are not automatically well-calibrated probabilities. Calibration asks whether outcomes among similar predicted probabilities occur at corresponding frequencies; assess on a suitable independent protocol. A classification label metric does not test calibration.
+
+## Confusion matrix and class-level mathematics
+Let $C_{ab}$ count rows with actual class $a$ and predicted class $b$, with a documented class order. Each evaluated row contributes exactly one cell. Therefore $n=\sum_{a,b}C_{ab}$ and correct predictions $\sum_c C_{cc}$. Accuracy is
+
+$$
+\mathrm{accuracy}=\frac{\sum_c C_{cc}}{n}.
+$$
+
+For one class $c$ treated as positive against all others, $TP_c=C_{cc}$, $FN_c=\sum_bC_{cb}-TP_c$, $FP_c=\sum_a C_{ac}-TP_c$, and $TN_c=n-TP_c-FN_c-FP_c$. Precision $P_c=TP_c/(TP_c+FP_c)$ answers “of predictions of c, how many are correct?” Recall $R_c=TP_c/(TP_c+FN_c)$ answers “of actual c, how many were found?” Their harmonic mean is
+
+$$
+F_{1,c}=\frac{2P_c R_c}{P_c+R_c}
+=\frac{2TP_c}{2TP_c+FP_c+FN_c}.
+$$
+
+The second expression follows by substituting precision/recall and multiplying numerator and denominator by their denominators (where defined); it also provides a convenient count formula with an explicit zero-denominator policy. In this project's metric output, scikit-learn's `zero_division=0` is a documented scoring convention; an absent denominator is still reported as missing evidence in interpretation. Macro F1 averages class F1 values with equal class weight, unlike support-weighted F1. For the worked binary matrix with true rows/predicted columns `[[8,2],[1,9]]`, total is 20 and accuracy $(8+9)/20=85\%$. Class 0: TP=8, FN=2, FP=1; precision $8/9$, recall $8/10$, F1 $16/(16+1+2)=16/19\approx0.8421$. Class 1: TP=9, FN=1, FP=2; F1 $18/(18+2+1)=18/21\approx0.8571$. Macro F1 is $(16/19+18/21)/2\approx0.8496$. The two recalls are 80% and 90%; accuracy alone hides this difference.
+
+## Lab 1 — count predictions from scratch
+Implement a confusion matrix with explicit labels, reject mismatched lengths and unknown classes, and calculate accuracy and one-vs-rest F1. This small fixture reconstructs the worked matrix from aligned labels. A fixed order is essential even if a class has no predicted or actual examples.
+
+```python
+def evaluate(actual,predicted,labels):
+    if len(actual)!=len(predicted) or not actual or len(set(labels))!=len(labels):
+        raise ValueError('aligned observations and unique labels required')
+    lookup={label:i for i,label in enumerate(labels)}
+    C=[[0]*len(labels) for _ in labels]
+    for a,p in zip(actual,predicted):
+        if a not in lookup or p not in lookup:
+            raise ValueError('unknown label')
+        C[lookup[a]][lookup[p]]+=1
+    f1=[]
+    for c in range(len(labels)):
+        tp=C[c][c]; fn=sum(C[c])-tp; fp=sum(row[c] for row in C)-tp
+        denominator=2*tp+fn+fp
+        f1.append(2*tp/denominator if denominator else 0.)
+    return C,sum(C[c][c] for c in range(len(labels)))/len(actual),f1
+actual=[0]*10+[1]*10
+pred=[0]*8+[1]*2+[0]+[1]*9
+C,acc,f1=evaluate(actual,pred,[0,1])
+print('Matrix:',C)
+print(f'Accuracy={acc:.4f}; macro F1={sum(f1)/len(f1):.4f}')
+print('Per-class F1:',[round(x,4) for x in f1])
+```
+
+**Expected output:**
+
+```text
+Matrix: [[8, 2], [1, 9]]
+Accuracy=0.8500; macro F1=0.8496
+Per-class F1: [0.8421, 0.8571]
+```
+
+The dictionary maps each allowed label to a stable matrix index. A new row increments exactly one matrix cell; do not use a list repetition that aliases row lists. Row sums give actual supports and column sums predicted supports, so the diagonal cell and its surrounding counts yield F1. The explicit zero convention mirrors the library's selected scoring behavior. Test an unknown label or mismatched list to verify rejection. For actual reporting include supports and state which classes have undefined precision or recall.
+
+```python
+import numpy as np
+y=np.array([0,0,1,1]); pred=np.array([0,1,1,1])
+C=np.zeros((2,2),dtype=int)
+np.add.at(C,(y,pred),1)
+print(C.tolist())
+print('Rows counted:',int(C.sum()))
+print(f'Accuracy={np.trace(C)/C.sum():.2f}')
+logits=np.array([0.,np.log(2),0.]); q=np.exp(logits-logits.max()); p=q/q.sum()
+print('Softmax:',np.round(p,2).tolist())
+```
+
+**Expected output:**
+
+```text
+[[1, 1], [0, 2]]
+Rows counted: 4
+Accuracy=0.75
+Softmax: [0.25, 0.5, 0.25]
+```
+
+`np.add.at` performs repeated indexed increments correctly when the same cell occurs multiple times; direct advanced-index assignment with `+=` can fail to accumulate repeated indices. The matrix shape includes both classes, and the trace is the diagonal sum. The final two lines implement stable softmax for the separate three-score example. Check label ranges and vector shapes before indexing in a generalized implementation.
+
+## Lab 2 — complete Iris pipeline and class-aware report
+This cell loads the bundled data, splits stable row indices with stratification, fits the baseline and pipeline on train, predicts test once, and computes explicit label-order metrics. It prints support counts and per-class error measures, not just aggregate accuracy. This is an actual local CPU result for the fixed recipe; exact floating decimals may vary with library versions. No external data or GPU is required.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.dummy import DummyClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score,confusion_matrix,f1_score,precision_recall_fscore_support
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+data=load_iris(); X=data.data; y=data.target; labels=[0,1,2]
+train,test=train_test_split(np.arange(len(y)),test_size=.2,stratify=y,random_state=31)
+assert not set(train)&set(test)
+base=DummyClassifier(strategy='most_frequent').fit(X[train],y[train])
+model=make_pipeline(StandardScaler(),LogisticRegression(max_iter=1000,random_state=31)).fit(X[train],y[train])
+pred=model.predict(X[test]); probs=model.predict_proba(X[test])
+C=confusion_matrix(y[test],pred,labels=labels)
+assert C.sum()==len(test) and np.allclose(probs.sum(axis=1),1)
+print('Train/test:',len(train),len(test))
+print('Test support:',np.bincount(y[test],minlength=3).tolist())
+print(f'Baseline accuracy: {accuracy_score(y[test],base.predict(X[test])):.4f}')
+print(f'Model accuracy: {accuracy_score(y[test],pred):.4f}')
+print(f'Macro F1: {f1_score(y[test],pred,labels=labels,average="macro",zero_division=0):.4f}')
+print('Matrix:',C.tolist())
+precision,recall,f1,support=precision_recall_fscore_support(y[test],pred,labels=labels,zero_division=0)
+for name,p,r,f,n in zip(data.target_names,precision,recall,f1,support):
+    print(f'{name}: precision={p:.3f}, recall={r:.3f}, F1={f:.3f}, n={n}')
+```
+
+**Expected output:**
+
+```text
+Train/test: 120 30
+Test support: [10, 10, 10]
+Baseline accuracy: 0.3333
+Model accuracy: 0.9000
+Macro F1: 0.8977
+Matrix: [[10, 0, 0], [0, 10, 0], [0, 3, 7]]
+setosa: precision=1.000, recall=1.000, F1=1.000, n=10
+versicolor: precision=0.769, recall=1.000, F1=0.870, n=10
+virginica: precision=1.000, recall=0.700, F1=0.824, n=10
+```
+
+The class proportions are preserved in the fixed split. The scaler and logistic model are learned only from train; the dummy ignores feature values. The probability rows sum to one, a useful shape/normalization check but not a calibration test. The fixed matrix order maps rows to actual and columns to predicted species. The classifier correctly predicts 27/30 cases, including all ten setosa and versicolor, but three virginica are classified as versicolor. Virginica recall is 7/10=70%; versicolor precision is 10/13 because three other cases were assigned to it. Macro F1 averages the three displayed class scores before rounding. The result is from this one held-out sample; three mistakes among ten is not a reliable deployment prevalence estimate. Do not select C, another split or model from this test output and still present it as untouched.
+
+## Visualization: see which errors occur
+The next cell reproduces the fixed experiment and plots the confusion matrix with text counts. Axis orientation is part of the chart contract. A row-normalized view can complement counts when class support differs, but undefined rows must be identified. Here each true class has support ten, so raw counts can be compared directly.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.dummy import DummyClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score,confusion_matrix,f1_score,precision_recall_fscore_support
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+data=load_iris(); X=data.data; y=data.target; labels=[0,1,2]
+train,test=train_test_split(np.arange(len(y)),test_size=.2,stratify=y,random_state=31)
+assert not set(train)&set(test)
+base=DummyClassifier(strategy='most_frequent').fit(X[train],y[train])
+model=make_pipeline(StandardScaler(),LogisticRegression(max_iter=1000,random_state=31)).fit(X[train],y[train])
+pred=model.predict(X[test]); probs=model.predict_proba(X[test])
+C=confusion_matrix(y[test],pred,labels=labels)
+assert C.sum()==len(test) and np.allclose(probs.sum(axis=1),1)
+import matplotlib.pyplot as plt
+fig,ax=plt.subplots(figsize=(5.7,4.9))
+image=ax.imshow(C,cmap='Blues',vmin=0,vmax=10)
+for i in range(3):
+    for j in range(3):
+        ax.text(j,i,str(C[i,j]),ha='center',va='center',color='white' if C[i,j]>5 else 'black')
+ax.set_xticks(range(3),data.target_names,rotation=25,ha='right');ax.set_yticks(range(3),data.target_names)
+ax.set(xlabel='Predicted class',ylabel='Actual class',title='Iris fixed holdout (30 rows)')
+fig.colorbar(image,ax=ax,label='Count');fig.tight_layout();plt.show()
+```
+
+**Expected output:**
+
+No stdout. A plot is displayed.
+
+Dark diagonal cells indicate correct assignments. The off-diagonal count of three in the virginica row and versicolor column identifies the confusion. The chart labels counts and class names instead of relying only on color. It is the observed matrix for this fixed split, not a performance guarantee.
+
+## Engineering considerations and assessment design
+Choose a metric based on the decision. A class imbalance can make majority accuracy deceptively high. Precision and recall depend on error costs and class prevalence; macro F1 treats each class equally, but an unweighted macro score can be unstable when a class has very few examples. Include support, label definitions, evaluation period, matrix and failure examples. Real classifiers may need abstention, class-weighting, calibrated probabilities or separate thresholds. Tune thresholds or calibration on appropriate training/validation data, not the final test. For a binary threshold, lowering it can increase sensitivity at the cost of more false positives; in multiclass argmax with no abstention the decision rule differs. Do not infer calibration from high accuracy or from a normalized softmax vector.
+
+For deployment save preprocessing and classifier together, record feature order, label mapping and decision rule, validate units and output schema, and monitor drift and delayed labels. Treat changes to class definitions as contract changes. A linear classifier is a useful baseline; nonlinear models might improve performance, but compare with an equivalent evaluation budget and same final cases. A small curated dataset is good for debugging and poor for claims about unseen operational conditions.
+
+## Exercises and full solutions
+
+**1. Numerical.** True class 1 appears in 20 cases, model predicts class 1 in 10 cases, 8 correctly. Solution: TP=8, FN=12, FP=2. Precision $8/10=0.8$, recall $8/20=0.4$, F1 $16/(16+2+12)=16/30\approx0.5333$. Accuracy cannot be determined without total and other cells.
+
+**2. Debugging.** A classifier never predicts a class that has five actual positives. Solution: its TP=0, FN=5, recall 0; if no predictions for that class, precision is undefined (the chosen metric may score it zero by convention). Report support and absence of predictions instead of hiding the failure in accuracy.
+
+**3. Coding.** Normalize each row of the observed Iris confusion matrix by actual support. Solution: divide by `C.sum(axis=1,keepdims=True)` using `np.divide` with a NaN-initialized output and `where` for nonzero support. Expected rows `[1,0,0]`, `[0,1,0]`, `[0,0.3,0.7]`; row diagonal values are recalls. Do not turn an absent actual class into a zero row without annotation.
+
+**4. Leakage.** A researcher picks C after comparing scores on the same 30 test rows. Solution: these rows now influence model selection. Use stratified training-only CV for C, with scaling inside each fold, and reserve a separate final evaluation. If repeated-subject or time dependencies exist, select a group/time splitter, not merely stratification.
+
+**5. Interview.** Two classifiers both achieve 90% accuracy. Can their decision usefulness differ? Solution: yes. Errors may concentrate in different classes with different costs, probabilities may differ in calibration, and service constraints may differ. Compare confusion matrices, class supports, threshold/abstention rules, representative slices and operating conditions. Neither aggregate score alone identifies the appropriate deployment.
+
+## Deliverable and revision
+Submit complete source, dataset attribution, fixed split IDs, fitted pipeline recipe, baseline, observed confusion matrix, class metrics and readable chart. Include the hand-calculation test and unknown-label/zero-denominator policies. Explain how to conduct validation before a final holdout and why no operational claim follows from Iris alone. A strong portfolio reviewer should be able to reproduce the matrix and identify the specific class error without looking at a vague score screenshot.
+
+## Further reading
+- [Scikit-learn load_iris](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_iris.html) — dataset and attribution.
+- [Scikit-learn classification metrics](https://scikit-learn.org/stable/modules/model_evaluation.html#classification-metrics).
+- [Scikit-learn probability calibration](https://scikit-learn.org/stable/modules/calibration.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `portfolio-classification-projects-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Record class mapping and split IDs. Fit baseline and pipeline on training rows. Predict held-out rows, populate one matrix entry per true/predicted pair and verify the matrix totals equal test count. Compute metrics, inspect largest confusions and document uncertainty from the small sample.
+
+### Guided mathematical steps
+
+**Step 1.** N is total matrix count and C correctly predicted diagonal count.
+
+$$N=8+2+1+9=20,\quad C=8+9=17$$
+
+**Step 2.** Use every case in the denominator.
+
+$$\mathrm{accuracy}=C/N=17/20=0.85$$
+
+**Step 3.** With actual-label rows, each recall divides by its row total.
+
+$$\mathrm{recall}_0=8/(8+2)=0.8,\quad\mathrm{recall}_1=9/(1+9)=0.9$$
+
+### Solved numerical example
+
+A confusion matrix [[8,2],[1,9]] contains twenty cases and seventeen correct predictions, so accuracy is 0.85. Its two class recalls are 0.8 and 0.9; the aggregate does not erase their difference.
+
+### Guided teaching lab
+
+Matrix [[8,2],[1,9]] contains twenty examples,seventeen diagonal correct,accuracy 0.85. Row-zero recall eight of ten is 0.8; row-one recall nine of ten is 0.9. The independent four-label metric fixture has accuracy 0.75 and a different confusion matrix, not the same run.
+
+### Assumptions
+
+The bundled educational rows support the stated fixed split. The project does not automate a high-stakes decision.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+matrix = [[8, 2], [1, 9]]
+total = sum(map(sum, matrix))
+correct = sum((matrix[i][i] for i in range(2)))
+assert total == 20 and correct / total == 0.85
+assert matrix[0][0] / sum(matrix[0]) == 0.8
+```
+
+```python
+import numpy as np
+y = np.array([0, 0, 1, 1])
+p = np.array([0, 1, 1, 1])
+matrix = np.zeros((2, 2), dtype=int)
+np.add.at(matrix, (y, p), 1)
+np.testing.assert_array_equal(matrix, [[1, 1], [0, 2]])
+assert matrix.sum() == len(y)
+```
+
+```python
+from sklearn.metrics import accuracy_score, confusion_matrix
+y = [0, 0, 1, 1]
+p = [0, 1, 1, 1]
+assert accuracy_score(y, p) == 0.75
+assert confusion_matrix(y, p, labels=[0, 1]).tolist() == [[1, 1], [0, 2]]
+```

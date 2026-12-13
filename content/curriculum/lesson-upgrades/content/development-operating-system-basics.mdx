@@ -1,0 +1,281 @@
+---
+id: development-operating-system-basics
+title: "Operating system basics"
+status: published
+---
+
+Required lesson IDs: `development-computer-fundamentals`.
+
+# Operating system basics
+
+## Why an operating system matters to an ML engineer
+
+Your Python code needs to read a dataset, allocate memory, access a network or GPU device, and write an output. The operating system (OS) provides controlled interfaces for these operations. Windows, Linux and macOS differ in commands and filesystem details, but they share the core ideas of processes, resources, permissions and device access.
+
+By the end you will understand what the OS coordinates, how a process obtains its working directory and environment, how to interpret exit status, and how to launch a child process without confusing its configuration with the parent's. This lesson builds on the computer and hardware fundamentals.
+
+## OS services and process context
+
+```text
+user program / Python interpreter
+        | file I/O, process, memory requests
+        v
+operating-system interfaces and kernel
+        | scheduler / virtual memory / files / drivers
+        v
+CPU       RAM       storage       network/device
+```
+
+The kernel schedules execution, manages memory and access to resources, and communicates with devices through drivers. User-space processes use system calls or libraries built on them. Virtual memory gives processes address spaces managed by the OS; physical memory, caching, paging and allocation limits influence actual performance. A process is not a security sandbox simply because it has a separate address space. Programs can still access resources that their OS identity and configuration permit.
+
+Each process has context. Important pieces include an executable and arguments, a current working directory (cwd), environment variables, OS identity/permissions, and standard streams. Relative paths are interpreted using the cwd unless an API specifies another base. The environment is a mapping of strings that can carry settings such as PATH or application configuration. Child processes generally inherit a copy of the environment at creation unless the caller supplies another environment. Setting a variable in a child does not automatically change the parent shell.
+
+Permissions are rules about which operations an identity may perform. On Unix-like systems user/group/other modes are common; access control lists and other policies can also apply. Windows uses different ACL and account semantics. A successful read on one system does not prove another user's access or the portability of a path. Do not bypass access restrictions or run routine data work with unnecessary administrator privileges.
+
+## Three standard streams and a status code
+
+| Channel | Purpose |
+|---|---|
+| stdin | Input stream, e.g. piped input |
+| stdout | Ordinary result data or output |
+| stderr | Diagnostics, often error messages |
+| exit status | Machine-readable result of process termination |
+
+Zero conventionally means success and nonzero a failure or other documented condition. The specific nonzero meanings depend on the command. Some successful commands write diagnostics to stderr; some failed commands print nothing. Always interpret status according to the program's contract.
+
+A command may produce no stdout and exit with code 3. A script that tests only whether output is empty cannot tell success from failure. Capturing the status is essential to reliable automation.
+
+## Run a child Python interpreter safely
+
+A subprocess starts another process. In Python, prefer an argument list and the default `shell=False` for ordinary commands: each element is passed as an argument without asking a shell to parse it. Avoid constructing shell commands with interpolated external data. `sys.executable` identifies the running interpreter in an ordinary native environment. `capture_output=True` captures stdout and stderr separately, `text=True` decodes them, and a timeout bounds waiting for the child. `check=True` can raise CalledProcessError when a child returns nonzero; it is not enabled in the first lab because we intentionally inspect a failure.
+
+### Observe a child failure independently of stdout
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython with subprocess creation; browser execution not applicable.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import subprocess
+import sys
+
+result = subprocess.run(
+    [sys.executable, "-I", "-c", "import sys; sys.stderr.write('diagnostic'); sys.exit(3)"],
+    capture_output=True, text=True, timeout=20,
+)
+print("status:", result.returncode)
+print("stdout empty:", result.stdout == "")
+print("stderr:", result.stderr)
+```
+
+**Expected stdout:**
+
+```text
+status: 3
+stdout empty: True
+stderr: diagnostic
+```
+
+The child runs a fixed, trusted inline script; -I requests Python isolated mode, which is not an OS security sandbox. It writes a diagnostic and exits with 3. The parent itself succeeds after inspecting the expected child failure. A production job should handle nonzero status explicitly rather than treat silence as success.
+
+## Environment inheritance
+
+Do not print a complete environment when debugging. It may contain API keys or credentials. Choose a specific synthetic flag, copy the environment for the child and change only the intended key. The next example checks that the parent retains its original value, regardless of what it was before the lab.
+
+### Pass explicit child configuration
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython subprocess and environment variables.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import os
+import subprocess
+import sys
+
+key = "ACADEMY_DEMO_FLAG"
+original = os.environ.get(key)
+child_environment = dict(os.environ)
+child_environment[key] = "visible-to-child"
+result = subprocess.run(
+    [sys.executable, "-I", "-c", "import os; print(os.environ['ACADEMY_DEMO_FLAG'])"],
+    env=child_environment, capture_output=True, text=True, timeout=20, check=True,
+)
+print(result.stdout.strip())
+print("parent unchanged:", os.environ.get(key) == original)
+```
+
+**Expected stdout:**
+
+```text
+visible-to-child
+parent unchanged: True
+```
+
+Copying the environment preserves variables the interpreter or OS may need while allowing an explicit override for this child. The parent does not modify os.environ. In production, forward only necessary variables according to policy; a child inherits secrets and permissions unless appropriately restricted.
+
+## Cwd, paths and reproducibility
+
+The terminal's current directory is not automatically the directory containing a script. When an automation runs from a scheduler or IDE, its cwd may differ from a manual launch. Use explicit base-directory contracts. Pass a child's cwd through subprocess rather than changing the parent's cwd, which could affect unrelated code and threads.
+
+To inspect your current directory in a POSIX shell, run `pwd`; in PowerShell run `Get-Location`. To list files, use `ls` or `Get-ChildItem`. A command's exit status is available immediately after execution as `$?` in typical POSIX shells; PowerShell's `$LASTEXITCODE` reports the last native executable's exit code. PowerShell also has a different `$?` Boolean success indicator. These commands are shell-specific; do not type them at the Python prompt.
+
+### Change only the child working directory
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython with local temporary filesystem and subprocess access.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import subprocess
+import sys
+
+parent = Path.cwd()
+with TemporaryDirectory() as directory:
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", "from pathlib import Path; print(Path.cwd())"],
+        cwd=directory, capture_output=True, text=True, timeout=20, check=True,
+    )
+    print("child directory correct:", Path(result.stdout.strip()).resolve() == Path(directory).resolve())
+print("parent unchanged:", Path.cwd() == parent)
+```
+
+**Expected stdout:**
+
+```text
+child directory correct: True
+parent unchanged: True
+```
+
+The temporary path varies by environment, so we compare its normalized Path rather than hard-coding it. The child inherits the selected cwd; the parent still has the original working directory. The temporary directory disappears when the context ends.
+
+## Practice with full solutions
+
+### 1. Interpret process outcomes
+
+A command prints `done` on stdout, writes `invalid schema` to stderr, and exits with 2. Another command prints nothing and exits with 0. Which completed successfully according to the ordinary exit-status convention?
+
+**Solution.** The second command. The first has a nonzero status; its text does not override that status. The second may have produced an expected artifact without printing anything. Check its contract and artifact separately.
+
+### 2. Investigate path failures
+
+A script reads `data/train.csv` successfully in one terminal but fails when started from an IDE. What should you examine?
+
+**Solution.** Compare the process cwd, actual file path, and permissions. Relative paths resolve against cwd, not necessarily the script location. Configure a data root or provide an explicit path argument. Use a synthetic fixture to verify both launch modes; avoid hard-coding an absolute path that exists only on your machine.
+
+### 3. Exercise: check failure using subprocess
+
+Run a child that exits with 4. Use `check=True` and handle the expected CalledProcessError at the caller boundary.
+
+### Worked status-check solution
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython subprocess access.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import subprocess
+import sys
+
+try:
+    subprocess.run([sys.executable, "-c", "import sys; sys.exit(4)"],
+                   check=True, capture_output=True, text=True, timeout=20)
+except subprocess.CalledProcessError as error:
+    print("failed:", error.returncode)
+else:
+    raise AssertionError("expected failure")
+```
+
+**Expected stdout:**
+
+```text
+failed: 4
+```
+
+The subprocess library raises when check=True sees a nonzero exit. The parent catches the specific expected error for the demonstration and checks its status. A timeout or inability to start the executable is a different failure.
+
+### 4. ML job design
+
+Specify a preprocessing job that reads a known input root, receives a non-secret mode flag, and produces one summary artifact. How would you make the launcher reliable?
+
+**Solution.** Use an explicit executable and argument list, set a known cwd or pass absolute input/output paths, validate the flag at startup, and capture bounded diagnostic output. Check return status, enforce a suitable timeout, and confirm the intended artifact exists and conforms to its schema. Give the process only required permissions. Never assume a subprocess is safe for arbitrary untrusted code; isolation requires OS or service-level controls beyond this lesson.
+
+## Interview and revision
+
+- What does the OS do? Manage execution, memory, files, permissions and device interfaces.
+- Why does changing a child environment not change the parent? Each process has its own context.
+- Why separate stdout, stderr and status? Diagnostics and results are data channels; status is the program's completion signal.
+- Why pass an argument list? It avoids unnecessary shell parsing and preserves argument boundaries.
+- What makes a relative path reproducible? An explicit, tested base-directory contract.
+
+References: [Python subprocess](https://docs.python.org/3/library/subprocess.html), [Python os](https://docs.python.org/3/library/os.html), [pathlib](https://docs.python.org/3/library/pathlib.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `development-operating-system-basics-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+One child can emit zero stdout characters and still fail with exit code 3. Output length is therefore not a valid success predicate. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+One child can emit zero stdout characters and still fail with exit code 3. Output length is therefore not a valid success predicate.
+
+### Guided teaching lab
+
+The first child sees LESSON_FLAG and returns zero with empty stdout; the parent’s environment mapping was not mutated. The second writes diagnostic to stderr, emits no stdout and exits three. Empty output therefore does not imply success.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Native CPU regression fixture: this checked program requires local Git or CPython subprocesses. It is tested in a disposable Linux guest, not claimed to run in browser Pyodide.
+
+```python
+import os, sys, subprocess
+environment = dict(os.environ)
+environment['LESSON_FLAG'] = 'visible-to-child'
+result = subprocess.run([sys.executable, '-I', '-c', "import os; assert os.environ['LESSON_FLAG']=='visible-to-child'"], env=environment, capture_output=True, text=True, timeout=20)
+assert result.returncode == 0 and result.stdout == ''
+assert os.environ.get('LESSON_FLAG') != 'visible-to-child'
+```
+
+Native CPU regression fixture: this checked program requires local Git or CPython subprocesses. It is tested in a disposable Linux guest, not claimed to run in browser Pyodide.
+
+```python
+import subprocess, sys
+result = subprocess.run([sys.executable, '-I', '-c', "import sys; sys.stderr.write('diagnostic'); sys.exit(3)"], capture_output=True, text=True, timeout=20)
+assert result.returncode == 3 and result.stderr == 'diagnostic'
+assert result.stdout == ''
+```
+
+Native CPU regression fixture: this checked program requires local Git or CPython subprocesses. It is tested in a disposable Linux guest, not claimed to run in browser Pyodide.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import subprocess, sys
+with TemporaryDirectory() as directory:
+    result = subprocess.run([sys.executable, '-I', '-c', 'from pathlib import Path; print(Path.cwd())'], cwd=directory, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0
+    assert Path(result.stdout.strip()).resolve() == Path(directory).resolve()
+```

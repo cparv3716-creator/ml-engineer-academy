@@ -1,0 +1,251 @@
+---
+id: eda-data-quality
+title: "Data quality"
+status: published
+---
+
+Required lesson IDs: `data-tools-series-dataframes-and-inspection`.
+
+# Data quality
+
+A dataset can be readable and still be unsuitable for analysis. Data quality asks whether records satisfy the declared rules for the intended use. A row can be complete but invalid, valid but duplicated, or internally inconsistent. A useful audit identifies specific failure reasons and denominators instead of assigning an unexplained quality score.
+
+## Learning objectives
+
+- Distinguish completeness, validity, uniqueness, consistency, referential integrity and freshness.
+- Calculate independent flags, overlap-aware bad-row counts and duplicate metrics.
+- Preserve rejected records and reasons under an appropriate retention policy.
+- Design explicit blocking checks and advisory diagnostics without overclaiming representativeness.
+
+Prerequisites: pandas DataFrames and basic boolean masks. Examples use small synthetic tables.
+
+## 1. Define quality rules before computing rates
+
+| Dimension | Example rule | Failure meaning |
+|---|---|---|
+| Completeness | minutes is required | missing measurement |
+| Validity | minutes is nonnegative | outside permitted domain |
+| Uniqueness | event ID occurs once | duplicate key or conflicting records |
+| Consistency | end time is after start time | fields disagree under contract |
+| Referential integrity | cohort exists in approved lookup | unmatched foreign key |
+| Freshness | record available within defined latency | may be stale for use |
+| Accuracy | measurement matches trusted ground truth | requires external evidence |
+
+A present value can still violate a range; a duplicate can have valid individual values. Accuracy is not established by an allowed range. The rules are domain-specific: negative temperature may be valid, whereas negative session duration is normally invalid. Distinguish blocking rules from advisory anomaly flags, and review the rules before automatically discarding data.
+
+## 2. A worked overlapping-flag audit
+
+| row | id | minutes | Missing | Invalid nonmissing | Duplicate participation |
+|---:|---|---:|---|---|---|
+| 0 | a | 10 | no | no | no |
+| 1 | b | -2 | no | yes | yes |
+| 2 | b | NULL | yes | no | yes |
+| 3 | d | 30 | no | no | no |
+
+For n=4 rows, missing count M=1, invalid count I=1, duplicate-participating count D=2. Corresponding rates are 25%,25%,50%. Duplicate **excess** is 1 (the second b), or 25%, if counting occurrences beyond the first. Neither measure tells us which b is correct. Summing M+I+D=4 would double-count rows 1 and 2. The union of flags contains exactly two distinct rows, so bad-row rate is 2/4=50% and two rows pass these three checks. Use a Boolean OR or set union.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'id':['a','b','b','d'],'minutes':[10,-2,None,30]})
+missing = df.minutes.isna()
+invalid = df.minutes.notna() & df.minutes.lt(0)
+duplicate = df.id.duplicated(keep=False)
+flags = pd.DataFrame({'missing':missing,'invalid':invalid,'duplicate':duplicate})
+print('Flag counts:',flags.sum().to_dict())
+print('Duplicate excess:',int(df.id.duplicated().sum()))
+print('Any violation:',int(flags.any(axis=1).sum()))
+print('Passing IDs:',df.loc[~flags.any(axis=1),'id'].tolist())
+```
+
+Expected output:
+
+```text
+Flag counts: {'missing': 1, 'invalid': 1, 'duplicate': 2}
+Duplicate excess: 1
+Any violation: 2
+Passing IDs: ['a', 'd']
+```
+
+`.any(axis=1)` means at least one rule failed for that row. Keep individual flag columns because the reason determines investigation. For a rule requiring nonmissing duration, missing and invalid are deliberately separate; if missing were permitted, it would be advisory, not blocking. If duplicate IDs are missing, define their handling separately: do not mistake multiple null IDs for a valid repeated entity.
+
+## 3. Referential and cross-field checks
+
+```python
+import pandas as pd
+events = pd.DataFrame({'id':['e1','e2'],'cohort':['A','X']})
+known = pd.Series(['A','B'])
+unmatched = ~events.cohort.isin(known)
+print('Unmatched event IDs:',events.loc[unmatched,'id'].tolist())
+print('Unmatched rate:',float(unmatched.mean()))
+```
+
+Expected output:
+
+```text
+Unmatched event IDs: ['e2']
+Unmatched rate: 0.5
+```
+
+This rule assumes every event must refer to a known cohort. A missing foreign key and an unknown nonmissing key may deserve separate categories. Validate the reference table's key uniqueness and version first. A new category could be a valid update to the reference source rather than a corrupt event.
+
+```python
+import pandas as pd
+df = pd.DataFrame({'id':['e1','e2','e3'],'start':['2026-01-01T10:00Z','2026-01-01T12:00Z','bad'],'end':['2026-01-01T11:00Z','2026-01-01T11:00Z','2026-01-01T12:00Z']})
+start = pd.to_datetime(df.start,errors='coerce',utc=True)
+end = pd.to_datetime(df.end,errors='coerce',utc=True)
+parse_failure = start.isna() | end.isna()
+order_failure = ~parse_failure & end.lt(start)
+print('Unparseable:',df.loc[parse_failure,'id'].tolist())
+print('End before start:',df.loc[order_failure,'id'].tolist())
+```
+
+Expected output:
+
+```text
+Unparseable: ['e3']
+End before start: ['e2']
+```
+
+`errors='coerce'` produces missing timestamps for failed parses. Track that as a failure rather than treating it as no event. Only compare order for valid timestamps. A cross-field ordering rule must be justified by the data contract; some sources can record correction events with special timing semantics. Freshness is likewise evaluated relative to a declared cutoff and acceptable latency, not an arbitrary calendar date.
+
+## 4. Preserve provenance and reason codes
+
+```python
+import pandas as pd
+df = pd.DataFrame({'id':['a','b','c'],'value':[1,-1,None]})
+flags = df.assign(missing=df.value.isna(),invalid_range=df.value.notna() & df.value.lt(0))
+rejected = flags.loc[flags[['missing','invalid_range']].any(axis=1)]
+for r in rejected.itertuples():
+    reasons = [k for k in ['missing','invalid_range'] if getattr(r,k)]
+    print(r.id,reasons)
+print('Retained count:',len(flags)-len(rejected))
+```
+
+Expected output:
+
+```text
+b ['invalid_range']
+c ['missing']
+Retained count: 1
+```
+
+An auditable pipeline can store source version, rule version, counts and rejected record IDs/reasons in an authorized quarantine. Raw confidential values should be retained only under appropriate policy and access control. Corrections should preserve original value, corrected value, source/justification and timestamp. Avoid silently overwriting the source or inventing values to pass a rule. If many rows fail, investigate systematic collection errors before dropping them; filtering can distort the population and predictive performance.
+
+## 5. Use metrics to support decisions
+
+Completeness rate for a required field is $(n-m)/n$ if m values are missing. Validity can be reported among known values (e.g. one invalid out of three nonmissing, 33.3%) or among all attempted rows (one out of four, 25%). Both are legitimate if clearly named. Never compare differently denominated rates. For n=0, fractions are undefined; report the empty dataset and investigate. Separate row counts, unique entities and field-level metrics.
+
+```text
+Raw snapshot -> schema/type checks -> independent rule flags
+                                  -> union of blocking flags -> quarantine
+                                  -> passing rows -> review drift and sampling
+```
+
+Even perfect completeness and validity do not guarantee label correctness, fairness, representativeness, or absence of leakage. A well-formed dataset can measure the wrong population. Advisory distribution shifts and rare values should trigger review, not automatic deletion. For model preprocessing, fit learned thresholds only on training data and record impact by relevant segment.
+
+## 6. Practice and worked solutions
+
+**Hints before checking the worked solutions:** Draw two overlapping sets of failing rows; subtract their intersection once when calculating distinct failures. For duplicates, group by the event key and compare the associated measurements before rejecting records.
+
+**Conceptual.** A duration of -2 is present but violates a nonnegative contract. It is complete in the sense of not missing, but invalid. Completeness and validity are distinct.
+
+**Numerical.** Of 100 rows, 8 miss a required field and 12 have duplicate participation, including 3 of the missing rows. The distinct failing count is $8+12-3=17$ (inclusion-exclusion), not 20. Rate is 17%. The duplicate-excess count cannot be calculated from participation alone without group sizes.
+
+**Coding.** Find a conflicting duplicate and distinguish it from an exact repeat.
+
+```python
+import pandas as pd
+f = pd.DataFrame({'id':['a','a','b','b'],'value':[1,1,2,3]})
+print('Exact repeat excess:',int(f.duplicated().sum()))
+print('Conflicting IDs:',f.groupby('id').value.nunique().loc[lambda s:s>1].index.tolist())
+```
+
+Expected output:
+
+```text
+Exact repeat excess: 1
+Conflicting IDs: ['b']
+```
+
+Exact repeats are not necessarily duplicates if the source permits repeated identical observations; the rule here assumes one row per ID. Conflicting b requires source resolution, not an arbitrary first/last choice.
+
+**Debugging.** A pipeline removes rows with invalid ranges and reports 100% validity on remaining data. The metric conceals original failure count. Report attempted, rejected and retained counts, the original rate and policy; optionally also report post-cleaning validity.
+
+**Applied.** Construct a data quality report for a training snapshot with a versioned schema, grain and time cutoff. Include required-field missingness, key uniqueness, allowed values, cross-field checks, lookup integrity and freshness. Flag rows with independent reasons, preserve approved audit metadata, compare counts before/after and examine subgroup impact. Reuse deterministic rules across training and inference and handle out-of-contract inputs explicitly. Independent source owners must confirm domain rules and external accuracy.
+
+**Interview.** Why not sum all flag counts to find the number of bad rows? A row can fail several rules. Use a Boolean union for distinct rows while retaining separate counts for diagnostic reasons.
+
+## References
+
+[Pandas basic functionality](https://pandas.pydata.org/docs/user_guide/basics.html), [missing data](https://pandas.pydata.org/docs/user_guide/missing_data.html), [NIST EDA handbook](https://www.itl.nist.gov/div898/handbook/eda/eda.htm).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `eda-data-quality-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+A missingness count of 1 among 4 rows gives 25%. Duplicate participation of 2/4 gives 50%, while duplicate excess count is only 1/4; name the metric explicitly. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Guided mathematical steps
+
+**Step 1.** The missingness rate divides missing-duration rows by all four records.
+
+$$r_{\mathrm{missing}}=1/4=0.25$$
+
+**Step 2.** Both b-key rows participate in the repeated-key group.
+
+$$r_{\mathrm{duplicate\ participation}}=2/4=0.5$$
+
+**Step 3.** Only one b occurrence is excess beyond a single representative; state the metric explicitly.
+
+$$r_{\mathrm{duplicate\ excess}}=1/4=0.25$$
+
+### Solved numerical example
+
+A missingness count of 1 among 4 rows gives 25%. Duplicate participation of 2/4 gives 50%, while duplicate excess count is only 1/4; name the metric explicitly.
+
+### Guided teaching lab
+
+Rows a,b,b,d have minutes ten, minus two, missing, thirty. One missing and one invalid measurement each account for one quarter of four rows. Two rows participate in the repeated b key, but only one is an excess duplicate. Rows a and d pass every displayed rule.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import pandas as pd
+data = pd.DataFrame({"id":["a","b","b","d"],"minutes":[10,-2,None,30]})
+missing = data["minutes"].isna()
+invalid = data["minutes"].notna() & (data["minutes"] < 0)
+duplicates = data["id"].duplicated(keep=False)
+assert missing.sum() == 1 and invalid.sum() == 1
+assert duplicates.sum() == 2
+assert (~missing & ~invalid & ~duplicates).sum() == 2
+```
+
+```python
+import pandas as pd
+events = pd.DataFrame({"id":["e1","e2"],"cohort":["A","X"]})
+known = pd.Series(["A","B"])
+unmatched = ~events["cohort"].isin(known)
+assert events.loc[unmatched,"id"].tolist() == ["e2"]
+report = {"rows":len(events),"unmatched_cohorts":int(unmatched.sum())}
+assert report == {"rows":2,"unmatched_cohorts":1}
+```
+
+```python
+import pandas as pd
+frame = pd.DataFrame({"id":["a","b"],"value":[1,-1]})
+frame["invalid_range"] = frame["value"] < 0
+assert frame.loc[frame["invalid_range"],"id"].tolist() == ["b"]
+assert frame.loc[~frame["invalid_range"],"id"].tolist() == ["a"]
+```

@@ -1,0 +1,303 @@
+---
+id: evaluation-calibration
+title: "Calibration"
+status: published
+---
+
+# Calibration
+
+## Introduction
+Calibration compares predicted probabilities with observed frequencies among comparable predictions. Ranking and calibration are distinct: a model can order cases correctly while systematically overstating confidence.
+
+## Learning objectives
+- `evaluation-calibration-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `supervised-logistic-regression-sigmoid-and-log-odds`, `evaluation-train-validation-test-splitting`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+Reliability diagrams bin probabilities and estimate frequency, but small bins are noisy and bin choice matters.
+
+## Real-world motivation
+Compare raw and cross-fitted calibrated Iris probabilities using log loss, Brier score and reliability diagrams. Include bin counts and uncertainty, not only a smooth plotted line.
+
+## Intuitive explanation
+Among many cases assigned probability 0.8, roughly eight in ten should realize the event under the evaluated population.
+
+When a weather forecaster says 70% rain on many comparable days, calibration means rain occurs about 70% of those times. It does not mean every one of those predictions is correct. A classifier can rank events excellently but report probabilities that are systematically too extreme. Calibration, discrimination and action thresholds solve different problems.
+
+## Detailed theory
+Reliability diagrams bin probabilities and estimate frequency, but small bins are noisy and bin choice matters. Sigmoid calibration fits a smooth mapping; isotonic calibration fits a monotone nonparametric mapping and can overfit limited data. Calibrators must use held-out or cross-fitted model scores.
+
+A reliability diagram groups predicted probabilities and plots mean prediction versus observed event rate. Points near the diagonal suggest agreement for those bins; the sample count and bin choice determine how stable that picture is. Empty bins should be omitted, not drawn at zero. A constant prediction equal to prevalence may be perfectly calibrated while having no discrimination. Good ranking need not imply reliable probabilities: strictly increasing transforms preserve ranking but can distort confidence.
+
+Brier loss is a proper squared probability score for binary events. Log loss penalizes extreme confident errors more strongly. Both combine aspects of calibration and discrimination. Sigmoid calibration estimates a smooth parametric mapping of a model score; isotonic calibration estimates a nondecreasing piecewise mapping and is more flexible but may overfit limited data. A calibrator must train on predictions for rows not used to fit the corresponding base estimator; use a held-out calibration split or cross-fitted scores. Assess both raw and calibrated outputs on independent data. For multivariate/multiclass outputs, distinguish one-vs-rest reliability from a joint probability assessment; this lesson's decomposition is binary and group-constant. Changing prevalence or conditional distributions can invalidate a prior calibration map.
+
+## Mathematical formulation
+Calibration requires $E[Y\mid P=p]=p$. Brier loss is $n^{-1}\sum_i(p_i-y_i)^2$. For group-constant probabilities, $BS=Reliability-Resolution+Uncertainty$.
+
+## Explanation of every symbol
+Y binary outcome, P random predicted probability, p i an individual probability and BS Brier score. Reliability compares group probability to group event rate; resolution compares group rate to overall prevalence.
+
+## Step-by-step derivation
+1. Within a group with constant prediction p, add and subtract its event rate r inside p minus Y.
+
+2. Expand the square; the cross term averages to zero by the definition of r.
+
+3. Group loss becomes (p-r) squared plus r times one minus r.
+
+4. Average groups and express their Bernoulli variances as overall uncertainty minus between-group resolution. With varying probabilities inside bins, the simple binned identity needs qualifications.
+
+### Derive the exact group-constant Brier decomposition
+
+**Step 1.** n cases, y_i binary outcome and p_i predicted event probability. In group g all p_i=p_g; let n_g count and r_g event fraction.
+
+$$
+BS=\frac1n\sum_{i=1}^n(p_i-y_i)^2
+$$
+
+**Step 2.** Add and subtract r_g inside each residual.
+
+$$
+p_g-y_i=(p_g-r_g)+(r_g-y_i)
+$$
+
+**Step 3.** Expand square; cross term equals zero because group mean of r_g-y_i is zero.
+
+$$
+\frac1{n_g}\sum_{i\in g}(p_g-y_i)^2=(p_g-r_g)^2+\frac1{n_g}\sum_{i\in g}(r_g-y_i)^2
+$$
+
+**Step 4.** Binary outcomes have group variance r_g(1-r_g). Weight groups by n_g/n.
+
+$$
+\frac1{n_g}\sum_{i\in g}(r_g-y_i)^2=r_g(1-r_g)
+$$
+
+**Step 5.** Overall prevalence y_bar is the weighted mean of group rates. Expanding the squared deviation establishes within-group variance = total minus between-group variance.
+
+$$
+\sum_g\frac{n_g}{n}r_g(1-r_g)=\bar y(1-\bar y)-\sum_g\frac{n_g}{n}(r_g-\bar y)^2
+$$
+
+**Step 6.** Reliability is calibration error; resolution measures separation of observed group rates; uncertainty depends on prevalence. For varying p within bins, this exact simple decomposition applies to the group-constant forecast, not automatically to the original individual forecasts.
+
+$$
+BS=\underbrace{\sum_g\frac{n_g}{n}(p_g-r_g)^2}_{\mathrm{Reliability}}-\underbrace{\sum_g\frac{n_g}{n}(r_g-\bar y)^2}_{\mathrm{Resolution}}+\underbrace{\bar y(1-\bar y)}_{\mathrm{Uncertainty}}
+$$
+
+**Step 7.** Use the original four-case fixture: group rates .5 and 1, equally weighted; prevalence .75. Check the direct squared errors too.
+
+$$
+BS=.065-.0625+.1875=.19
+$$
+
+## Solved numerical example
+Predictions (0.2,0.2,0.8,0.8) with labels (0,1,1,1) have Brier 0.19. Group frequencies are 0.5 and 1, reliability 0.065, resolution 0.0625 and overall uncertainty 0.1875; $0.065-0.0625+0.1875=0.19$.
+
+For p=(.2,.2,.8,.8) and y=(0,1,1,1), squared errors are .04,.64,.04,.04, sum .76, mean .19. Reliability is ((.2−.5)^2+(.8−1)^2)/2=(.09+.04)/2=.065. Resolution is ((.5−.75)^2+(1−.75)^2)/2=.0625. Uncertainty=.75×.25=.1875. Replacing forecasts by .75 for all rows gives Brier .1875, no resolution, and exact empirical calibration in this tiny fixture; it is not an individual ranking model.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+p, y = np.array([.2,.2,.8,.8]), np.array([0.,1.,1.,1.])
+bs = np.mean((p-y)**2)
+rates = np.array([.5, 1.])
+reliability = np.mean((np.array([.2,.8])-rates)**2)
+resolution = np.mean((rates-y.mean())**2)
+uncertainty = y.mean()*(1-y.mean())
+np.testing.assert_allclose(bs, .19)
+np.testing.assert_allclose(bs, reliability-resolution+uncertainty)
+```
+
+**Code walkthrough.** The group-constant probability construction makes the decomposition exact. Group outcome means and overall prevalence are separate quantities. The final assertion compares the directly scored errors against independently computed calibration, resolution and uncertainty components.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–3: Compute direct Brier from aligned binary labels and probabilities.
+- Lines 4–7: Calculate group rates, reliability, resolution and prevalence uncertainty.
+- Lines 8–9: Verify Brier and exact decomposition independently.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The vectors p and y each have four elements. Direct Brier uses paired squared residuals, not a broadcasting matrix. Group rate vector and group-constant forecast vector have length two; weight by group counts if sizes differ. The original equal-size case can use an ordinary mean. For reliability diagrams store bin counts and skip empty bins.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.calibration import CalibratedClassifierCV, calibration_curve
+from sklearn.svm import LinearSVC
+X, y = load_iris(return_X_y=True)
+y = (y==0).astype(int)
+tr, te = train_test_split(np.arange(len(y)), stratify=y, random_state=7)
+model = CalibratedClassifierCV(LinearSVC(random_state=7), method='sigmoid', cv=3).fit(X[tr], y[tr])
+p = model.predict_proba(X[te])[:,1]
+frequency, mean_p = calibration_curve(y[te], p, n_bins=5)
+assert len(frequency) == len(mean_p) <= 5
+assert np.all((p>=0)&(p<=1))
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–6: Load bundled Iris and define a binary task.
+- Lines 7–9: Split before fitting a cross-validated sigmoid calibration model; obtain held-out probabilities.
+- Lines 10–13: Compute calibration curve, check matching lengths and probability range.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Compare raw and calibrated held-out probabilities
+
+Use a seeded binary synthetic problem. Fit a small random forest on training data and a separate cross-fitted sigmoid-calibrated version of the same base configuration. Test scores remain unseen throughout fitting. The plotted bins show counts as well as rate agreement.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import make_classification
+from sklearn.model_selection import train_test_split,StratifiedKFold
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.metrics import brier_score_loss,log_loss,roc_auc_score
+X,y=make_classification(n_samples=900,n_features=5,n_informative=3,n_redundant=0,weights=[.7,.3],flip_y=.04,random_state=7)
+a,b=train_test_split(np.arange(len(y)),test_size=.3,stratify=y,random_state=7)
+base=RandomForestClassifier(n_estimators=40,min_samples_leaf=4,random_state=7,n_jobs=1)
+raw=base.fit(X[a],y[a]).predict_proba(X[b])[:,1]
+cal=CalibratedClassifierCV(RandomForestClassifier(n_estimators=40,min_samples_leaf=4,random_state=7,n_jobs=1),method='sigmoid',cv=StratifiedKFold(3,shuffle=True,random_state=11)).fit(X[a],y[a])
+calibrated=cal.predict_proba(X[b])[:,1]
+assert np.isclose(roc_auc_score(y[b],raw),roc_auc_score(y[b],raw**2))
+fig,ax=plt.subplots(figsize=(6,5));ax.plot([0,1],[0,1],'--',color='gray',label='Perfect agreement')
+for name,p in [('Raw',raw),('Calibrated',calibrated)]:
+    assert np.isfinite(p).all() and np.all((p>=0)&(p<=1))
+    bins=np.minimum((p*5).astype(int),4)
+    pairs=[(p[bins==j].mean(),y[b][bins==j].mean(),int((bins==j).sum())) for j in range(5) if np.any(bins==j)]
+    assert sum(k for _,_,k in pairs)==len(b)
+    x,r,n=map(np.asarray,zip(*pairs))
+    print(f'{name}: Brier={brier_score_loss(y[b],p):.4f}, log loss={log_loss(y[b],p):.4f}, AUC={roc_auc_score(y[b],p):.3f}, counts={n.tolist()}')
+    line,=ax.plot(x,r,marker='o',label=name)
+    for xi,ri,ni in pairs:ax.annotate(str(ni),(xi,ri),xytext=(4,4 if name=='Raw' else -11),textcoords='offset points',fontsize=8,color=line.get_color())
+ax.set(xlabel='Mean predicted probability per bin',ylabel='Observed positive fraction',xlim=(0,1),ylim=(0,1),title='Held-out reliability; labels are bin counts');ax.legend();fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–13: Reserve held-out rows and fit raw/cross-fitted calibrated pipelines only on training.
+- Lines 14–15: Check that strictly increasing squaring preserves raw ranking and establish diagonal reference.
+- Lines 16–24: Bin probabilities, skip empty bins, assert counts cover test, compute actual Brier/log loss/AUC and annotate rates.
+- Lines 25–25: Label reliability axes and bin count annotations.
+
+**Observed output in the recorded environment.**
+
+```text
+Raw: Brier=0.0538, log loss=0.2090, AUC=0.969, counts=[157, 22, 8, 26, 57]
+Calibrated: Brier=0.0502, log loss=0.1893, AUC=0.976, counts=[167, 11, 9, 8, 75]
+```
+
+Raw and calibrated versions may differ in ranking because the cross-fitted calibrated ensemble is not simply one monotone mapping of the same frozen raw forest. The `raw**2` check isolates the ranking-invariant transformation. Calibration can worsen a metric on a particular finite holdout. Bin counts show why sparse points should not be treated as precise estimates.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare raw and cross-fitted calibrated Iris probabilities using log loss, Brier score and reliability diagrams. Include bin counts and uncertainty, not only a smooth plotted line.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+Evaluate in the intended population; prevalence or conditional shift can invalidate old calibration. Calibration data must be independent of fitting the score values being calibrated.
+
+## Advantages
+Calibration can improve probability quality without changing much ranking.
+
+## Limitations
+Calibration can improve probability quality without changing much ranking; flexible calibrators need sufficient data and can worsen performance when overfit.
+
+## Common mistakes
+Never fit calibration on in-sample scores as if they were held-out, omit bin counts, confuse AUC with calibration, or infer exact calibration from a small plot. The simple Brier decomposition is exact for constant forecasts within each group.
+
+## Comparison with alternatives
+Calibration can improve probability quality without changing much ranking; flexible calibrators need sufficient data and can worsen performance when overfit. **Computational cost:** Cross-fitted calibration needs several base-estimator fits plus a small mapping fit; isotonic fitting usually sorts scores.
+
+## Coding exercises
+Keep probability ordering but replace every value p by p squared. Hint: Inspect ranking and frequency agreement separately. Answer: Strict positive ordering is preserved, while probabilities shrink and calibration can change; ROC-AUC alone cannot detect the confidence distortion.
+
+## Mathematical exercises
+What is the Brier score of a constant true prevalence pi? Hint: Use Bernoulli variance. Answer: $\pi(1-\pi)$ in population, illustrating baseline uncertainty rather than perfect individual prediction.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: reliability interpretation
+
+**Hint 1.** Consider 100 cases all predicted .7.
+
+**Hint 2.** Observed 60 positives.
+
+**Worked solution.** Predicted .7 versus frequency .6: overconfidence for this group by .1. Group Brier=.1²+.6×.4=.25, not .01; label randomness contributes variance.
+
+### 2. Calculation: Brier baseline
+
+**Hint 1.** Constant true prevalence .2.
+
+**Hint 2.** Compute p(1-p).
+
+**Worked solution.** Expected Brier=.2×.8=.16. For a constant wrong p=.5, expected loss=(.5-.2)^2+.16=.25.
+
+### 3. Debug: calibration fitted on training predictions
+
+**Hint 1.** Check whether base estimator saw those labels.
+
+**Hint 2.** Generate scores independent of fitting their corresponding base.
+
+**Worked solution.** Reserve a calibration subset or use cross-fitted predictions. Fit mapping using only those scores and labels, never final test. Compare raw and calibrated Brier, log loss, reliability counts and ranking on untouched test; monitor future population shift.
+
+## Quiz with answer explanations
+Does good ROC-AUC prove calibration?
+
+A: Yes
+
+B: No
+
+Answer: B. AUC is invariant to increasing score transforms that can alter probability meaning.
+
+## Real-world mini-project
+Compare raw and cross-fitted calibrated Iris probabilities using log loss, Brier score and reliability diagrams. Include bin counts and uncertainty, not only a smooth plotted line. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does good ROC-AUC prove calibration? Answer: AUC is invariant to increasing score transforms that can alter probability meaning. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Calibration compares predicted probabilities with observed frequencies among comparable predictions. Ranking and calibration are distinct: a model can order cases correctly while systematically overstating confidence. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Assess probability meaning with representative independent scores, count-aware reliability and proper scoring rules; keep calibration distinct from ranking and decision tuning.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/calibration.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

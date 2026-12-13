@@ -4,60 +4,271 @@ title: "Terminal and command line"
 status: published
 ---
 
-# Terminal and command line
-
-## Introduction
-A terminal hosts a shell or command-line program. Learn arguments, working directories, quoting and exit codes so scripts can be run reproducibly outside notebooks.
-
-## Learning objectives
-- `development-terminal-and-command-line-apply`: apply terminal and command line to a small reproducible problem, verify the result, and diagnose the failure described below
-- Predict the checked results before execution; explain why the boundary case differs from the ordinary case.
-- Choose an appropriate alternative and state the input assumptions.
-
-## Prerequisites
 Required lesson IDs: `development-file-systems`.
 
-You need basic Python variables, functions, loops and collections. Read each example as a complete program; examples do not rely on notebook state from another lesson.
+# Terminal and command line
 
-## Why the concept exists
-Package a dataset summarizer as a command with explicit inputs, a help message and validation errors. The aim is to replace an implicit assumption with an explicit, inspectable operation. Before adopting the technique in a larger pipeline, establish what one input item means and what should happen when it is missing, invalid or repeated.
+## The terminal is not the Python interpreter
 
-## Real-world motivation
-Package a dataset summarizer as a command with explicit inputs, a help message and validation errors.
+A graphical editor is convenient, but a reproducible project must also run from a terminal. A terminal displays input and output; a shell is a program that interprets command text, starts other programs, and connects their streams. Bash and zsh are common Unix-like shells; PowerShell is common on Windows and also runs on other systems. The Python interactive prompt (`>>>`) is not any of those shells. Type shell commands at the shell prompt, Python statements inside Python.
 
-## Intuitive explanation
-The shell interprets your command text, then launches a program with an argument list. Python can launch the same program directly with that list.
+You will navigate a folder, pass arguments including paths with spaces, inspect failures, and build a small dataset command with help, validation, and predictable output. No destructive command is needed.
 
-## Detailed theory
-A terminal window and a shell are different layers. PowerShell and POSIX shells use different commands and quoting rules: Get-Location versus pwd, Get-ChildItem versus ls, and different activation syntax. Python scripts receive arguments through sys.argv or a parser. Separate positional inputs from options and provide useful help/error messages. An argument containing spaces should remain one argument; do not solve this by concatenating untrusted shell text. In Python subprocess.run, a list with shell=False passes arguments directly and avoids shell metacharacter interpretation. Capture exit status and distinguish stdout results from stderr diagnostics. Environment activation affects command resolution, but calling a full interpreter path is often more reproducible. Never paste destructive commands without understanding their targets; this lesson operates only in memory or temporary directories.
+## Navigate and inspect the workspace
 
-## Mathematical formulation
-The relevant calculation or logical invariant in this lesson is: The argument list has one path argument and two option tokens. Spaces inside the path string do not increase the number of arguments when passed directly as a list.
+Make a fresh practice folder in a location you own. Do not run commands in a repository containing important changes unless you understand their targets.
 
-## Explanation of every symbol
-All quantities in the worked example refer to the small values explicitly shown, not a real study or a measured production workload. Counts refer to records or operations; units such as bytes, seconds and rows must not be interchanged. Python indexing starts at zero, and a half-open slice excludes its stop position.
+| Task | POSIX shell | PowerShell |
+|---|---|---|
+| Show current directory | `pwd` | `Get-Location` |
+| List entries | `ls` | `Get-ChildItem` |
+| Create a new directory | `mkdir academy-cli` | `New-Item -ItemType Directory academy-cli` |
+| Enter it | `cd academy-cli` | `Set-Location academy-cli` |
+| Inspect interpreter lookup | `command -v python3` | `Get-Command python` |
+| Run a file | `python3 summarize.py` | `py -3 summarize.py` |
 
-## Step-by-step derivation
-The argument list has one path argument and two option tokens. Spaces inside the path string do not increase the number of arguments when passed directly as a list. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+The names of installed interpreters vary. Use the interpreter you have verified rather than assuming every platform provides the same command. A full executable path works without relying on PATH lookup. On PowerShell an executable path containing spaces can be invoked with the call operator `&` followed by the quoted path. Activation of a virtual environment changes command resolution; it is not a requirement when you invoke its interpreter directly.
 
-## Solved numerical example
-The argument list has one path argument and two option tokens. Spaces inside the path string do not increase the number of arguments when passed directly as a list.
+## Commands, arguments and quoting
 
-## Python implementation from scratch
-Start with a small, hand-checkable input. This complete block includes assertions that fail if the stated behavior changes.
-
-```python
-import subprocess, sys
-code = "import sys; assert sys.argv[1:] == ['a file.csv', '--limit', '3']"
-result = subprocess.run([sys.executable,"-I","-c",code,"a file.csv","--limit","3"], capture_output=True, text=True, timeout=20)
-assert result.returncode == 0 and result.stdout == ""
+```text
+python3 summarize.py "a file.csv" --limit 3
+   |          |           |          |   |
+ executable  script      path       option value
 ```
 
-## NumPy implementation
-NumPy does not replace this Python language or workflow mechanism. Keep control and resource-management logic explicit; introduce arrays only when the data itself needs numerical vector operations. Wrapping this example in an array would not establish correctness or make its side effects safe.
+The shell must preserve the path as one argument; quotes group spaces and are normally removed by the shell when passing the argument. Exact expansion and quoting rules differ between shells. Do not concatenate externally provided strings into shell code. If another Python process runs a program, pass an explicit list with the default `shell=False` to avoid unnecessary shell parsing.
 
-## Professional library implementation
-A notebook cell is convenient for exploration; a command-line script makes inputs and execution order explicit for repeatable jobs. The second block is independent: it imports its own dependencies and constructs its own input. Read the API call together with its arguments, because a method name alone does not specify ordering, missingness, copying or error behavior.
+Arguments after a Python script name are available to the script through `sys.argv`; element zero is usually the script identity. A parser like argparse gives named options, integer conversion, validation and help text. An option is not automatically a number just because its text is `3`. Parse and then check the allowed domain.
+
+### Observe argument boundaries in a real child process
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython with subprocess access.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import subprocess
+import sys
+
+result = subprocess.run(
+    [sys.executable, "-I", "-c", "import sys; print(sys.argv[1:])",
+     "a file.csv", "--limit", "3"],
+    capture_output=True, text=True, timeout=20, check=True,
+)
+print(result.stdout, end="")
+```
+
+**Expected stdout:**
+
+```text
+['a file.csv', '--limit', '3']
+```
+
+The child receives exactly three user arguments. Spaces in the first list element do not split it. -I requests interpreter isolation from some configuration, not a security sandbox. sys.executable uses the actual native interpreter. The program prints its captured output.
+
+## Build the command interface before the implementation
+
+Our demonstration CLI accepts a positional path to a UTF-8 CSV file with a column called `value`, and `--limit` as a positive number of observations to include. It rejects malformed or nonfinite values in the selected rows and an empty selected dataset. It emits count and arithmetic mean as JSON. The default limit is 10. This deliberately simple schema is suitable for a synthetic fixture, not every real dataset.
+
+First inspect the parser separately so you can verify how command text maps to Python values.
+
+### Parse and validate a positive limit
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import argparse
+
+def positive_int(text):
+    n = int(text)
+    if n <= 0:
+        raise argparse.ArgumentTypeError("positive limit required")
+    return n
+
+parser = argparse.ArgumentParser(description="Summarize a local dataset")
+parser.add_argument("path")
+parser.add_argument("--limit", type=positive_int, default=10)
+options = parser.parse_args(["a file.csv", "--limit", "3"])
+print(options.path)
+print(options.limit, type(options.limit).__name__)
+print("help mentions limit:", "--limit" in parser.format_help())
+```
+
+**Expected stdout:**
+
+```text
+a file.csv
+3 int
+help mentions limit: True
+```
+
+argparse converts the option using positive_int, so the resulting value is an int and already satisfies the positivity rule. The path remains a string. In a saved script call parse_args() without a supplied list to parse its actual command-line arguments; passing a known list is useful in tests.
+
+## End-to-end local CLI lab
+
+The following lab writes a small script and fixture only inside a temporary directory, invokes the command as a child process, and verifies both output and failures. In a real project, save the source within the script variable as `summarize.py` and the fixture as `a file.csv`. Then run the equivalent terminal command:
+
+```bash
+python3 summarize.py "a file.csv" --limit 3
+python3 summarize.py --help
+```
+
+On Windows with the Python launcher, substitute `py -3` for `python3`. For example, `py -3 summarize.py "a file.csv" --limit 3`. A successful result prints a JSON object with count 3 and mean 4. The lab below runs the actual command and additionally checks an invalid option.
+
+### Run and test a small CSV command
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+**Runtime:** Native CPython, writable temporary filesystem and subprocess access; no external files or services.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import subprocess
+import sys
+import json
+
+script = """import argparse, csv, itertools, json, math
+
+def positive_int(text):
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError('positive limit required')
+    return value
+
+def main():
+    parser = argparse.ArgumentParser(description='Summarize values')
+    parser.add_argument('path')
+    parser.add_argument('--limit', type=positive_int, default=10)
+    args = parser.parse_args()
+    try:
+        with open(args.path, encoding='utf-8', newline='') as handle:
+            reader = csv.DictReader(handle)
+            if not reader.fieldnames or 'value' not in reader.fieldnames:
+                raise ValueError('missing value column')
+            values = [float(row['value']) for row in itertools.islice(reader, args.limit)]
+        if not values or not all(math.isfinite(v) for v in values):
+            raise ValueError('need finite observations')
+    except (OSError, ValueError, TypeError) as error:
+        parser.error(str(error))
+    print(json.dumps({'count': len(values), 'mean': sum(values) / len(values)}))
+
+if __name__ == '__main__':
+    main()
+"""
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / "summarize.py").write_text(script, encoding="utf-8")
+    (root / "a file.csv").write_text("value\n2\n4\n6\n", encoding="utf-8")
+    command = [sys.executable, "summarize.py", "a file.csv"]
+    def run(args):
+        return subprocess.run(command + args, cwd=root, text=True,
+                              capture_output=True, timeout=20)
+    ok = run(["--limit", "3"])
+    smaller = run(["--limit", "2"])
+    invalid = run(["--limit", "0"])
+    assert ok.returncode == smaller.returncode == 0
+    print(json.loads(ok.stdout))
+    print(json.loads(smaller.stdout))
+    print("invalid status:", invalid.returncode)
+    print("diagnostic:", "positive limit required" in invalid.stderr)
+    assert invalid.returncode != 0
+```
+
+**Expected stdout:**
+
+```text
+{'count': 3, 'mean': 4.0}
+{'count': 2, 'mean': 3.0}
+invalid status: 2
+diagnostic: True
+```
+
+The child parses the path and positive integer limit, reads at most that many data rows using islice, and validates the selected observations. The first result is (2+4+6)/3=4; the second is (2+4)/2=3. argparse reports the invalid limit with status 2 and a diagnostic. The parent prints and checks the results. No user dataset is touched. For extreme values, sum may overflow; a production numerical contract needs additional handling.
+
+## Streams, pipelines, and status
+
+A shell can redirect a command's stdout to a file or pipe it into another command. In a POSIX shell `>` replaces a destination file; use a new non-existing destination and understand the overwrite policy before using it. The `|` operator connects output to the next command; stderr is separate unless explicitly redirected. PowerShell pipelines can carry objects for PowerShell commands, and native-command stream behavior depends on version. Avoid treating two shells as identical.
+
+For an ordinary POSIX command, `echo $?` immediately afterward prints its status. For a native executable in PowerShell, inspect `$LASTEXITCODE`. If a CLI prints a success-looking message but returns nonzero, investigate its contract and diagnostics. Automated launchers should also validate the output artifact, because status alone cannot prove semantic correctness.
+
+## Practice with full solutions
+
+### 1. Count the arguments
+
+Why does `"a file.csv" --limit 3` contain three user arguments rather than four?
+
+**Solution.** The quoted path becomes one token, followed by the option token and its value token. The script name is a separate argv element. Without appropriate quoting the shell may split the path on spaces.
+
+### 2. Boundary validation
+
+Modify the parser to allow a default of 10 but reject zero and negative values. What happens if the user supplies `--limit apple`?
+
+**Solution.** The `positive_int` function in the parser lab converts with int, then rejects nonpositive results. argparse reports invalid integer syntax or the custom positivity error. Test `--limit 2` succeeds, `--limit 0` and `--limit -1` fail, and `--limit apple` fails conversion. The end-to-end lab verifies one actual failure path; extend it with the other two fixtures locally.
+
+### 3. Diagnose a missing command or file
+
+A terminal reports that `python3` cannot be found. Later Python starts, but cannot find the CSV. Are these the same error?
+
+**Solution.** No. The first is executable resolution: inspect PATH and the installed launcher/interpreter. The second occurs after launching Python: inspect the cwd, quoted argument, actual path and file permissions. Do not reinstall Python to repair a wrong data path.
+
+### 4. ML design exercise
+
+Turn an exploratory notebook into a reproducible CLI. Include a data root, model settings, output location and failure policy.
+
+**Solution.** Move the pure transformation into a function with explicit inputs and a CLI entry point guarded by `if __name__ == "__main__"`. Use argparse for typed, documented options. Keep secrets outside the command line and source. Choose a safe output naming policy, validate schema and domain, and return a nonzero status on fatal errors. Test help, an ordinary fixture, a path with spaces, malformed rows and an invalid setting. Use a checked-in synthetic fixture, not confidential data.
+
+## Interview and revision
+
+- Terminal displays input/output; shell parses commands; Python interprets Python source.
+- Quote paths in the shell and use an argument array in subprocess code.
+- Use the intended interpreter and explicit cwd; do not rely on incidental PATH or activation.
+- argparse separates syntax and domain validation. Useful help is part of a public CLI contract.
+- stdout, stderr and status are independent; never paste a destructive command blindly.
+
+References: [argparse](https://docs.python.org/3/library/argparse.html), [subprocess](https://docs.python.org/3/library/subprocess.html), [PowerShell about parsing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `development-terminal-and-command-line-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+The argument list has one path argument and two option tokens. Spaces inside the path string do not increase the number of arguments when passed directly as a list. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
+
+### Solved numerical example
+
+The argument list has one path argument and two option tokens. Spaces inside the path string do not increase the number of arguments when passed directly as a list.
+
+### Guided teaching lab
+
+The direct child receives exactly three user arguments: a file.csv as one string, --limit,3. argparse maps path to that spaced string and limit to integer three. A parsed integer zero is syntactically valid but rejected by the separate positive-domain rule.
+
+### Assumptions
+
+The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+Runtime boundary: Optional native process or dynamic-code demonstration; security review required before execution. Retained as a labelled optional demonstration, not a portable core execution claim.
+
+```python optional-runtime
+import subprocess, sys
+code = "import sys; assert sys.argv[1:] == ['a file.csv', '--limit', '3']"
+result = subprocess.run([sys.executable, '-I', '-c', code, 'a file.csv', '--limit', '3'], capture_output=True, text=True, timeout=20)
+assert result.returncode == 0 and result.stdout == ''
+```
 
 ```python
 import argparse
@@ -68,46 +279,6 @@ options = parser.parse_args(["a file.csv","--limit","3"])
 assert options.path == "a file.csv" and options.limit == 3
 assert "--limit" in parser.format_help()
 ```
-
-## Output interpretation
-The spaced filename remains one argument and the parser converts limit to integer 3. No external file is read or shell command injected.
-
-The assertions finish silently on success. An AssertionError indicates a mismatch; silence is not a performance score. Each block is independently runnable with its stated dependencies. No external credentials, paid services or learner uploads are required.
-
-## Visualization
-Trace the small example on paper using this sequence:
-
-```text
-declared input -> checked operation -> expected result
-invalid or ambiguous input -> explicit policy or error
-```
-
-The argument list has one path argument and two option tokens. Spaces inside the path string do not increase the number of arguments when passed directly as a list. First write the intended result without running code. Next evaluate the expression or operation on the smallest valid input. Finally inspect the boundary assertion and explain which assumption it tests. Preserve the original input when comparing two implementations so mutation does not accidentally change the experiment.
-
-## Practical implications
-Package a dataset summarizer as a command with explicit inputs, a help message and validation errors. Save the transformation with the input schema and the checks, rather than keeping only a final screenshot. A colleague should be able to rerun the same small fixture and explain any changed result after an upgrade.
-
-## Assumptions
-The examples use trusted, small, in-memory teaching inputs and Python 3.12 or later. They do not establish throughput, independence of observations or suitability for confidential data. Validate external input before applying the operation; type annotations and illustrative schemas do not enforce themselves.
-
-## Advantages
-The shell interprets your command text, then launches a program with an argument list. Python can launch the same program directly with that list. The explicit checked result makes the operation easier to review, teach and change than a long notebook with hidden state.
-
-## Limitations
-The examples validate argument parsing and trusted local subprocess behavior, not every shell’s interactive syntax.
-
-## Common mistakes
-Do not mix PowerShell and POSIX instructions blindly, interpolate external text into shell code or ignore nonzero return codes.
-
-## Comparison with alternatives
-A notebook cell is convenient for exploration; a command-line script makes inputs and execution order explicit for repeatable jobs.
-
-## Coding exercises
-Reject a nonpositive row limit after parsing it.
-
-Answer: Parsing establishes integer syntax; a separate range check establishes the allowed domain.
-
-Run this worked solution and then change one boundary input:
 
 ```python
 import argparse
@@ -122,25 +293,3 @@ try: limit(["--limit","0"])
 except ValueError: pass
 else: raise AssertionError("invalid limit accepted")
 ```
-
-## Mathematical exercises
-Without executing the program, explain the following result and identify its denominator or invariant: The argument list has one path argument and two option tokens. Spaces inside the path string do not increase the number of arguments when passed directly as a list.
-
-Answer: The argument list has one path argument and two option tokens. Spaces inside the path string do not increase the number of arguments when passed directly as a list. The important step is preserving the same definition of an observation throughout the calculation; changing the definition can produce a different, equally executable answer to a different question.
-
-## Quiz with answer explanations
-Does passing a list to subprocess require shell=True to preserve a filename with spaces? A: yes; B: no.
-
-Answer B. Direct argument passing preserves the list element as one argument without shell re-parsing.
-
-## Real-world mini-project
-Package a dataset summarizer as a command with explicit inputs, a help message and validation errors. Extend the worked exercise to two normal inputs and one edge case. Specify the accepted input fields, the expected output shape or type, and the behavior when an assumption fails. Deliver the source, a reproducible input fixture, expected results and a short explanation of one rejected or ambiguous input. Separate observed results from assumptions; do not claim that a toy example proves production reliability.
-
-## Interview questions
-How would you distinguish a correct result from a result that happens to look plausible? Answer: Do not mix PowerShell and POSIX instructions blindly, interpolate external text into shell code or ignore nonzero return codes. Demonstrate the difference with the smallest counterexample, then add an assertion that fails for the incorrect implementation.
-
-## Revision summary
-A terminal hosts a shell or command-line program. Learn arguments, working directories, quoting and exit codes so scripts can be run reproducibly outside notebooks. Remember the checked outcome: The spaced filename remains one argument and the parser converts limit to integer 3. No external file is read or shell command injected. The main caution is: The examples validate argument parsing and trusted local subprocess behavior, not every shell’s interactive syntax.
-
-## Further reading
-- [Python standard library](https://docs.python.org/3.12/library/index.html).

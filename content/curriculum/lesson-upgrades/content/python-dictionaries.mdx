@@ -1,0 +1,189 @@
+---
+id: python-dictionaries
+title: "Dictionaries"
+status: published
+---
+
+Required lesson IDs: `python-lists`.
+
+# Dictionaries
+
+## Introduction and objectives
+
+An ML engineer often wants to find a value using a meaningful key: model version by name, feature type by column, count by class label. A list uses positional indexes; a dictionary maps hashable keys to values. It expresses a lookup contract rather than an ordered numerical vector.
+
+You know lists and sets. Learn dictionary construction, insertion, lookup, deletion, iteration, defaults, nested records, frequency tables and schema validation. Choose a missing-key policy before accessing input records.
+
+## Mapping semantics
+
+`{"age": 32, "city": "Chennai"}` maps two unique string keys to their values. `d[key]` returns the associated value or raises `KeyError`; `d[key]=value` inserts or replaces a mapping. Keys must be hashable; values can be any objects. Equal keys occupy one entry, even when provided with different compatible numeric types. Dictionaries preserve insertion order in supported Python versions; updating an existing key does not move it, but deletion and reinsertion does. Mapping equality compares key/value associations, not insertion order. A repeated literal key retains the last value, which can hide mistakes.
+
+```text
+key          value
+"cat" ------> 2
+"dog" ------> 1
+"bird"        absent (no entry)
+```
+
+The implementation uses hashing and equality for typical average constant-time lookup, but that is not a worst-case guarantee. `in d` checks keys, not values. `d.keys()`, `d.values()` and `d.items()` provide dynamic views; `for key,value in d.items()` visits pairs. Changing dictionary size while iterating its views is unsafe and can raise `RuntimeError`; build a separate mapping or iterate a snapshot of keys.
+
+| Operation | Behavior |
+|---|---|
+| `d.get(k, default)` | returns fallback without inserting |
+| `d.setdefault(k, default)` | inserts fallback if absent, returns current value |
+| `d.pop(k)` | removes and returns value; may raise KeyError |
+| `d.update(other)` | mutates mapping with provided entries |
+| `d.copy()` | new shallow outer mapping |
+
+`d.get(k)` returns None when absent, which cannot distinguish absent from a key explicitly mapped to None. Use `k in d`, a unique sentinel, or explicit validation. Be careful with nested dictionaries: a shallow copy shares nested mutable objects. For ML config, keep default and run-specific overrides separate and define merge policy (shallow versus recursive).
+
+## Worked frequency example
+
+Let c_j be the count of label j, and N the total number of observations. A frequency map stores each distinct label as a key and its count as a value. Assuming every record contributes one label,
+
+$$
+N=\sum_j c_j,\qquad p_j=\frac{c_j}{N},\quad N>0.
+$$
+
+For counts a:3, b:1, N=3+1=4 and p_a=3/4=0.75. The fraction describes observations, not distinct categories. Dividing by the number of keys (2) would give 1.5, not a valid fraction. The empty map gives N=0, so there is no observed class proportion.
+
+### Build a label frequency dictionary
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+counts = {}
+for label in ["cat", "dog", "cat"]:
+    counts[label] = counts.get(label, 0) + 1
+print(counts)
+print(counts.get("bird", 0))
+print("bird" in counts)
+total = sum(counts.values())
+print(f"cat fraction: {counts['cat'] / total:.3f}")
+```
+
+**Expected stdout:**
+
+```text
+{'cat': 2, 'dog': 1}
+0
+False
+cat fraction: 0.667
+```
+
+A missing key contributes an initial count of zero; assignment then stores one. Subsequent occurrences increment the existing count. `get` on bird does not mutate counts. Summing values counts all observations; division produces an approximate displayed fraction.
+
+### Missing values and a standard frequency tool
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from collections import Counter
+record = {"age": None, "income": 0}
+print(record.get("age"), record.get("city"))
+print("age" in record, "city" in record)
+counts = Counter(["a", "b", "a", "c", "b", "a"])
+print(dict(counts))
+print(counts.most_common(1))
+```
+
+**Expected stdout:**
+
+```text
+None None
+True False
+{'a': 3, 'b': 2, 'c': 1}
+[('a', 3)]
+```
+
+The first two fields expose the same get result but different membership. The zero income is valid under the shown schema. `Counter` automates a frequency map and can rank counts. For equal counts, `most_common` follows first encounter order; document tie policy if it matters.
+
+## Practical ML contract: schema keys and types
+
+A schema describes required fields and their allowed types. A dictionary can represent simple type expectations, but it is not full domain validation. An integer field may need positivity, a float may need finiteness, and a categorical field may need a vocabulary. The sample validator uses exact built-in types, rejecting bool as an int; its strictness is deliberate rather than universally correct. Extra fields are rejected to catch misspellings. Real applications often use validated schemas such as Pydantic; that topic comes later.
+
+## Practice and complete solutions
+
+1. Predict `d={"x":1}; d.get("y",5)`. Solution: returns 5; d remains `{"x":1}`. `d.setdefault("y",5)` would insert y.
+2. Numerical: counts a:3,b:2,c:1. Hint: sum frequencies. Solution: N=6, p_a=0.5, p_b=1/3, p_c=1/6. The proportions sum to one mathematically; decimal displays may not sum exactly due to rounding.
+3. Debug a record with `age=None` and a missing city: using `get` alone cannot distinguish them. Solution: check membership first. If absence and explicit null have different semantics, preserve that distinction.
+4. **ML mini-project:** validate schema keys and types. Report missing, unexpected and wrong-type fields separately, using sorted diagnostics for stable tests. Hint: use set differences for keys and loop only over common keys.
+
+### Worked record-schema validation
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def validate(record, schema):
+    missing = sorted(schema.keys() - record.keys())
+    extra = sorted(record.keys() - schema.keys())
+    wrong = []
+    for key in schema.keys() & record.keys():
+        if type(record[key]) is not schema[key]:
+            wrong.append(key)
+    return missing, extra, sorted(wrong)
+
+schema = {"age": int, "score": float}
+print(validate({"age": 32, "score": 0.5}, schema))
+print(validate({"age": True, "extra": 1}, schema))
+print(validate({}, schema))
+```
+
+**Expected stdout:**
+
+```text
+([], [], [])
+(['score'], ['extra'], ['age'])
+(['age', 'score'], [], [])
+```
+
+Dictionary keys views support set-like operations. Missing and extra fields are determined first; type checks access only shared keys, preventing KeyError. The second case reports score missing, extra unexpected and age wrong (bool not exact int). This is structural validation only, not range/finiteness validation.
+
+5. **Interview:** what would make dictionary lookup slower than expected? Solution: expensive custom hash/equality methods, collisions, resizing, or memory/cache effects. Average constant-time reasoning assumes ordinary hashing; do not promise exact time. Keep keys immutable in their equality/hash behavior.
+
+## Revision and references
+
+Dictionaries map unique keys to values; `get` does not insert, views reflect changes, and copying is shallow. Preserve missing versus null, count frequencies using values rather than key count, and validate required fields and types explicitly.
+
+- [Python mapping types](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict)
+- [Python data structures](https://docs.python.org/3/tutorial/datastructures.html#dictionaries)
+- [collections.Counter](https://docs.python.org/3/library/collections.html#collections.Counter)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `python-dictionaries-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Trace the input, evaluate the expression on the right of each assignment, then update the binding or object. At a branch choose the first matching block; at a loop repeat its body per visited item. The numerical reasoning for this lesson is: 3/(3+1) = 0.75; the denominator sums frequencies, not distinct keys.
+
+### Solved numerical example
+
+Question: If counts are \{"a":3,"b":1\}, what fraction belongs to a?
+
+Solution: 3/(3+1) = 0.75; the denominator sums frequencies, not distinct keys.
+
+### Guided teaching lab
+
+The counter sees cat then dog then cat. Its states are cat:1, then cat:1/dog:1, then cat:2/dog:1. get("bird",0) returns zero but bird in counts remains False.
+
+### Assumptions
+
+Examples run in Python 3 with exactly the stated inputs. They are small teaching cases, not measurements of model quality or production throughput.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+counts = {}
+for label in ["cat", "dog", "cat"]:
+    counts[label] = counts.get(label, 0) + 1
+print(counts)
+print(counts.get("bird", 0))
+print("bird" in counts)
+```

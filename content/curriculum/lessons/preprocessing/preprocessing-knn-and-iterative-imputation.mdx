@@ -4,57 +4,292 @@ title: "KNN and iterative imputation"
 status: published
 ---
 
+Required lesson IDs: `preprocessing-mean-median-and-mode-imputation`, `unsupervised-distance-metrics`.
+
 # KNN and iterative imputation
 
-## Introduction
-
-Multivariate imputation uses observed relationships between features. KNN borrows values from similar rows; iterative imputation repeatedly predicts each incomplete feature from the others.
+A single median is the same for every missing row. What if two houses have missing electricity bills, but one has 40 square metres of floor space and the other has 200? Their observed features can provide different clues. K-nearest-neighbour (KNN) imputation borrows values from similar training rows; iterative imputation learns conditional relationships between features. Both methods can outperform a constant rule when useful relationships exist, but both depend on assumptions and neither magically recovers the true missing value.
 
 ## Learning objectives
 
-- `preprocessing-knn-and-iterative-imputation-apply`: derive missing-aware distance and compute a neighbor-based fill
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
+- Compute missing-aware distances and uniform or distance-weighted donor estimates.
+- Explain how feature scale, overlap, ties and absent donors affect KNN.
+- Trace chained conditional-model updates and distinguish deterministic filling from multiple imputation.
+- Evaluate imputers without learning from validation rows or hidden targets.
 
-## Prerequisites
-Required lesson IDs: `preprocessing-mean-median-and-mode-imputation`, `unsupervised-distance-metrics`.
+**Prerequisites:** Mean, median and mode imputation; distance metrics. We use continuous numerical features and toy fixtures with known answers, then an artificially masked subset of the measured Iris dataset.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+## Missing-aware distance and donors
 
-## Why the concept exists
+Let $x,z\in\mathbb R^d$ denote two rows conceptually, with some coordinates missing. Let $J$ be their shared observed coordinates and $m=|J|$. Scikit-learn's `nan_euclidean` metric uses
 
-A single column summary ignores useful observed covariates. Conditional methods can exploit them, provided the similarity or prediction model is appropriate.
+$$D(x,z)=\sqrt{\frac{d}{m}\sum_{j\in J}(x_j-z_j)^2},\quad m>0.$$
 
-## Real-world motivation
+The factor $d/m$ adjusts the squared sum for the fraction of coordinates compared. When $m=0$, the distance is undefined, not zero. This adjustment resembles estimating the full squared sum by scaling a sample of coordinates, but it can be unreliable when missingness is selective or features differ in variance. Donors for missing feature $k$ must have an observed value in that feature. Choose the $K$ nearest eligible donors with defined distances. Uniform fill is their average:
 
-Two flower measurements may help predict a third missing measurement. Scaling, overlap and training-only fitting determine whether apparent neighbors are meaningful.
+$$\widehat x_k=\frac{1}{K}\sum_{i\in N_k} z_{ik}.$$
 
-## Intuitive explanation
+Here $N_k$ is the chosen donor set and $K$ its actual size (which can be smaller than requested). With positive distances and inverse-distance weights $w_i=1/D_i$, use
 
-KNN asks which measured examples look similar where comparisons are possible. Iterative imputation asks what each feature’s conditional predictor says given the current estimates of the others.
+$$\widehat x_k=\frac{\sum_{i\in N_k}w_i z_{ik}}{\sum_{i\in N_k}w_i}.$$
 
-## Detailed theory
+If a zero-distance donor exists, an inverse weighting implementation needs an explicit zero policy. Scikit-learn gives weight only to zero-distance neighbours when present. Zero distance on the shared features does not imply identical unseen values. Ties may depend on donor order; do not claim universal deterministic tie resolution across implementations.
 
-Missing-aware Euclidean distance rescales the squared difference over shared observed coordinates by total feature count divided by shared count. KNN then averages donor values for the feature being filled, with optional distance weights. Iterative methods initialize fills, fit conditional models for each feature using observed target entries, update missing entries and repeat. A deterministic completed table is not multiple imputation or an automatic uncertainty interval.
+### Hand calculation
 
-## Mathematical formulation
+The query is $(2,?)$, donors are $(1,10)$ and $(3,30)$. Both share one of two coordinates. The squared difference in the first coordinate is 1 for either donor. Each distance is $\sqrt{(2/1)\cdot1}=\sqrt 2$. With two uniform donors, fill $(10+30)/2=20$. If the query's first coordinate becomes 1.5, distances are $0.5\sqrt 2$ and $1.5\sqrt 2$, so inverse weights have ratio 3:1. The fill becomes $(3\cdot10+1\cdot30)/4=15$.
 
-$d(x,z)=\sqrt{(D/m)\sum_{j\in O}(x_j-z_j)^2}$ for shared observed set O of size m. A uniform-neighbor fill is $\hat x_k=K^{-1}\sum_{i\in N_K}x_{ik}$ among eligible donors.
+```text
+                 query x=2
+ donor (1,10)  <--- equal distances ---> donor (3,30)
+                         |
+                   missing y=20
+```
 
-## Explanation of every symbol
+### Pure Python implementation
 
-$D$ is feature count, m number of shared observed coordinates, O their index set, x and z rows, k the missing feature, K chosen neighbor count and $N_K$ its donor set. No-overlap comparisons require an explicit undefined-distance fallback.
+```python
+from math import sqrt
+def distance(a, b):
+    shared = [(u, v) for u, v in zip(a, b) if u is not None and v is not None]
+    if not shared:
+        return None
+    return sqrt(len(a) / len(shared) * sum((u - v) ** 2 for u, v in shared))
+donors = [[1., 10.], [3., 30.]]
+query = [2., None]
+distances = [distance(query, row) for row in donors]
+print('Distances:', [round(d, 3) for d in distances])
+print('Uniform fill:', sum(row[1] for row in donors) / len(donors))
+print('No overlap:', distance([None, 1], [2, None]))
+```
 
-## Step-by-step derivation
+Expected output:
+
+```text
+Distances: [1.414, 1.414]
+Uniform fill: 20.0
+No overlap: None
+```
+
+`zip` enumerates aligned coordinates; the condition excludes missing pairs. The teaching function assumes equal-length inputs; a production routine should check dimensions and finite observed values. A real KNN imputer must also sort eligible donors per target feature and implement fallbacks.
+
+### Scikit-learn: check distances and fills
+
+```python
+import numpy as np
+from sklearn.impute import KNNImputer
+from sklearn.metrics.pairwise import nan_euclidean_distances
+train = np.array([[1., 10.], [3., 30.]])
+query = np.array([[2., np.nan], [1.5, np.nan]])
+print('Distances:', np.round(nan_euclidean_distances(query, train), 3).tolist())
+for weights in ['uniform', 'distance']:
+    imp = KNNImputer(n_neighbors=2, weights=weights).fit(train)
+    print(weights, np.round(imp.transform(query), 3).tolist())
+```
+
+Expected output:
+
+```text
+Distances: [[1.414, 1.414], [0.707, 2.121]]
+uniform [[2.0, 20.0], [1.5, 20.0]]
+distance [[2.0, 20.0], [1.5, 15.0]]
+```
+
+Fitting stores the training donor matrix, not a target prediction. The query's measured coordinates stay unchanged. If no distances are defined for an otherwise observable training feature, `KNNImputer` uses the training feature mean. All-empty training columns require a declared keep/drop policy. Do not append held-out rows to the donor pool. Numeric scale matters: squared differences in dollars may dominate those in years. For heterogeneous continuous units, consider scaling *before* computing distances, using statistics estimated on observed training values; `StandardScaler` ignores NaNs during fit and retains them during transform. For nominal categories, Euclidean averaging is generally inappropriate.
+
+## Iterative imputation: learn relationships, not just proximity
+
+Suppose observed rows include $(x,y)=(1,10),(3,30)$, and a query has $x=2,y$ missing. A fitted conditional line $y=\beta_0+\beta_1x$ gives
+
+$$\beta_1=\frac{30-10}{3-1}=10,\qquad\beta_0=10-10(1)=0.$$
+
+Then $\widehat y=0+10(2)=20$. This coincides with uniform KNN in the symmetric example, but the line can extrapolate whereas uniform KNN stays inside the donor range. With more features and missing values, predictors for one conditional regression may themselves need fills.
+
+A chained algorithm proceeds as follows:
+
+1. Record the original mask and initialize missing cells (e.g. observed means).
+2. For feature $j$, use rows where that feature was originally observed as regression targets. Use current values of other features as predictors.
+3. Predict entries that were originally missing in feature $j$; replace only those cells.
+4. Move to the next feature and repeat sweeps until a maximum number or convergence criterion. Store fitted models/order for transforming new rows without refitting on them.
+
+The conditional models need not imply a coherent joint probability model. Deterministic convergence is a numerical stopping condition, not proof of statistical truth. Scikit-learn's `IterativeImputer` is experimental and defaults to Bayesian ridge regression; explicitly importing the enabling module makes it available. Its posterior-sampling option can generate stochastic completed datasets under a suitable model, but multiple imputation also requires repeated datasets and appropriate pooling of estimates/uncertainty. A single deterministic table is not multiple imputation.
+
+### A single conditional update with known coefficients
+
+```python
+import numpy as np
+x = np.array([1., 2., 3., 4.])
+y = np.array([10., np.nan, 30., 40.])
+observed = ~np.isnan(y)
+A = np.column_stack([np.ones(observed.sum()), x[observed]])
+coef = np.linalg.lstsq(A, y[observed], rcond=None)[0]
+completed = y.copy()
+completed[~observed] = coef[0] + coef[1] * x[~observed]
+print('Intercept/slope:', np.round(coef, 6).tolist())
+print('Completed y:', np.round(completed, 6).tolist())
+```
+
+Expected output:
+
+```text
+Intercept/slope: [0.0, 10.0]
+Completed y: [10.0, 20.0, 30.0, 40.0]
+```
+
+The design matrix has a constant column and the observed predictors. Least squares solves the conditional model only on measured targets. The coefficients may show a signed floating-point zero on some numerical libraries; it has the same value as zero. This is a single update, not a full chained imputer. If a target has no observations or predictors contain no useful signal, the conditional model is not identified by these data.
+
+### Compare KNN and iterative imputation on held-out artificial blanks
+
+Use a reproducible split of measured Iris features, then mask held-out cells independently. Since we retain the measured originals **for evaluation only**, we can calculate MAE for artificially hidden cells. This does not establish performance under real MNAR missingness.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.impute import KNNImputer, SimpleImputer
+from sklearn.experimental import enable_iterative_imputer
+from sklearn.impute import IterativeImputer
+from sklearn.pipeline import make_pipeline
+X, y = load_iris(return_X_y=True)
+train, test = train_test_split(X, test_size=0.2, random_state=7, stratify=y)
+train[::9, 1] = np.nan
+masked = test.copy()
+masked[::3, 1] = np.nan
+missing = np.isnan(masked)
+for name, imp in [('median', SimpleImputer(strategy='median')),
+                  ('KNN', KNNImputer(n_neighbors=3)),
+                  ('iterative', IterativeImputer(random_state=7, max_iter=20))]:
+    scale = StandardScaler().fit(train)
+    result = scale.inverse_transform(imp.fit(scale.transform(train)).transform(scale.transform(masked)))
+    error = np.mean(np.abs(result[missing] - test[missing]))
+    print(name, 'shape:', result.shape, 'MAE:', round(float(error), 4),
+          'observed preserved:', bool(np.allclose(result[~missing], test[~missing])))
+```
+
+Expected output (native package versions recorded in evidence; numerical results can vary slightly):
+
+```text
+median shape: (30, 4) MAE: 0.26 observed preserved: True
+KNN shape: (30, 4) MAE: 0.19 observed preserved: True
+iterative shape: (30, 4) MAE: 0.1838 observed preserved: True
+```
+
+`scale.fit(train)` estimates training means and scales, ignoring inserted NaNs. Both donor and query distances are calculated in those same units. `inverse_transform` restores original measurement units before MAE. The mask selects only originally hidden held-out cells, not all observed values (which would dilute error). The test labels are used only for the stratified split, never as predictors. These example results are illustrative for this masking and split; choose imputation hyperparameters in a separate training-validation procedure, not on this held-out score.
+
+## Visualize the two-neighbour rule
+
+Runtime boundary: Optional fixture context required by author capture wrapper; not silently executed. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(figsize=(6, 3.6))
+ax.scatter([1, 3], [10, 30], marker='o', s=80, label='Training donors')
+ax.scatter([1.5], [20], marker='s', label='Uniform KNN')
+ax.scatter([1.5], [15], marker='D', label='Inverse-distance KNN')
+ax.axvline(1.5, linestyle=':', label='Observed query x')
+ax.set(xlabel='Observed feature x', ylabel='Missing feature y (estimate)',
+       title='The same donor set can yield different estimates')
+ax.legend(fontsize=8)
+fig.tight_layout()
+print('Uniform:', 20, 'weighted:', 15)
+plt.show()
+```
+
+Expected output:
+
+```text
+Uniform: 20 weighted: 15
+```
+
+The plotted query markers are alternative estimates, not measured points. In high dimensions, proximity can lose discriminative value and little overlap makes distances fragile. KNN can store large training matrices and incur costly distance computations. Iterative methods may need many regressions and can extrapolate implausibly; consider meaningful bounds, model stability and distribution shift. Neither should be chosen automatically over a median baseline.
+
+## Practice with solutions
+
+**Hints before checking the worked solutions:** Identify which coordinates are jointly observed before computing distance. For the coding task, compare only entries that were originally known; estimate the replacement from training donors and do not fit on the test row.
+
+**Calculation.** Query $(2,?)$, donors $(1,10),(3,50)$. Solution: shared distances still $\sqrt 2$; uniform fill $(10+50)/2=30$. The missing coordinate does not contribute to distance.
+
+**Coding.** Check that observed entries are unchanged and output is finite after a train-only transform.
+
+```python
+import numpy as np
+from sklearn.impute import KNNImputer
+train = [[1., 10.], [3., 30.]]
+query = np.array([[2., np.nan]])
+result = KNNImputer(n_neighbors=2).fit(train).transform(query)
+print(result.tolist())
+print('Finite:', bool(np.isfinite(result).all()))
+print('Measured preserved:', bool(np.array_equal(result[~np.isnan(query)], query[~np.isnan(query)])))
+```
+
+Expected output:
+
+```text
+[[2.0, 20.0]]
+Finite: True
+Measured preserved: True
+```
+
+**Debugging.** A colleague computes distance with `np.nan_to_num(query)` and treats blanks as zero. A missing coordinate contributes a fabricated difference, often dominating the distance. Use shared observed coordinates and handle no overlap explicitly.
+
+**Application.** An imputation model predicts income using a future payment outcome. Remove that unavailable input and validate the entire imputer within each training fold, preserving deployment feature availability. Use a temporal/grouped split if appropriate.
+
+**Interview.** Why is iterative imputation not automatically multiple imputation? Repeated deterministic sweeps refine one table. Multiple imputation creates appropriate stochastic datasets, analyzes them separately and combines estimates with between- and within-imputation uncertainty.
+
+## Revision and references
+
+KNN uses shared-coordinate distances and eligible observed donors. Iterative imputation uses conditional models; both must be fitted on training only. Scale consciously, compare to a simple baseline, retain true measured values, and report missingness assumptions.
+
+- [Scikit-learn imputation guide](https://scikit-learn.org/stable/modules/impute.html).
+- [Missing-aware Euclidean distance](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.pairwise.nan_euclidean_distances.html).
+- [IterativeImputer](https://scikit-learn.org/stable/modules/generated/sklearn.impute.IterativeImputer.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `preprocessing-knn-and-iterative-imputation-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
 
 If each observed coordinate is treated as an exchangeable representative of the full coordinate set, the shared squared-distance sum estimates an m-out-of-D portion of the full distance. Multiplying by D/m restores that scale. This is a modeling convention, not recovered unknown distances. Given a fixed donor set, minimizing squared error to donor values gives their arithmetic mean, deriving the uniform fill. Iterative regression instead estimates a conditional map, so its result depends on model family and stopping policy.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** q is query, r donor, p total feature count, O shared-observed coordinates and m their positive count.
+
+$$d(q,r)=\sqrt{(p/m)\sum_{j\in O}(q_j-r_j)^2}$$
+
+**Step 2.** The first donor differs by one on the only shared coordinate.
+
+$$d=\sqrt{(2/1)(2-1)^2}=\sqrt2$$
+
+**Step 3.** The second donor ties at the same distance.
+
+$$d=\sqrt{(2/1)(2-3)^2}=\sqrt2$$
+
+**Step 4.** Uniformly average the target coordinate of both selected donors; this is an estimate, not an observed value.
+
+$$\widehat q_2=(10+30)/2=20$$
+
+### Solved numerical example
 
 Query $(2,missing)$ and donors $(1,10),(3,30)$ share one of two coordinates. Both distances are the square root of 2. With two uniform neighbors, the second-coordinate fill is $(10+30)/2=20$. Choosing one neighbor introduces a tie policy and can give a different answer.
 
-## Python implementation from scratch
+### Guided teaching lab
 
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+Query [2,missing] and donors [1,10],[3,30] share one of two coordinates. Each squared observed difference is one, multiplied by two gives distance sqrt(2). Uniform two-neighbor filling averages ten and thirty to twenty. Changing only donor target thirty to fifty leaves distances unchanged and changes fill to thirty.
+
+### Assumptions
+
+Similarity requires compatible scales and useful observed overlap. Conditional regression requires a suitable relationship model. A missingness mechanism and inferential uncertainty still need separate consideration.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -67,14 +302,6 @@ for row in donors:
 np.testing.assert_allclose(distance, np.sqrt([2., 2.]))
 assert donors[:, 1].mean() == 20.
 ```
-
-## NumPy implementation
-
-The scratch block makes fitted statistics and transformation rules explicit. It uses copies instead of silently overwriting the raw input. Check missing masks, feature order and output dimensions before fitting a downstream model; a numerically finite array can still contain leaked or semantically invalid features.
-
-## Professional library implementation
-
-The second block uses measured Iris features. Any missing values or category bins introduced here are explicitly constructed teaching transformations, not claims about defects in the original dataset. Fit transformations only on the training side of a predictive evaluation.
 
 ```python
 import numpy as np
@@ -89,70 +316,3 @@ for imputer in [KNNImputer(n_neighbors=3), IterativeImputer(random_state=7, max_
     assert completed.shape == X.shape and np.isfinite(completed).all()
     np.testing.assert_allclose(completed[~np.isnan(X)], X[~np.isnan(X)])
 ```
-
-## Output interpretation
-
-Assertions check the worked arithmetic and transformation invariants without printing an invented score. Successful execution validates these examples, not the suitability of the preprocessing policy for every population or downstream estimator.
-
-## Visualization
-
-Draw two features with a query projected onto its one visible axis. Highlight eligible donors and the values they lend in the missing dimension. For iterative filling, draw a loop through conditional feature models.
-
-## Practical implications
-
-Keep raw records, a fit-time provenance log and a versioned feature schema. Put data-dependent preprocessing inside each cross-validation training fold. At prediction time apply the frozen transformation; do not refit using the current batch merely because it has the expected columns.
-
-## Assumptions
-
-Similarity requires compatible scales and useful observed overlap. Conditional regression requires a suitable relationship model. A missingness mechanism and inferential uncertainty still need separate consideration.
-
-## Advantages
-
-Multivariate relationships can improve on constant fills. A brute-force KNN query against n rows costs $O(nd)$; imputing many rows can approach quadratic work in sample count.
-
-## Limitations
-
-Distances degrade in high dimensions and can be incomparable with little overlap. Iterative models can be expensive or unstable. Sparse observed data cannot identify arbitrary missing structure.
-
-## Common mistakes
-
-Do not calculate distances on unscaled heterogeneous units without justification. Do not include downstream labels as imputation inputs unless they are truly available at prediction time. Do not equate iteration with uncertainty propagation.
-
-## Comparison with alternatives
-
-Simple imputation is cheaper and easier to audit; KNN is local and instance-based; iterative imputation learns conditional feature maps. Compare them inside complete predictive pipelines.
-
-## Coding exercises
-
-Change donor values in the second coordinate to 10 and 50. Answer: distances stay unchanged because that coordinate is missing in the query, while the two-neighbor fill becomes 30.
-
-## Mathematical exercises
-
-With D equal to 4 and two shared squared differences equal to 1 and 4, compute distance. Answer: square root of $(4/2)(1+4)$, or square root of 10.
-
-## Quiz with answer explanations
-
-Does a deterministic iterative fill produce multiple-imputation uncertainty?
-
-A: Yes
-
-B: No
-
-Answer: B. Multiple imputation requires repeated appropriately stochastic completed datasets and a valid pooling procedure.
-
-## Real-world mini-project
-
-Mask a known Iris feature under a fixed mechanism, compare KNN and iterative reconstructions using withheld original values, and separately evaluate downstream predictions. Record scaling and no-overlap behavior.
-
-## Interview questions
-
-Why can shared-coordinate distance mislead? Answer: different pairs may be compared on different weakly representative features. What does K control? Answer: locality versus averaging; larger K smooths more and can borrow from less similar cases.
-
-## Revision summary
-
-Multivariate fills exploit relationships under explicit similarity or model assumptions. Preserve observed entries and validate both reconstruction and downstream effects.
-
-## Further reading
-
-- [Scikit-learn preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html)
-- [Scikit-learn imputation](https://scikit-learn.org/stable/modules/impute.html)

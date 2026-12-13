@@ -1,49 +1,270 @@
 ---
 id: specialized-q-learning
-title: "Q-learning: sampled Bellman targets and terminal transitions"
+title: "Q-learning"
 status: published
 ---
 
-# Q-learning: sampled Bellman targets and terminal transitions
-
-## Introduction
-Q-learning estimates action values from sampled transitions. Its target uses the best estimated next-state action value, while the behavior collecting data may explore. A small table exposes the update before neural approximation is introduced.
-
-## Learning objectives
-- `specialized-q-learning-apply`: derive a tabular Q-learning update, apply terminal-aware bootstrapping and train a bounded deterministic toy policy.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `specialized-policies-and-mdp`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Q-learning
 
-## Why the concept exists
-Exact transition probabilities may be unknown. Sampled experience can update a value table without constructing a complete environment model.
+## 1. Learn values when dynamics are not known
 
-## Real-world motivation
-A local navigation simulator can provide transition samples for learning. Real applications need much stronger evidence about state representation, exploration costs and evaluation than success in a three-state teaching world.
+The MDP lesson computed an optimal decision from a known transition table. In many environments the agent does not know the transition probabilities. It can take actions and observe transitions, but cannot sum over every possible successor in advance. **Q-learning** estimates the expected discounted return of a state-action pair by learning from sampled experience. It is a model-free, off-policy temporal-difference algorithm for discrete actions.
 
-## Intuitive explanation
-Keep a score for every state-action pair. After trying an action, compare the current score with immediate reward plus the best estimated future score. Move partway toward that target.
+By the end you should derive the terminal-aware update, work a numerical step, implement a table and exploration policy, verify learned values against exact small-model values, and distinguish local empirical success from the theorem about convergence. Prerequisites: expected return, policies and MDPs, Bellman optimality, arrays. The environment is a local synthetic three-position line world with explicitly defined dynamics and no external control.
 
-## Detailed theory
-Q-learning is off-policy because the maximizing target need not use the behavior action that collected the data. In tabular finite stationary settings, convergence requires conditions such as sufficient visitation and appropriate learning-rate schedules; a fixed-rate short toy loop is not that theorem. True terminal transitions have no future task return. Time-limit truncation may still bootstrap if the underlying task continues, using the correct final observation. The max operator can overestimate noisy values, motivating variants such as double Q-learning. State aliasing and poor exploration can prevent reliable learning even when the update is implemented correctly.
+## 2. From Bellman optimality to a sampled update
 
-## Mathematical formulation
-$y=r+\gamma(1-d)\max_{a\prime}Q(s\prime,a\prime)$ and $Q(s,a)\leftarrow Q(s,a)+\alpha[y-Q(s,a)]$. Here d marks true task termination, not every collection cutoff.
+Let $Q^*(s,a)$ denote the optimal expected discounted return when first taking action a at state s, then acting optimally. The Bellman optimality equation is
 
-## Explanation of every symbol
-s,a are current state/action, s-prime successor state, r observed reward, gamma discount, alpha learning rate and y the sampled target. Q stores expected return estimates. d is one for true terminal transitions and zero otherwise.
+$$Q^*(s,a)=\sum_{s'}P(s'\mid s,a)[r(s,a,s')+\gamma\max_{a'}Q^*(s',a')],$$
 
-## Step-by-step derivation
+where $P$ is the known-model successor probability, $r$ the conditional expected transition reward, $\gamma\in[0,1)$ the discount, and the maximum ranges over legal successor actions. True terminal successor value is zero. The unknown-model agent observes a sample $(s,a,r,s',d)$ rather than the full sum. Here the lowercase r in a sample denotes the realized reward, and d is 1 for true task termination, otherwise 0. A **target** based on the current table Q is
+
+$$y=r+\gamma(1-d)\max_{a'}Q(s',a').$$
+
+The current prediction is $Q(s,a)$ and the temporal-difference (TD) error is
+
+$$\delta=y-Q(s,a).$$
+
+Move the selected entry partway toward the target, with learning rate $0<\alpha\leq1$:
+
+$$\boxed{Q(s,a)\leftarrow Q(s,a)+\alpha\delta=(1-\alpha)Q(s,a)+\alpha y.}$$
+
+The target is computed before changing the entry. If the successor is the same state, changing the entry first could alter its own target; read values from the old table for that update. Unselected entries are unchanged. If the target were held fixed, the update is gradient descent on $(Q(s,a)-y)^2/2$, since derivative with respect to the entry is $Q(s,a)-y=-\delta$. Because the target itself uses estimates, this is a semi-gradient/bootstrapped update, not ordinary supervised regression to immutable ground truth. Averaging the sample target conditional on the current table and chosen state-action pair gives the Bellman optimality operator applied to that table. Individual samples can be noisy.
+
+```text
+experience: (s, a, r, s_next, terminated, truncated)
+                         |
+               read next-state Q values
+                         |
+     terminal? yes -> y=r; no -> y=r+gamma*max next Q
+                         |
+              delta = y - Q[s,a]
+                         |
+               change selected entry only
+                         |
+       end collection on terminated OR truncated
+```
+
+The policy that **collects** samples may explore, e.g. epsilon-greedy. The target uses a maximizing next action regardless of the next action actually selected by the behavior policy. This makes Q-learning off-policy. In SARSA (on-policy TD control under the usual setup), the target for a nonterminal transition is $r+\gamma Q(s',a')$ where $a'$ is the next action sampled from the behavior policy. It therefore values the policy's future exploratory decisions as well. Dynamic programming, by contrast, computes expectations over the known transition model. None of these methods should ignore action legality or the Markov assumption.
+
+### Worked numerical update from the original lesson
+
+Suppose old Q=2, reward=1, gamma=.9, next maximum=4 and alpha=.5. For a nonterminal transition,
+
+$$y=1+.9(4)=4.6,$$
+
+$$\delta=4.6-2=2.6,$$
+
+$$Q_{\text{new}}=2+.5(2.6)=3.3.$$
+
+For a true terminal transition from the same old entry, y=1 regardless of any arbitrary value stored in the terminal row. Thus delta=-1 and new Q=1.5. For an external collection cutoff without true termination, keep the actual successor value term if the modeled task continues. Do not bootstrap from a newly reset observation. With alpha=1 the entry becomes the current target exactly; if the target is noisy this replaces prior averaging. Alpha=0 (a frozen learner) makes no update; it is not a learning rate for convergence. With gamma=0 the target is immediate reward, so delayed consequences are ignored.
+
+## 3. Tabular representation and exact line-world values
+
+Use states 0,1,2; state2 is terminal. Action 0 moves left (clipped at 0), 1 moves right. Reward one upon reaching 2, otherwise zero. Gamma=.9. An external cap of 8 steps stops data collection but not the underlying task. For planning, the exact optimal policy takes right from each nonterminal state; it earns the only reward as soon as possible. Since true terminal value is zero, Q(1,right)=1. Then Q(0,right)=.9 times V(1)=.9. Left from 0 stays at 0, so Q(0,left)=.9 V(0)=.81. Left from 1 goes back to 0, so Q(1,left)=.81 as well. Our exact reference is
+
+$$Q^*=\begin{bmatrix}.81&.9\\.81&1\\0&0\end{bmatrix}.$$
+
+Each row corresponds to state and columns left/right. In actual episodic operation the terminal row is not queried for a legal action; zeros are a storage convention. Q values at state0 are less than 1 despite eventual success, because of discounting. The table has S times A entries for S states and A actions. It is practical only when discrete states and actions are manageable and state carries sufficient information. A tabular value at one state does not automatically generalize to a neighboring unseen state.
+
+### Exploration is essential
+
+If Q starts at zero and an implementation always takes `argmax` returning first-index ties, action 0 may be chosen forever at state0. No useful reward is seen, so all relevant values stay zero. Use a documented exploration rule: with probability epsilon choose uniformly among legal actions, otherwise choose a greedy action with random tie-breaking (or an explicit stable tie rule). The exploration lesson derives exact probabilities. Log visit counts; an unvisited table entry is not a learned value just because it contains a number. A decaying epsilon can increase exploitation but may eliminate needed visits too soon.
+
+For finite stationary discounted MDPs with bounded rewards, classical tabular Q-learning convergence requires adequate repeated visits to relevant state-action pairs and learning rates per pair satisfying conditions such as $\sum_n\alpha_n=\infty$, $\sum_n\alpha_n^2<\infty$ (plus standard sampling assumptions). For example $\alpha_n=1/n$ meets these two series conditions. A short run with fixed alpha and epsilon does not prove convergence in general; stochastic targets may continue fluctuating. Neural function approximation changes the situation further. The code below tests one deterministic model with known values, not a general theorem.
+
+## 4. Implement and verify
+
+### A. Pure Python: terminal-aware scalar update
+
+```python
+import math
+
+def update(old,reward,next_max,terminated,alpha=.5,gamma=.9):
+    if not 0<=alpha<=1 or not 0<=gamma<1:raise ValueError('invalid alpha or gamma')
+    target=reward+(0. if terminated else gamma*next_max)
+    td=target-old
+    return old+alpha*td,target,td
+for term in [False,True]:
+    new,y,td=update(2.,1.,4. if not term else 999.,term)
+    print('terminated',term,'target',round(y,4),'TD',round(td,4),'new',round(new,4))
+assert math.isclose(update(2.,1.,4.,False)[0],3.3)
+assert update(2.,1.,999.,True)==(1.5,1.,-1.)
+assert update(7.,3.,99.,True,alpha=1.)[0]==3.
+# External cutoff with true termination false: bootstrap from actual successor.
+assert math.isclose(update(2.,1.,4.,False)[0],3.3)
+```
+
+**Expected output (verified locally):**
+
+    terminated False target 4.6 TD 2.6 new 3.3
+    terminated True target 1.0 TD -1.0 new 1.5
+
+The terminal branch explicitly avoids even reading a continuation contribution. Alpha and gamma are validated. The returned target and TD error make numerical debugging inspectable. A transition's truncation flag is not part of the target formula; it determines whether to reset collection, while the terminal flag determines continuation semantics. In a true finite-horizon task with no remaining actions, the transition terminates instead.
+
+### B. NumPy: preserve the original fixed right-action trajectory
+
+The original fixture repeatedly visits the two useful right actions. It does not sample left, so left entries remain initialization. This is a useful minimal test of reward propagation, but not coverage of the full table.
+
+```python
+import numpy as np
+Q=np.zeros((3,2));counts=np.zeros_like(Q,dtype=int);gamma=.9;alpha=.5
+for _ in range(100):
+    for s in [0,1]:
+        a=1;nxt=s+1;terminal=nxt==2;r=float(terminal)
+        y=r+(0. if terminal else gamma*Q[nxt].max())
+        Q[s,a]+=alpha*(y-Q[s,a]);counts[s,a]+=1
+print('Q',np.round(Q,6).tolist());print('counts',counts.tolist())
+np.testing.assert_allclose(Q[:2,1],[.9,1.],atol=1e-8)
+assert Q[:2,0].tolist()==[0.,0.] and counts[:2,0].sum()==0
+assert Q[:2].argmax(axis=1).tolist()==[1,1]
+```
+
+**Expected output (verified locally):**
+
+    Q [[0.0, 0.9], [0.0, 1.0], [0.0, 0.0]]
+    counts [[0, 100], [0, 100], [0, 0]]
+
+Array indexing `Q[s,a]` selects exactly one cell. `.max()` searches successor actions, not states. Reward reaches state0 through the bootstrapped state1 value over repeated visits. The right columns approach the exact values, but the left columns are zero solely because of missing visits. Do not present that incomplete table as the full optimum. This also illustrates why a decreasing TD error on selected transitions is not sufficient policy evidence.
+
+### C. Full seeded learning and independent greedy evaluation
+
+Run the local line world with both actions and epsilon .4 for 900 episodes per seed, fixed alpha .2 and gamma .9. Use a maximum collection length 8, reset separately, and keep truncation bootstrapping from the actual successor. Count all nonterminal state-action visits. After every 30 training episodes compute maximum absolute error versus the known table (a diagnostic available only for this synthetic task). After training evaluate a **greedy policy** with a separate deterministic evaluation loop; compare to an independently simulated random-policy baseline on the same episode cap. The code has no Gym dependency. NumPy and Matplotlib are enough.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+exact=np.array([[.81,.9],[.81,1.],[0.,0.]]);gamma=.9;alpha=.2;eps=.4;H=8
+
+def transition(s,a):
+    if s==2 or a not in (0,1):raise ValueError('invalid active transition')
+    nxt=int(np.clip(s+(1 if a else -1),0,2));term=nxt==2
+    return nxt,float(term),term
+
+def action(q,rng,epsilon):
+    if rng.random()<epsilon:return int(rng.integers(2))
+    return int(rng.choice(np.flatnonzero(q==q.max())))
+
+def train(seed):
+    rng=np.random.default_rng(seed);Q=np.zeros((3,2));vis=np.zeros((3,2),int);curve=[];returns=[];cuts=0
+    for ep in range(900):
+        s=0;G=0.
+        for t in range(H):
+            a=action(Q[s],rng,eps);nxt,r,term=transition(s,a);trunc=(t==H-1 and not term)
+            y=r+(0. if term else gamma*Q[nxt].max());Q[s,a]+=alpha*(y-Q[s,a]);vis[s,a]+=1
+            G+=gamma**t*r;s=nxt
+            if term or trunc:cuts+=int(trunc);break
+        returns.append(G)
+        if (ep+1)%30==0:curve.append(np.max(np.abs(Q-exact)))
+    return Q,vis,np.array(curve),np.array(returns),cuts
+
+def evaluate(Q,seed,epsilon,N=500):
+    rng=np.random.default_rng(seed);returns=[];success=[];length=[]
+    for _ in range(N):
+        s=0;G=0.;term=False
+        for t in range(H):
+            a=action(Q[s],rng,epsilon);s,r,term=transition(s,a);G+=gamma**t*r
+            if term:break
+        returns.append(G);success.append(term);length.append(t+1)
+    return np.mean(returns),np.mean(success),np.mean(length)
+fig,ax=plt.subplots(1,2,figsize=(8.8,3.6));curves=[]
+for seed in [5,17,41]:
+    Q,vis,curve,G,cuts=train(seed);curves.append(curve)
+    ev=evaluate(Q,1000+seed,0.);random=evaluate(Q,2000+seed,1.)
+    print('seed',seed,'visits',vis[:2].tolist(),'max Q error',round(float(curve[-1]),8),'training truncations',cuts)
+    print('greedy G/success/length',np.round(ev,4).tolist(),'random',np.round(random,4).tolist())
+    assert (vis[:2]>0).all() and curve[-1]<1e-5
+    np.testing.assert_allclose(ev,[.9,1.,2.]);ax[0].plot(np.arange(30,901,30),np.maximum(curve,1e-16),label=str(seed))
+ax[0].set(yscale='log',xlabel='episode',ylabel='max absolute Q error',title='Known-model diagnostic');ax[0].legend(title='seed',fontsize=8)
+im=ax[1].imshow(Q[:2],vmin=0,vmax=1,cmap='viridis');ax[1].set(xticks=[0,1],xticklabels=['left','right'],yticks=[0,1],yticklabels=['state 0','state 1'],title='Final learned action values')
+for s in range(2):
+    for a in range(2):ax[1].text(a,s,f'{Q[s,a]:.2f}',ha='center',va='center',color='black')
+fig.colorbar(im,ax=ax[1]);fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    seed 5 visits [[279, 1130], [233, 892]] max Q error 0.0 training truncations 8
+    greedy G/success/length [0.9, 1.0, 2.0] random [0.5624, 0.756, 4.958]
+    seed 17 visits [[303, 1120], [222, 895]] max Q error 0.0 training truncations 5
+    greedy G/success/length [0.9, 1.0, 2.0] random [0.603, 0.812, 4.756]
+    seed 41 visits [[249, 1102], [203, 896]] max Q error 0.0 training truncations 4
+    greedy G/success/length [0.9, 1.0, 2.0] random [0.5811, 0.788, 4.9]
+
+The transition function returns the actual successor, reward and true terminal flag. `trunc` marks the collection cap; it ends the loop but does not zero the target. `action` includes the greedy action in the random branch and randomizes ties. The online update uses the recorded action and old next values. The printed visits show all four nonterminal pairs sampled; the learned Q values agree with the known optimum within tolerance for all three local seeds. The diagnostic plot shows maximum absolute error (clipped to a tiny positive display floor for log scaling), not a universal learning curve. The heatmap uses the final seed's table. Greedy evaluation is separate from exploratory training; it reaches the goal in two moves with discounted return .9. The random baseline measures actual simulated collection returns, not a real deployment. In a stochastic MDP with fixed alpha, exact agreement is not generally expected. In unknown real tasks, the exact Q error is unavailable; rely on held-out scenarios and actual return and safety metrics.
+
+## 5. Stability, bias and engineering decisions
+
+A max of noisy estimates can have upward bias: if two equally valued actions have independent zero-mean estimation noise, the expected maximum is at least their common true value, often greater. Double Q-learning uses one value estimator to choose an action and the other to evaluate it (with alternating updates) to reduce this particular bias. It does not remove exploration or representation problems. For stochastic environments, use suitable learning-rate schedules, multiple seeds, and enough evaluation trajectories. Report visitation, return, success and truncation, not only TD error. Keep environment and reward versions fixed during comparisons. A fixed-rate demonstration is not a convergence proof.
+
+At scale, tables suffer a combinatorial explosion of possible states and do not generalize to continuous inputs. Discretization is a modeling choice that may alias states with different dynamics. DQN uses a neural action-value approximator for discrete actions, bringing new instability and verification needs. For continuous actions, direct enumeration of the max may be impractical; consider appropriate actor-critic or continuous-control algorithms under a validated task. RL is not suitable just because labels are absent: the environment and reward must be well specified, and real exploration may be costly or unsafe. Local toy tests establish equations and mechanics only.
+
+## 6. Practice with worked solutions
+
+**1. Original TD update.** Old2, reward1, next max4, gamma .9, alpha .5 -> target4.6, delta2.6, new3.3. True terminal -> target1, delta-1, new1.5. Setting stored terminal max to 1000 must not alter that result.
+
+**2. Negative reward.** Old Q=1, reward=-2, successor max=3, gamma .5, alpha .2. Target $-2+.5(3)=-.5$, delta=-1.5, new $1+.2(-1.5)=.7$. Negative TD error decreases estimate.
+
+**3. Exact left action.** In original line world state0 left stays at0 with reward0. Optimal V(0)=.9, so Q(0,left)=.9·.9=.81. State1 left also goes to0 -> .81. Both are lower than right; do not set them to zero because they were absent from the fixed trajectory.
+
+**4. Off-policy versus on-policy.** At successor, Q(left)=2 and Q(right)=4. Behavior samples left, reward1, gamma .9. Q-learning target $1+.9(4)=4.6$. SARSA target $1+.9(2)=2.8$. The difference is future action policy, not learning rate.
+
+**5. Debug.** `y=r+gamma*Q[next].max()` even when true terminal and `Q[terminal]` accidentally huge. Fix target branch, test terminal reward3 with alpha1 -> new3 regardless of stored continuation. Another bug uses `Q.max(axis=0)` across current states rather than actions; use `Q[next].max()` with legal-action mask. For collection truncation, retain final successor and do not indiscriminately set d=1.
+
+**6. Mini-project.** The full seeded training above implements the original requested experiment: both actions, visitation, bounded episodes, actual learning diagnostics and independent greedy evaluation. Add a small negative per-step reward, derive exact values for the new model by value iteration, and compare learned values under several seeds. Or add stochastic slip and compare empirical returns with exact known-model Bellman values and uncertainty. Keep the truncation and true terminal tests. Do not compare different rewards as though they measured the same objective.
+
+**Interview:** Why is Q-learning off-policy? Greedy target can differ from exploratory action. What is TD error? Target minus current estimate. Why does visitation matter? Absent samples cannot establish values for unvisited entries. **Revision:** terminal-aware sampled target, read old values, update one cell, separate exploration and evaluation, verify against known model when possible.
+
+## References
+
+- [Watkins and Dayan, Q-learning](https://link.springer.com/article/10.1007/BF00992698)
+- [Reinforcement Learning: An Introduction, Sutton and Barto](http://incompleteideas.net/book/the-book-2nd.html)
+- [Gymnasium time-limit handling](https://gymnasium.farama.org/tutorials/gymnasium_basics/handling_time_limits/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-q-learning-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Start from the Bellman optimality target: immediate reward plus discounted best successor action value. Replace the transition expectation with one observed sample. Subtract the old estimate to form a temporal-difference error and add an alpha fraction. On terminal transitions, remove the successor term so nonexistent future value cannot inflate the update.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** T is nonterminal target with reward r and discount gamma; next-action estimates supply the maximum.
+
+$$T=r+\gamma\max_{a\prime}Q(s\prime,a\prime)=1+0.9(4)=4.6$$
+
+**Step 2.** Alpha blends old chosen state/action value with the sample target.
+
+$$Q_{\mathrm{new}}=Q+\alpha(T-Q)=2+0.5(4.6-2)=3.3$$
+
+**Step 3.** A true terminal has no future task return.
+
+$$T_{\mathrm{terminal}}=1\Longrightarrow Q_{\mathrm{new}}=2+0.5(1-2)=1.5$$
+
+### Solved numerical example
+
 With Q=2, reward=1, gamma=0.9, next maximum=4 and alpha=0.5, nonterminal target=4.6 and new Q=3.3. If truly terminal, target=1 and new Q=1.5 regardless of the stored successor values.
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+### Guided teaching lab
+
+Old Q two, reward one,next max four,discount 0.9 give target 4.6. Half-rate update produces 2+0.5*(4.6-2)=3.3. A terminal target is one, yielding 1.5 regardless of stored next value 999.
+
+### Assumptions
+
+The table has a finite fixed state/action space and the toy dynamics are stationary. The execution example visits a prescribed subset, so its claims are correspondingly limited.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 def update(old,reward,next_max,terminal,alpha=.5,gamma=.9):
@@ -53,71 +274,18 @@ assert abs(update(2.,1.,4.,False)-3.3)<1e-12
 assert update(2.,1.,999.,True)==1.5
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
-
 ```python
-import numpy as np
-Q=np.zeros((3,2)); gamma=.9
 # Fixed exploratory trajectory visits the two useful right actions repeatedly.
+import numpy as np
+Q = np.zeros((3, 2))
+gamma = 0.9
 for _ in range(100):
-    for s in [0,1]:
-        nxt=s+1; terminal=nxt==2; reward=float(terminal)
-        target=reward+(0. if terminal else gamma*Q[nxt].max())
-        Q[s,1]+=.5*(target-Q[s,1])
-np.testing.assert_allclose(Q[:2,1],[.9,1.],atol=1e-8)
-assert Q[:2].argmax(axis=1).tolist()==[1,1]
+    for s in [0, 1]:
+        nxt = s + 1
+        terminal = nxt == 2
+        reward = float(terminal)
+        target = reward + (0.0 if terminal else gamma * Q[nxt].max())
+        Q[s, 1] += 0.5 * (target - Q[s, 1])
+np.testing.assert_allclose(Q[:2, 1], [0.9, 1.0], atol=1e-08)
+assert Q[:2].argmax(axis=1).tolist() == [1, 1]
 ```
-
-## Professional library implementation
-NumPy is a suitable professional implementation for a finite table. Gymnasium supplies environment contracts for a broader loop, but the tested fixed trajectory intentionally does not claim coverage of all actions or a general convergence guarantee. Neural action-value frameworks are introduced in the DQN lesson.
-
-## Output interpretation
-The table learns the two repeatedly sampled useful actions in this deterministic fixture. Unvisited left-action entries remain zero; their values are not validated by this run.
-
-## Visualization
-```text
-transition sample -> reward + terminal-aware max next Q -> TD error -> selected table entry update
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Log visitation counts, episode returns and independent evaluation episodes. Validate action/state ranges and termination semantics before tuning learning rates.
-
-## Assumptions
-The table has a finite fixed state/action space and the toy dynamics are stationary. The execution example visits a prescribed subset, so its claims are correspondingly limited.
-
-## Advantages
-Tabular Q-learning is compact, model-free and independently testable with exact small environments.
-
-## Limitations
-Tables do not scale to high-dimensional observations. Exploration and convergence conditions matter, and noisy max estimates can be biased.
-
-## Common mistakes
-Bootstrapping through a true terminal state, calling a fixed-rate toy run a convergence proof, confusing behavior and target policies and ignoring unvisited entries exaggerate success.
-
-## Comparison with alternatives
-SARSA uses the next behavior action in its target and is on-policy under the usual setup. Dynamic programming averages known transitions rather than sampling them.
-
-## Coding exercises
-Set alpha to one for a terminal reward of three. Answer: the selected entry becomes three immediately, replacing its previous estimate with the sampled target.
-
-## Mathematical exercises
-Why is Q-learning called off-policy? Answer: its target follows a greedy next action even when the behavior policy explored a different action.
-
-## Quiz with answer explanations
-Should a true terminal target include gamma times an arbitrary stored terminal-state value? A: yes; B: no. Answer B. The modeled task has ended, so no future return is bootstrapped.
-
-## Real-world mini-project
-Extend the line world with both actions and an epsilon-greedy behavior policy. Deliver visitation heatmaps, bounded episodes, terminal tests, training curves and evaluation against the known small-model optimum.
-
-## Interview questions
-What is the TD error? Answer: target minus current estimate. Why care about visitation? Answer: unobserved state-action pairs cannot be reliably learned from absent evidence.
-
-## Revision summary
-Q-learning moves sampled action values toward a terminal-aware greedy target. Separate the update equation from exploration and convergence claims.
-
-## Further reading
-- [Q-learning paper](https://link.springer.com/article/10.1007/BF00992698).
-- [Gymnasium time-limit handling](https://gymnasium.farama.org/tutorials/gymnasium_basics/handling_time_limits/).

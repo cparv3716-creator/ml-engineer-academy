@@ -1,0 +1,294 @@
+---
+id: ensembles-bootstrap-sampling-and-bagging
+title: "Bootstrap sampling and bagging"
+status: published
+---
+
+# Bootstrap sampling and bagging
+
+## Introduction
+Bagging fits base estimators on bootstrap resamples and averages them to reduce training-sample sensitivity. It is most useful when base predictions have substantial reducible variance.
+
+## Learning objectives
+- `ensembles-bootstrap-sampling-and-bagging-apply`: derive the stated criterion, reproduce its worked example and audit the experiment
+- Reproduce the worked calculation, check the implementation and identify its assumptions.
+
+## Prerequisites
+Required lesson IDs: `ensembles-decision-trees`.
+
+Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+
+## Why the concept exists
+A bootstrap draws n rows with replacement from n observed rows.
+
+## Real-world motivation
+Compare one tree and bagged trees on the same Iris regression splits. Track development error versus tree count and resample variability, distinguishing bootstrap diversity from genuinely new data.
+
+## Intuitive explanation
+Perturb the training sample repeatedly and average the resulting decisions instead of trusting one unstable partition.
+
+A bootstrap is like drawing numbered slips from a bag and putting each slip back before the next draw. A training row can appear twice or not at all. Bagging trains multiple models on these reweighted datasets and averages predictions. It reduces sensitivity to the particular sample, especially for unstable learners such as deep trees, but the models share original evidence and may make similar mistakes.
+
+## Detailed theory
+A bootstrap draws n rows with replacement from n observed rows. Duplicates reweight the empirical sample rather than add independent measured evidence. Base predictions remain correlated because resamples share the same original dataset. Bagging cannot remove systematic bias merely by increasing tree count.
+
+The bootstrap uses n independent uniform draws with replacement from n original row IDs. A draw's repeated row acts like additional weight; it does not create a new measurement. The number of unique rows is random. For an individual row, probability of exclusion tends to e^-1≈.368; expected unique fraction tends to .632. Excluded rows (out of bag) can evaluate that particular fitted learner without its own row exposure under exchangeable sampling, though related entities can still leak.
+
+Bagging for regression averages numeric predictions; classification aggregates votes or aligned class probabilities. Decreasing variance requires diversity among base predictions. If errors share a common component, averaging cannot eliminate that component. A high-bias learner may still underfit. The common-correlation variance formula assumes identical variance and pairwise correlation, not a generic guarantee for all model errors. For groups or time series, bootstrap entire groups or appropriate blocks when the sampling design requires it. Feature subsampling is an additional source of diversity in random forests.
+
+## Mathematical formulation
+$P(i\notin B)=(1-1/n)^n\approx e^{-1}$. If B predictions each have variance sigma squared and common correlation rho, variance of their mean is $\sigma^2[\rho+(1-\rho)/B]$.
+
+## Explanation of every symbol
+n original count, bootstrap B in the probability statement a sampled index multiset; in the variance formula B is model count, sigma squared base variance and rho pairwise correlation. Context distinguishes the two uses.
+
+## Step-by-step derivation
+1. A particular row is missed by one uniform draw with probability one minus one over n.
+
+2. Independence of n replacement draws gives the nth power exclusion probability.
+
+3. Expand variance of an average into B variance terms and B times B-minus-one covariance terms.
+
+4. Divide by B squared and substitute covariance rho times sigma squared, exposing the correlation floor.
+
+### Derive expected unique bootstrap rows and correlated-average variance
+
+**Step 1.** n original rows, B a multiset of n independent replacement draws. Each draw misses row i with probability 1−1/n.
+
+$$
+P(i\notin B)=(1-1/n)^n
+$$
+
+**Step 2.** Let U count unique selected row IDs. Linearity of expectation does not require inclusion indicators to be independent.
+
+$$
+E[U]=\sum_{i=1}^nP(i\in B)=n[1-(1-1/n)^n]
+$$
+
+**Step 3.** Exclusion=.99^100≈.3660; expected unique count≈63.4, not an exact count for every bootstrap.
+
+$$
+n=100\implies E[U]\approx63.397
+$$
+
+**Step 4.** M predictions at a fixed query over a stated random mechanism. Expand variance using ordered off-diagonal covariance terms.
+
+$$
+\mathrm{Var}\left(\frac1M\sum_{m=1}^M Z_m\right)=\frac1{M^2}\left[\sum_m\mathrm{Var}(Z_m)+\sum_{m\ne j}\mathrm{Cov}(Z_m,Z_j)\right]
+$$
+
+**Step 5.** Assume equal variance sigma squared and common correlation rho so covariance equals rho times variance.
+
+$$
+=\frac{M\sigma^2+M(M-1)\rho\sigma^2}{M^2}=\sigma^2\left[\rho+\frac{1-\rho}{M}\right]
+$$
+
+**Step 6.** At M=100 variance .208; for fixed nonnegative rho the limiting floor is .2, not zero.
+
+$$
+\sigma^2=1,\rho=.2,\ M=10\implies .2+.8/10=.28
+$$
+
+## Solved numerical example
+For n=100, exclusion probability is $0.99^{100}$, about 0.366. With base variance 1 and rho=0.2, ten-model average variance is 0.28 and a hundred-model average variance 0.208; the limit is 0.2, not zero.
+
+With n=4, probability row 0 is missed is (3/4)^4=81/256≈.3164. Expected unique count=4×(1−81/256)=175/64≈2.7344. A realized bootstrap [0,0,2,3] has three unique rows and one OOB row (1). If M=5 independent equal-variance predictors with variance 4, mean variance=4/5=.8; if rho=.5, variance=4(.5+.5/5)=2.4. Diversity, not just estimator count, controls the benefit.
+
+## Python implementation from scratch
+The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+
+```python
+import numpy as np
+rng = np.random.default_rng(7)
+n = 100
+sample = rng.integers(0,n,size=n)
+oob = np.setdiff1d(np.arange(n),sample)
+assert len(sample) == n and set(oob).isdisjoint(sample)
+assert .36 < (1-1/n)**n < .37
+np.testing.assert_allclose(.2+.8/np.array([10,100]), [.28,.208])
+```
+
+**Code walkthrough.** Integer sampling implements replacement directly. Set difference finds rows absent from this particular bootstrap, whose size need not equal its expectation. The exclusion-probability calculation is theoretical, and the variance expression illustrates why more correlated estimators cannot drive variance to zero.
+
+**Runtime.** numpy. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–4: Seed replacement sampling of n=100 original IDs.
+- Lines 5–6: Find absent IDs and verify sample length and disjointness.
+- Lines 7–8: Check theoretical exclusion and correlation-floor values.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## NumPy implementation
+The source sample is a length-n integer vector with possible repeats. `setdiff1d` returns sorted unique absent indices; it does not preserve multiplicities. For a batch of M resamples, an array `(M,n)` allows per-row unique counts. Predictions from M trees at N validation rows form `(M,N)`; average `axis=0` to retain one prediction per row.
+
+## Professional library implementation
+The original library cell is a focused implementation check. It is not, by itself, evidence of independent held-out performance. Run it separately from the earlier NumPy cell.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.ensemble import BaggingRegressor
+from sklearn.tree import DecisionTreeRegressor
+X = load_iris().data
+model = BaggingRegressor(estimator=DecisionTreeRegressor(max_depth=3),n_estimators=10,random_state=7,n_jobs=1).fit(X[:100,:3],X[:100,3])
+assert len(model.estimators_) == 10
+assert all(len(s)==100 for s in model.estimators_samples_)
+assert np.isfinite(model.predict(X[100:,:3])).all()
+```
+
+**Runtime.** numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+**Line-by-line reading guide.**
+
+- Lines 1–5: Load Iris measurements; predict fourth measured feature from first three using first 100 rows in this fixture.
+- Lines 6–8: Fit bagged depth-three regressors, verify estimator count and bootstrap sample length.
+- Lines 9–9: Check finite predictions on last 50 rows; the class-sorted split is a shape fixture, not a representative benchmark.
+
+Expected result: no stdout; all assertions complete without an error.
+
+## Guided experiments
+
+### Measure bootstrap diversity and bagged regression
+
+Simulate unique counts for 800 n=100 bootstraps and compare their mean with theory. Then use a random fixed Iris development split to predict petal width from the other three measurements, excluding the target column. Compare a single tree and fixed bagging sizes on identical validation rows.
+
+**Runtime.** matplotlib, numpy, scikit-learn. CPU Python; candidate for browser runtime, not browser-tested. Each cell starts with fresh variables.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeRegressor
+from sklearn.ensemble import BaggingRegressor
+from sklearn.metrics import mean_absolute_error
+rng=np.random.default_rng(7);n=100
+counts=np.array([len(np.unique(rng.integers(n,size=n))) for _ in range(800)])
+expected=n*(1-(1-1/n)**n)
+assert abs(counts.mean()-expected)<1
+print(f'Unique rows: theoretical mean={expected:.3f}, simulated mean={counts.mean():.3f}')
+X=load_iris().data;target=X[:,3].copy();features=X[:,:3]
+a,b=train_test_split(np.arange(len(X)),test_size=.3,random_state=7)
+base=DecisionTreeRegressor(max_depth=4,random_state=7).fit(features[a],target[a])
+single=mean_absolute_error(target[b],base.predict(features[b]));sizes=[5,10,30,60];maes=[]
+for size in sizes:
+    model=BaggingRegressor(estimator=DecisionTreeRegressor(max_depth=4),n_estimators=size,random_state=7,n_jobs=1).fit(features[a],target[a])
+    manual=np.stack([tree.predict(features[b]) for tree in model.estimators_]).mean(axis=0)
+    np.testing.assert_allclose(manual,model.predict(features[b]))
+    maes.append(mean_absolute_error(target[b],manual))
+print(f'Single tree MAE={single:.4f}');print('Bagged MAEs:',np.round(maes,4).tolist())
+fig,ax=plt.subplots(1,2,figsize=(8.6,3.8))
+ax[0].hist(counts,bins=np.arange(counts.min()-.5,counts.max()+1.5));ax[0].axvline(expected,ls='--',color='black',label='Expected mean');ax[0].set(xlabel='Unique IDs in 100 draws',ylabel='Bootstrap count',title='Replacement sampling');ax[0].legend(fontsize=8)
+ax[1].plot(sizes,maes,marker='o',label='Bagging');ax[1].axhline(single,ls='--',label='Single tree');ax[1].set(xlabel='Number of trees',ylabel='Validation MAE (cm)',title='Fixed Iris regression split');ax[1].legend(fontsize=8)
+fig.tight_layout();plt.show()
+```
+
+**Follow the computation.**
+
+- Lines 1–12: Simulate replacement sampling, derive expected unique count, and compare observed mean to theoretical mean.
+- Lines 13–16: Define target petal width and use only other measured features; reserve validation rows and fit baseline.
+- Lines 17–22: Fit fixed bagging sizes; manually average member predictions and assert library parity before measuring MAE.
+- Lines 23–26: Plot realized bootstrap-count variation and actual validation MAEs, not theoretical variance as measured error.
+
+**Observed output in the recorded environment.**
+
+```text
+Unique rows: theoretical mean=63.397, simulated mean=63.289
+Single tree MAE=0.1722
+Bagged MAEs: [0.1597, 0.1626, 0.1553, 0.1552]
+```
+
+The histogram shows unique counts fluctuate around their expectation. Increasing model count may stabilize predictions, but validation MAE need not improve monotonically. This is a development comparison; choose size on development and use a separate final test if making a tuned performance claim.
+
+The code also renders the labelled figure. Its PNG is saved in the accompanying evidence; it is a computed teaching visualization, not a production benchmark.
+
+## Output interpretation
+The two retained reference cells are assertion-based checks. The extended experiments report the values actually computed, with interpretation immediately after each cell. Assertions and any figure refer only to their stated data and protocol.
+
+## Visualization
+Run the guided experiment below and use the interpretation to explain what changes and what remains fixed. The plotted quantities are calculated from the stated fixture; axes and units are labelled.
+
+## Practical implications
+**Practical experiment protocol.**
+
+1. Compare one tree and bagged trees on the same Iris regression splits. Track development error versus tree count and resample variability, distinguishing bootstrap diversity from genuinely new data.
+2. Freeze a split, feature schema, random seed and objective before fitting. Respect time or entity groups when independence is inappropriate.
+3. Run the baseline and proposed method on identical allowed information; fit preprocessing only inside training folds.
+4. Vary one relevant setting at a time, recording actual scores, failure cases and computational costs. Keep final evaluation outside selection.
+5. Explain an observed failure using the assumptions below and save enough provenance for another learner to reproduce it.
+
+## Assumptions
+The empirical resampling scheme should approximate the intended sampling unit. For clustered or temporal data, row bootstrapping can be inappropriate.
+
+## Advantages
+Bagging reduces some estimator variance and parallelizes.
+
+## Limitations
+Bagging reduces some estimator variance and parallelizes; correlated models impose a floor and extra estimators do not remove bias. Boosting instead builds sequential corrections.
+
+## Common mistakes
+Do not treat repeated rows as independent new observations, assume every bootstrap contains exactly 63.2% unique IDs, average class codes, or infer universal improvement from tree count. Respect group/time resampling units.
+
+## Comparison with alternatives
+Bagging reduces some estimator variance and parallelizes; correlated models impose a floor and extra estimators do not remove bias. Boosting instead builds sequential corrections. **Computational cost:** B base fits and B predictions per query, with approximately B times base-artifact storage.
+
+## Coding exercises
+Sample without replacement using every original row once. Hint: Compare with a true bootstrap. Answer: No rows are out of bag and sample weights do not vary; this removes the particular bootstrap perturbation mechanism.
+
+## Mathematical exercises
+What is the variance limit as model count grows? Hint: The inverse-B term vanishes. Answer: rho times sigma squared under the common-correlation model.
+
+## Practice ladder with progressive hints and worked solutions
+
+### 1. Foundation: OOB IDs
+
+**Hint 1.** Original IDs 0,1,2,3; draw [2,2,0,2].
+
+**Hint 2.** The unique IDs are 0 and 2.
+
+**Worked solution.** Rows 1 and 3 are absent, so OOB count two. Row 2 gets fitting multiplicity three.
+
+### 2. Calculation: expected unique count
+
+**Hint 1.** For n=2, exclusion=(1/2)^2.
+
+**Hint 2.** Multiply inclusion probability by n.
+
+**Worked solution.** Expected unique count=2×.75=1.5. Actual count is one or two, never 1.5.
+
+### 3. Engineering: grouped bootstrap
+
+**Hint 1.** Repeated visits belong to one customer.
+
+**Hint 2.** Sample customer IDs with replacement, not arbitrary visits.
+
+**Worked solution.** Draw groups according to the declared sampling design; include all their rows/multiplicities and define OOB group membership. Audit no same-group OOB contamination. Use group-aware independent evaluation; row-level bootstrap independence does not hold.
+
+## Quiz with answer explanations
+Does a bootstrap duplicate create a new independent observation?
+
+A: Yes
+
+B: No
+
+Answer: B. It reuses an existing measured row and changes its fitting weight.
+
+## Real-world mini-project
+Compare one tree and bagged trees on the same Iris regression splits. Track development error versus tree count and resample variability, distinguishing bootstrap diversity from genuinely new data. Deliver a table of settings and actual results, the split indices, a diagnostic figure and a paragraph explaining one limitation. Keep conclusions tied to the observed dataset and protocol.
+
+## Interview questions
+Does a bootstrap duplicate create a new independent observation? Answer: It reuses an existing measured row and changes its fitting weight. Follow-up: which assumption would fail first in your proposed application? Explain with a concrete data or geometry example rather than only naming the algorithm.
+
+## Revision summary
+Bagging fits base estimators on bootstrap resamples and averages them to reduce training-sample sensitivity. It is most useful when base predictions have substantial reducible variance. Remember the derivation, the normalization convention and the distinction between an implementation check and a generalization claim.
+
+Bootstrap changes row weights, bagging averages diverse fits, and correlation limits variance reduction. Audit OOB coverage and evaluate the frozen ensemble separately.
+
+## Further reading
+- [Primary documentation](https://scikit-learn.org/stable/modules/ensemble.html)
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.

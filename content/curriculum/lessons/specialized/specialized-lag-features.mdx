@@ -1,61 +1,244 @@
 ---
 id: specialized-lag-features
-title: "Lag features: supervised forecasting with availability-safe rows"
+title: "Lag features"
 status: published
 ---
 
-# Lag features: supervised forecasting with availability-safe rows
-
-## Introduction
-Lag features turn historical observations into inputs for a supervised forecast. The central requirement is information availability: every feature must have been knowable at the forecast origin. Valid-looking table shapes do not establish this property.
-
-## Learning objectives
-- `specialized-lag-features-apply`: construct lag and rolling features without target leakage and distinguish one-step from recursive multi-step prediction.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `specialized-trend-seasonality-and-stationarity`, `evaluation-time-series-validation`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Lag features
 
-## Why the concept exists
-Standard regressors expect fixed feature rows. Lag engineering supplies those rows from ordered history, allowing linear models or tree ensembles to learn temporal relationships.
+## 1. Turn past observations into supervised learning rows
 
-## Real-world motivation
-A daily sales forecast may use yesterday's sales and the previous week's mean. The current day's final sales cannot appear in the row used to predict that same quantity.
+A standard regressor expects an input vector and a target. A forecasting system can make each vector from recent history: yesterday's sales, a prior-week mean, known weekday, and a forecast of weather issued before the decision. The target is a future observation. A plausible table shape does not prove that the features were available when the prediction had to be made.
 
-## Intuitive explanation
-Stand at the forecast date and cover everything that had not arrived yet. Build the feature row using only the visible history. Repeat that exercise for each historical training row.
+You will construct lag and rolling features, distinguish target time from forecast origin, handle multiple entities and release delays, test future-perturbation invariance, and compare recursive and direct multi-step forecasts using the same information schedule. Review time-series stationarity and time-series validation. This is an availability-safe synthetic exercise, not a production forecast.
 
-## Detailed theory
-A lag-one feature at target time t is the observation at t-1. Rolling aggregates must be shifted before the target row is scored; a centered or unshifted rolling window can include the target or future data. Exogenous variables need availability timestamps: a weather forecast issued yesterday differs from tomorrow's realized weather. For multiple series, shift within entity groups and prevent one entity's tail from becoming another's history. Multi-step strategies include recursive prediction, separate direct horizon models and multioutput models. Recursive features must use predicted values once observed history ends, increasing error propagation.
+## 2. Derive the time alignment
 
-## Mathematical formulation
-For horizon h from origin t, target is $y_{t+h}$ and permitted features include $y_t,y_{t-1},\ldots$. A trailing mean available at t is $m_t=w^{-1}\sum_{j=0}^{w-1}y_{t-j}$. When indexing rows by one-step target date u, shift the window to end at u-1.
+Let $y_t$ be the observation at step t, assumed released by t for now. At forecast origin t, the horizon h>0 target is $y_{t+h}$. The lag-one feature relative to a one-step target date $u=t+1$ is $y_{u-1}=y_t$. With rows indexed by origin t, the latest feature is $y_t$ (lag 0 relative to origin). With rows indexed by target u for horizon h, latest observed feature is $y_{u-h}$. Always name the convention.
 
-## Explanation of every symbol
-t is the forecast origin, h a positive horizon, u target date, w rolling width and m a historical mean. y denotes observations known by the stated origin. Release delays can make even recent dated observations unavailable.
+A trailing width-w average available at origin is
 
-## Step-by-step derivation
-Choose whether the table index represents origin or target date. For a target-date one-step table, shift the target series by one to obtain latest-known history. Apply a trailing window to that shifted series. Drop incomplete historical rows or use an explicit missing-history policy. Split by time before fitting transformations and evaluate using the same information schedule as deployment.
+$$m_t=\frac1w\sum_{j=0}^{w-1}y_{t-j}.$$
 
-## Solved numerical example
-For levels [10,20,30,40], the row predicting 40 can use lag one 30 and a two-observation trailing mean of (20+30)/2=25. An unshifted mean of (30+40)/2=35 leaks the target.
+If rows are indexed by one-step target u, substitute t=u-1:
 
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
+$$m_{u-1}=\frac1w\sum_{j=1}^{w}y_{u-j}.$$
 
-```python
-y=[10.,20.,30.,40.]; target_index=3
-lag1=y[target_index-1]
-rolling=sum(y[target_index-2:target_index])/2
-assert lag1==30. and rolling==25.
-leaked=sum(y[target_index-1:target_index+1])/2
-assert leaked==35. and leaked!=rolling
+So `shift(1).rolling(w).mean()` builds the correct target-indexed one-step rolling mean under immediate availability. For horizon h, shift h before rolling. A centered window can include future values; an unshifted target-indexed rolling window includes the label itself. For original y=[10,20,30,40], row predicting 40 at index 3 uses lag1=30, prior-two mean (20+30)/2=25. Unshifted mean (30+40)/2=35 leaks. The valid features remain unchanged if the target changes from 40 to 400.
+
+```text
+index              0   1   2 | 3  (one-step target)
+y                  10  20  30|40
+valid lag one                 |30
+valid prior two               |(20+30)/2
+invalid unshifted             |(30+40)/2   includes target
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+For horizon 2 at origin t=1, predict y3=40 from 20 and earlier; cannot use y2=30. A trailing statistic may include recent differences, min/max or variance as long as all source values were known. Fit scalers/imputers using training rows only; a full-series mean may leak. Missing historical lags need a declared policy (drop, causal imputation, explicit missingness); don't backward-fill using future values.
+
+## 3. Availability is stronger than a date comparison
+
+A record can have an event timestamp t_event and a later release timestamp t_release. At origin t, only records with $t_{\text{release}}\le t$ are available (and ordinarily events no later than t). An actual weather observation tomorrow is not the weather forecast issued today. Use the vintage forecast known at origin, not revised realized weather. A calendar holiday may be known in advance and allowed under an explicit contract. Keep release/revision metadata, as-of join and source identity. If hourly/daily frequency is irregular, a row shift is not automatically a calendar lag: reindex or use time-aware joins with documented missing policy. Multiple stores must shift within store, never spill one entity's tail into another's first row.
+
+For a simple linear AR-style regressor with p history values, an origin-indexed feature vector $x_t=[1,y_t,y_{t-1},\dots,y_{t-p+1}]$ and coefficients $\beta$ produce $\hat y_{t+1|t}=\beta^T x_t$. A **recursive** h-step strategy feeds prior predictions back as input after observed history ends. Errors can propagate. A **direct** strategy fits separate $f_h(x_t)$ to target $y_{t+h}$ for each horizon; it avoids recursive target substitution but uses fewer training pairs at larger h, and separate horizons may be inconsistent. Multioutput models jointly predict a vector of horizons; define target shape and loss weighting. Choose based on deployment and validation.
+
+Example one-step rule $\hat y_{t+1}=0.6y_t+0.4y_{t-1}$, known history 20,30. First forecast .6·30+.4·20=26. Second at same original origin .6·26+.4·30=27.6. Using actual 40 instead of 26 would leak if not yet observed. Rolling one-step forecasts at a later origin are a different protocol and may use newly released values.
+
+## 4. Implement and test row construction
+
+### Standard library: original fixture and invariance
+
+No dependencies. `features(y,u,h,w)` builds latest available row index u-h and preceding width. Check insufficient history. Change every future value after that origin and verify features identical. Print valid and deliberately invalid means for comparison.
+
+```python
+def features(y,u,h=1,w=2):
+    if type(h) is not int or h<1 or type(w) is not int or w<1:raise ValueError('positive horizon/window')
+    t=u-h
+    if t<w-1 or t>=len(y):raise ValueError('insufficient history')
+    return y[t],sum(y[t-w+1:t+1])/w
+y=[10.,20.,30.,40.];x=features(y,3)
+print('lag and rolling',x,'leaked unshifted',(y[2]+y[3])/2)
+assert x==(30.,25.) and features([10,20,30,400],3)==x
+print('horizon 2',features(y,3,2),'perturbed',features([10,20,300,400],3,2))
+assert features(y,3,2)==features([10,20,300,400],3,2)==(20,15)
+print('future-perturbation invariant passed')
+history=[20,30];p=[]
+for _ in range(2):
+    next=.6*history[-1]+.4*history[-2];history.append(next);p.append(next)
+print('recursive forecasts',p)
+```
+
+**Expected output (verified locally):**
+
+    lag and rolling (30.0, 25.0) leaked unshifted 35.0
+    horizon 2 (20.0, 15.0) perturbed (20, 15.0)
+    future-perturbation invariant passed
+    recursive forecasts [26.0, 27.6]
+
+The origin index changes with h. The invariant catches the common unshifted/centered-window mistake: changing the target or later values must not change features for this origin. Real tests should perturb late-release records too.
+
+### Pandas: group-local lags and as-of availability
+
+Requires Pandas and NumPy. Construct two stores in deliberately unsorted order, sort by store/date, use group-local `shift` and `transform`. Validate first row per group has no lag; row A predicting 40 matches original. Separately simulate revisions released at integer times. For a given origin, retain only events/revisions already available; choose latest release per event and then most recent event. This simple as-of example assumes unambiguous release ordering and no simultaneous conflicting revisions.
+
+```python
+import pandas as pd
+import numpy as np
+df=pd.DataFrame({'store':['A']*4+['B']*4,'t':[0,1,2,3]*2,'y':[10.,20.,30.,40.,100.,110.,120.,130.]})
+df=df.sample(frac=1,random_state=4).sort_values(['store','t']).reset_index(drop=True)
+g=df.groupby('store',sort=False)['y'];df['lag1']=g.shift(1);df['mean2']=g.transform(lambda s:s.shift(1).rolling(2).mean())
+print(df.to_string(index=False))
+assert df.groupby('store').head(1).lag1.isna().all()
+assert df.loc[(df.store=='A')&(df.t==3),'mean2'].item()==25
+records=pd.DataFrame({'event':[0,1,1,2],'released':[0,2,4,3],'value':[10,20,200,30]})
+def last_known(origin,records):
+    available=records[(records.event<=origin)&(records.released<=origin)]
+    if available.empty:return None
+    latest=available.sort_values(['event','released']).drop_duplicates('event',keep='last')
+    return latest.iloc[-1][['event','released','value']].tolist()
+for t in [1,2,3,4]:print('origin',t,'latest',last_known(t,records))
+assert last_known(1,records)==[0,0,10] and last_known(2,records)==[1,2,20]
+future_changed=records.copy();future_changed.loc[future_changed.released>2,'value']=-999
+assert last_known(2,future_changed)==last_known(2,records)
+```
+
+**Expected output (verified locally):**
+
+    store  t     y  lag1  mean2
+        A  0  10.0   NaN    NaN
+        A  1  20.0  10.0    NaN
+        A  2  30.0  20.0   15.0
+        A  3  40.0  30.0   25.0
+        B  0 100.0   NaN    NaN
+        B  1 110.0 100.0    NaN
+        B  2 120.0 110.0  105.0
+        B  3 130.0 120.0  115.0
+    origin 1 latest [0, 0, 10]
+    origin 2 latest [1, 2, 20]
+    origin 3 latest [2, 3, 30]
+    origin 4 latest [2, 3, 30]
+
+At origin1 event1 not released; origin2 may use it but not later revision 200. At origin4 most recent event remains 2; if constructing a longer history, earlier revisions already released may also be used under the chosen vintage policy. A production pipeline should retain snapshots and deterministic tie-breaking. Pandas rows sorted by event do not themselves enforce release times, so apply both contracts.
+
+### Scikit-learn: recursive and direct forecasts from matched origins
+
+Requires NumPy, scikit-learn and Matplotlib. Generate a noisy weekly synthetic series with trend. Use first 100 observations for training; evaluate origins 99,106,113,120,127 and 7-step future windows. The models remain fitted on first 100 only, while each later evaluation origin may use actual observations released through that origin. Build features from last three levels, trailing mean of seven, and known target weekday sine/cosine. Recursive model uses one-step target; direct models one for each h. At train construction, require target index within train. At test origin, recursive copies known history and appends only predictions; direct uses original history for all horizons. Compare seasonal naive with period 7 and report per-horizon errors. This is a fixed-model rolling-origin protocol, not retraining on each origin. No hyperparameter selection on these holdout origins.
+
+```python
+import numpy as np
+from sklearn.linear_model import Ridge
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(15);t=np.arange(140);y=30+.08*t+3*np.sin(2*np.pi*t/7)+rng.normal(0,.6,len(t));train=y[:100]
+def row(history,origin,h):
+    return [history[-1],history[-2],history[-3],np.mean(history[-7:]),np.sin(2*np.pi*(origin+h)/7),np.cos(2*np.pi*(origin+h)/7)]
+def fit_h(h):
+    origins=range(6,len(train)-h);X=[row(train[:i+1],i,h) for i in origins];target=[train[i+h] for i in origins]
+    return Ridge(alpha=1.).fit(X,target)
+models=[fit_h(h) for h in range(1,8)];origins=[99,106,113,120,127];errors={name:[] for name in ['recursive','direct','seasonal naive']};example=None
+for o in origins:
+    known=y[:o+1].copy();hist=list(known);rec=[]
+    for h in range(1,8):
+        p=models[0].predict([row(hist,o+h-1,1)])[0];rec.append(p);hist.append(p)
+    direct=[m.predict([row(known,o,h)])[0] for h,m in enumerate(models,1)]
+    naive=known[-7:];truth=y[o+1:o+8]
+    for name,p in zip(errors,[rec,direct,naive]):errors[name].append(np.abs(truth-np.array(p)))
+    if example is None:example=(o,truth,rec,direct,naive)
+for name,e in errors.items():print(name,'MAE by horizon',np.round(np.mean(e,axis=0),3).tolist(),'overall',round(float(np.mean(e)),4))
+print('train last index',len(train)-1,'origins',origins,'direct row counts',[len(train)-h-6 for h in range(1,8)])
+assert all(np.asarray(e).shape==(len(origins),7) for e in errors.values())
+fig,ax=plt.subplots(1,2,figsize=(9,3.6));o,truth,rec,direct,naive=example;h=np.arange(1,8)
+for name,p in [('actual',truth),('recursive',rec),('direct',direct),('seasonal naive',naive)]:ax[0].plot(h,p,'o-',label=name)
+ax[0].set(xlabel='horizon',ylabel='level',title='first held-out origin');ax[0].legend(fontsize=7)
+for name,e in errors.items():ax[1].plot(h,np.mean(e,axis=0),'o-',label=name)
+ax[1].set(xlabel='horizon',ylabel='MAE',title='five held-out origins');ax[1].legend(fontsize=7);fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    recursive MAE by horizon [0.198, 0.697, 0.704, 0.416, 0.42, 0.795, 0.477] overall 0.5294
+    direct MAE by horizon [0.198, 0.631, 0.605, 0.413, 0.373, 0.684, 0.444] overall 0.4782
+    seasonal naive MAE by horizon [0.551, 1.322, 0.772, 0.637, 0.774, 0.858, 0.756] overall 0.81
+    train last index 99 origins [99, 106, 113, 120, 127] direct row counts [93, 92, 91, 90, 89, 88, 87]
+
+Each `fit_h` uses labels only inside the training period, and larger horizons have fewer usable rows. The recursive loop feeds its own earlier predictions, not actual future y; direct models use known history plus calendar of target. Seasonal naive uses last seven values because horizon≤7; for longer horizon repeat the known seasonal cycle. Validation of alpha, lags, windows and strategy would require separate rolling origins inside training before the final test. The printed performance applies only to this fixed synthetic design.
+
+## 5. Engineering checklist and practice
+
+Store entity, event time, release time, origin, horizon, target date and feature provenance. Verify group order, duplicates and frequency. Fit preprocessors on training only; in cross-validation respect gaps/embargo needed by target horizon and release delays. If train rows have targets extending beyond a fold's origin, exclude them. Test invariants by perturbing future targets, future-release covariates and other entity values. Compare direct/recursive/seasonal baselines on same origins and report per-horizon errors. Model retraining and feature refresh schedules must match deployment.
+
+**1. Original row.** y=[10,20,30,40], target u=3, h=1: origin2, lag1=30, prior two=25. Change 40 to 400: unchanged. h=2: origin1, last=20, mean15. Hint: latest eligible index u-h.
+
+**2. Matrix.** Two lag inputs for targets 30 and40: X rows [20,10], [30,20], y=[30,40]. At h=2 target40, latest two [20,10], not [30,20]. Drop rows lacking complete history or use explicit causal missing policy.
+
+**3. Release delay.** Event day 7 recorded day 9, origin day8: unavailable despite earlier event date. Use most recent released record, not event7. A forecast of day10 weather issued day8 is permitted if the exact vintage is stored; realized day10 weather is not.
+
+**4. Debug.** First store B lag equals last store A value: global shift crossed entities. Sort by entity/time and group shift, verify first lag NaN per group. If missing days, reindex before interpreting row lag as day lag.
+
+**5. Recursive calculation.** With history [20,30], rule .6 latest+.4 previous gives 26 then 27.6; actual future 40 cannot be used at original origin. Direct h=2 model instead maps original known history to second target, independent of first prediction.
+
+**6. Mini-project.** The executed comparison implements both strategies and seasonal baseline on matched origins. Extend to two stores with delayed release and calendar covariates, construct as-of snapshots before lag calculation, use train-only inner validation for lag/alpha, and evaluate per-horizon MAE on frozen held-out origins. Include future perturbation, group boundary and target cutoff tests.
+
+**Interview:** Why origin differs from target? Availability defined at origin. Why shift before rolling? Exclude target/future values. Why direct model per horizon? Avoid recursive error feedback, with tradeoffs in data and coherence. **Revision:** define availability, align target and history, test future invariance, evaluate the actual multi-step protocol.
+
+## References
+
+- [Scikit-learn lagged forecasting example](https://scikit-learn.org/stable/auto_examples/applications/plot_time_series_lagged_features.html)
+- [Pandas shift](https://pandas.pydata.org/docs/reference/api/pandas.Series.shift.html)
+- [Forecasting: time series cross-validation](https://otexts.com/fpp3/tscv.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `specialized-lag-features-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Choose whether the table index represents origin or target date. For a target-date one-step table, shift the target series by one to obtain latest-known history. Apply a trailing window to that shifted series. Drop incomplete historical rows or use an explicit missing-history policy. Split by time before fitting transformations and evaluate using the same information schedule as deployment.
+
+### Guided mathematical steps
+
+**Step 1.** ell is the lag-one feature for the target forty at time t.
+
+$$\ell_t=y_{t-1}=30$$
+
+**Step 2.** rt summarizes only available prior observations.
+
+$$r_t=(y_{t-2}+y_{t-1})/2=(20+30)/2=25$$
+
+**Step 3.** Including the target changes the statistic and violates the availability boundary.
+
+$$r_{\mathrm{leaked}}=(y_{t-1}+y_t)/2=(30+40)/2=35$$
+
+### Solved numerical example
+
+For levels [10,20,30,40], the row predicting 40 can use lag one 30 and a two-observation trailing mean of (20+30)/2=25. An unshifted mean of (30+40)/2=35 leaks the target.
+
+### Guided teaching lab
+
+At the row predicting forty from [10,20,30,40], lag one is thirty and prior-two mean (20+30)/2=25. An unshifted last-two mean includes forty and becomes thirty-five. Changing the target to four hundred leaves the valid features thirty and twenty-five unchanged.
+
+### Assumptions
+
+Data are correctly ordered within entity and observation release times are known. Window width and horizon match the deployment task.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+y = [10.0, 20.0, 30.0, 40.0]
+target_index = 3
+lag1 = y[target_index - 1]
+rolling = sum(y[target_index - 2:target_index]) / 2
+assert lag1 == 30.0 and rolling == 25.0
+leaked = sum(y[target_index - 1:target_index + 1]) / 2
+assert leaked == 35.0 and leaked != rolling
+```
 
 ```python
 import numpy as np
@@ -67,63 +250,11 @@ np.testing.assert_array_equal(target,[30.,40.])
 assert X.shape[0]==target.shape[0]
 ```
 
-## Professional library implementation
-Pandas shift before rolling expresses the availability boundary. For multiple entities use group-local transformations rather than a global shift.
-
 ```python
 import pandas as pd
-s=pd.Series([10.,20.,30.,40.])
-lag=s.shift(1); mean=lag.rolling(2).mean()
-assert lag.iloc[3]==30. and mean.iloc[3]==25.
+s = pd.Series([10.0, 20.0, 30.0, 40.0])
+lag = s.shift(1)
+mean = lag.rolling(2).mean()
+assert lag.iloc[3] == 30.0 and mean.iloc[3] == 25.0
 assert mean.iloc[:2].isna().all()
 ```
-
-## Output interpretation
-The values distinguish a correct historical mean from a target-contaminated one. Matrix alignment verifies row construction, not the predictive value of those features.
-
-## Visualization
-```text
-ordered entity history -> availability shift -> lag / rolling inputs -> time split -> horizon-specific target
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Store origin, target timestamp, entity and feature-availability metadata. Test a row by perturbing future values: its features must remain unchanged.
-
-## Assumptions
-Data are correctly ordered within entity and observation release times are known. Window width and horizon match the deployment task.
-
-## Advantages
-Lag tables reuse efficient supervised estimators and allow interpretable historical features. Availability tests can be written independently of model choice.
-
-## Limitations
-Recursive forecasts accumulate error; long windows lose recent responsiveness; limited history creates missing features. Irregular timestamps need explicit resampling or elapsed-time treatment.
-
-## Common mistakes
-Using centered windows, shifting across entities, training with realized future covariates and evaluating only one-step forecasts for a multi-step deployment produce optimistic results.
-
-## Comparison with alternatives
-ARIMA models encode lag relationships parametrically. Lag-feature regressors allow nonlinear feature interactions but require careful construction and horizon protocols.
-
-## Coding exercises
-Perturb the value 40 to 400 while keeping the row predicting that value. Answer: its lag one and prior-two mean remain 30 and 25. Add this as a leakage invariant.
-
-## Mathematical exercises
-At origin t, is y_(t+2) a valid input for predicting y_(t+1)? Answer: no unless it is separately known in advance under a defensible data contract, which ordinary future realized targets are not.
-
-## Quiz with answer explanations
-Should a historical rolling target mean usually include the current target when rows are indexed by target date? A: yes; B: no. Answer B. Shift to the last available observation first.
-
-## Real-world mini-project
-Create a multi-entity synthetic demand lag table with release times. Deliver group-local shifts, future-perturbation tests, rolling-origin splits and recursive versus direct horizon evaluation.
-
-## Interview questions
-Why distinguish origin and target dates? Answer: feature availability is defined at origin. Why group shifts? Answer: entities do not share one continuous observation history.
-
-## Revision summary
-Lag features are an information contract. Define origin, horizon and release times, then test that future changes cannot alter historical inputs.
-
-## Further reading
-- [Scikit-learn lagged forecasting example](https://scikit-learn.org/stable/auto_examples/applications/plot_time_series_lagged_features.html).
-- [Pandas shift](https://pandas.pydata.org/docs/reference/api/pandas.Series.shift.html).

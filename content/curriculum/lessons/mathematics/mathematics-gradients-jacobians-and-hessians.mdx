@@ -4,57 +4,303 @@ title: "Gradients, Jacobians and Hessians"
 status: published
 ---
 
-# Gradients, Jacobians and Hessians
-
-## Introduction
-
-The gradient collects first derivatives of a scalar function, the Jacobian organizes derivatives of a vector function, and the Hessian describes second-order curvature of a scalar function.
-
-## Learning objectives
-
-- `mathematics-gradients-jacobians-and-hessians-apply`: derive gradient, Jacobian and Hessian dimensions and verify a quadratic Taylor expansion
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `mathematics-partial-derivatives-and-chain-rule`, `mathematics-dot-products-and-matrix-multiplication`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Gradients, Jacobians and Hessians
 
-## Why the concept exists
+## 1. Three kinds of derivatives, three different jobs
 
-A scalar loss and a vector model output have different derivative shapes. Explicit shape conventions prevent transposed or accidentally broadcast gradient calculations.
+A model takes many parameters and may return many predictions. A scalar training objective measures their combined error. Its gradient collects local sensitivities to each parameter. A vector of predictions needs a Jacobian: one derivative for every input-output pair. The Hessian goes one order further and describes how a scalar objective's gradient changes. These objects let an ML engineer reason about backpropagation, feature sensitivity, optimization stability and curvature without confusing array shapes.
 
-## Real-world motivation
+**Learning objectives:** calculate gradient, Jacobian and Hessian entries and dimensions; derive directional derivatives and the local quadratic expansion; interpret curvature; audit a least-squares Hessian and choose numerical methods. **Prerequisites:** partial derivatives, chain rule, dot products and matrix multiplication.
 
-Newton optimization uses curvature to rescale a gradient. A neural-network layer uses a Jacobian to propagate changes through a vector of activations.
+## 2. Shape conventions
 
-## Intuitive explanation
+Let $x=(x_1,\ldots,x_d)^T\in\mathbb R^d$ be a column input, $L:\mathbb R^d\to\mathbb R$ a scalar differentiable loss, and $f:\mathbb R^d\to\mathbb R^m$ a vector-valued differentiable function with outputs $f_i$. At a given input:
 
-A gradient is the steepest local uphill direction under Euclidean distance. A Jacobian is the best local linear map between perturbations. A Hessian describes how the gradient itself changes.
+$$
+g=\nabla L(x)=\begin{bmatrix}\partial L/\partial x_1\\\vdots\\\partial L/\partial x_d\end{bmatrix}\in\mathbb R^d.
+$$
 
-## Detailed theory
+The Jacobian of f has one row per output and one column per input:
 
-For a differentiable scalar function, the directional derivative is the dot product of gradient and direction. Under a unit Euclidean norm constraint, Cauchy-Schwarz makes the gradient direction steepest. For a twice continuously differentiable scalar function, mixed partials agree and the Hessian is symmetric. Positive definiteness at a stationary point gives a strict local minimum; indefiniteness indicates a saddle. Positive semidefiniteness alone need not settle higher-order behavior.
+$$
+J_{ij}=\frac{\partial f_i}{\partial x_j},\qquad J\in\mathbb R^{m\times d}.
+$$
 
-## Mathematical formulation
+For a twice differentiable scalar loss, the Hessian is
 
-$J_{ij}=\partial f_i/\partial x_j$, $g_j=\partial L/\partial x_j$, and $H_{ij}=\partial^2L/(\partial x_i\partial x_j)$. A local model is $L(x+\delta)=L(x)+g^T\delta+\tfrac12\delta^TH\delta+o(\lVert\delta\rVert^2)$.
+$$
+H_{ij}=\frac{\partial}{\partial x_j}\left(\frac{\partial L}{\partial x_i}\right),\qquad H\in\mathbb R^{d\times d}.
+$$
 
-## Explanation of every symbol
+The Hessian is the Jacobian of the column gradient. If second partial derivatives are continuous in a neighborhood, the mixed partials agree and H is symmetric. A vector-valued output generally has one Hessian per scalar component, not one scalar-loss Hessian. The gradient of a scalar function and its one-row Jacobian contain the same numbers, but have different orientation conventions.
 
-$f$ has m outputs and d inputs, so J has shape m-by-d. $L$ is scalar, g is a d-vector, H is d-by-d, x is the evaluation point and $\delta$ a small perturbation. The small-o term vanishes faster than squared perturbation length under the expansion assumptions.
+```text
+inputs: d coordinates       outputs: m coordinates
+Jacobian J: (m,d)          J times delta_x -> delta_f (m)
+loss: one scalar            gradient g: (d,)
+Hessian H: (d,d)           H times delta_x -> delta_g (d)
+```
 
-## Step-by-step derivation
+## 3. Directional change and backpropagation
+
+A differentiable scalar loss has a first-order approximation $L(x+\delta)\approx L(x)+g^T\delta$, where $\delta$ is a small input perturbation. For a direction $v$ of Euclidean length one, define the directional derivative as $\lim_{t\to0}[L(x+tv)-L(x)]/t$. Substituting the first-order expansion and taking the limit gives
+
+$$
+D_vL(x)=g^Tv.
+$$
+
+Cauchy–Schwarz states $|g^Tv|\le\|g\|_2\|v\|_2=\|g\|_2$. If $g\ne0$, the upper bound is attained at $v=g/\|g\|_2$ and the lower bound at its negative. Thus the gradient points in the locally steepest uphill direction under Euclidean unit distance. The negative gradient points downhill. Other norms or parameter scalings define other notions of steepest change. When $g=0$, all first-order directional derivatives vanish, but curvature or higher-order effects may still matter.
+
+For a vector function $f(x)$, its local expansion is $f(x+\delta)\approx f(x)+J\delta$. If downstream scalar loss is $L(f(x))$ and $q=\nabla_f L\in\mathbb R^m$, then
+
+$$
+\delta L\approx q^T\delta f=q^TJ\delta x=(J^Tq)^T\delta x.
+$$
+
+Comparing coefficients of arbitrary small $\delta x$ yields the chain rule $\nabla_xL=J^Tq$. For d inputs and m outputs, `(d,m) @ (m,) -> (d,)`. Reverse-mode automatic differentiation often computes this vector-Jacobian product without forming the entire Jacobian. For $f(x,y)=(x^2,xy)^T$, the first component has partials $(2x,0)$, the second $(y,x)$. Thus
+
+$$
+J(x,y)=\begin{bmatrix}2x&0\\y&x\end{bmatrix}.
+$$
+
+At (1,2), $J=\begin{bmatrix}2&0\\2&1\end{bmatrix}$. If downstream gradient is $q=(3,4)^T$, then $J^Tq=(2\cdot3+2\cdot4,0\cdot3+1\cdot4)^T=(14,4)^T$. This nonsymmetric example helps detect a mistaken use of J instead of its transpose.
+
+## 4. Hessian and exact quadratic Taylor expansion
+
+Take the original scalar loss $L(x,y)=x^2+xy+2y^2$. Differentiate each term while fixing the other variable:
+
+$$
+g_x=2x+y,\qquad g_y=x+4y.
+$$
+
+Differentiate the gradient entries again:
+
+$$
+H=\begin{bmatrix}\partial g_x/\partial x&\partial g_x/\partial y\\\partial g_y/\partial x&\partial g_y/\partial y\end{bmatrix}
+=\begin{bmatrix}2&1\\1&4\end{bmatrix}.
+$$
+
+The off-diagonal 1 means changing one coordinate affects the other gradient component. The Hessian diagonal alone would miss this interaction. For a twice continuously differentiable function, the Taylor expansion is
+
+$$
+L(x+\delta)=L(x)+g^T\delta+\tfrac12\delta^TH\delta+o(\|\delta\|_2^2).
+$$
+
+Here x denotes the full input vector, and $o(\|\delta\|^2)$ is an error whose ratio to squared perturbation length tends to zero. To derive this, restrict the function to a line $\phi(t)=L(x+t\delta)$. Its first derivative at zero is $g^T\delta$, and differentiating that local gradient along the line gives $\phi''(0)=\delta^TH\delta$. Apply one-variable Taylor expansion at zero, with continuous Hessian giving the small remainder as the vector perturbation shrinks. For this quadratic the remainder is exactly zero, which can be verified by direct expansion. Writing the two components of $\delta$ as a and b:
+
+$$
+L(x+a,y+b)=(x+a)^2+(x+a)(y+b)+2(y+b)^2
+$$
+$$
+=L(x,y)+(2x+y)a+(x+4y)b+a^2+ab+2b^2.
+$$
+
+The first two added terms are $g^T\delta$; the remaining three equal $\tfrac12\delta^TH\delta$. At (1,2), loss $1+2+8=11$, gradient $(4,9)^T$. With $\delta=(0.1,0)^T$, linear change 0.4 and quadratic correction $0.1^2=0.01$, so new loss $11.41$. Direct substitution: $1.1^2+1.1(2)+2(2^2)=1.21+2.2+8=11.41$. For $\delta=(0,0.1)^T$, change is $0.9+0.02=0.92$, giving 11.92.
+
+## 5. Curvature and stationary points
+
+A symmetric H is positive definite if $v^THv>0$ for every nonzero real v, negative definite if the expression is always negative, positive semidefinite if always nonnegative, and indefinite if both signs occur. In an orthonormal eigenbasis of H, the expression is $\sum_j\lambda_j c_j^2$, so signs of eigenvalues characterize these cases. At a stationary point $g=0$, a positive definite Hessian implies a strict local minimum; negative definite implies a strict local maximum; indefinite implies a saddle (under the smoothness assumptions for Taylor expansion). Positive semidefinite alone can be inconclusive: $x^4$ and $-x^4$ both have zero second derivative at zero but opposite local behavior. A zero gradient does not by itself prove global optimality. A differentiable convex objective does have a global minimum at any stationary point; convexity is a global property of the objective, not a fact proved by inspecting a single point.
+
+For the example Hessian, its characteristic equation is
+
+$$
+(2-\lambda)(4-\lambda)-1=\lambda^2-6\lambda+7=0.
+$$
+
+The roots are $3\pm\sqrt2$, approximately 1.586 and 4.414, both positive. At the origin gradient is zero and loss is a strict minimum; in fact the quadratic is strictly convex everywhere. Compare $L=x^2-y^2$: at origin the gradient is zero but H has diagonal $(2,-2)$, so it is a saddle. Moving along x increases loss, while moving along y decreases it. A contour plot can display this difference.
+
+## 6. Native Python: Taylor and Jacobian arithmetic
+
+**Purpose and requirements.** Evaluate the exact quadratic expansion and a Jacobian-transpose product using lists.
+
+```python
+def loss(x,y):
+    return x*x+x*y+2*y*y
+x,y = 1.,2.
+g = [2*x+y,x+4*y]
+H = [[2.,1.],[1.,4.]]
+delta = [.1,0.]
+Hd = [sum(a*b for a,b in zip(row,delta)) for row in H]
+linear = sum(a*b for a,b in zip(g,delta))
+quadratic = .5*sum(a*b for a,b in zip(delta,Hd))
+print("Gradient:",g)
+print(f"Taylor: {loss(x,y)+linear+quadratic:.2f}")
+print(f"Direct: {loss(x+delta[0],y+delta[1]):.2f}")
+J = [[2.,0.],[2.,1.]]
+q = [3.,4.]
+print("Backprop:",[sum(J[i][j]*q[i] for i in range(2)) for j in range(2)])
+```
+
+**Expected printed output**
+
+```text
+Gradient: [4.0, 9.0]
+Taylor: 11.41
+Direct: 11.41
+Backprop: [14.0, 4.0]
+```
+
+The Hd vector is computed before its dot product with delta. The quadratic factor includes one half. The last comprehension iterates over input columns, so it implements J transpose, not J itself.
+
+## 7. NumPy: visualize local geometry
+
+**Purpose and requirements.** Plot actual loss contours for a positive-definite quadratic and an indefinite saddle.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+H = np.array([[2.,1.],[1.,4.]])
+x = np.linspace(-3,3,151)
+X,Y = np.meshgrid(x,x)
+fig,ax = plt.subplots(1,2,figsize=(9,4))
+ax[0].contour(X,Y,X*X+X*Y+2*Y*Y,levels=[1,3,6,11,18,27])
+g = np.array([4.,9.]); v = .8*g/np.linalg.norm(g)
+ax[0].quiver(1,2,*v,angles="xy",scale_units="xy",scale=1,color="tab:red")
+ax[0].scatter([1],[2],color="tab:red")
+ax[0].set(title="Positive curvature",aspect="equal",xlabel="x",ylabel="y")
+ax[1].contour(X,Y,X*X-Y*Y,levels=[-6,-3,-1,0,1,3,6])
+ax[1].set(title="Saddle curvature",aspect="equal",xlabel="x",ylabel="y")
+fig.tight_layout()
+print("H eigenvalues:",np.round(np.linalg.eigvalsh(H),3))
+print("Saddle eigenvalues:",np.linalg.eigvalsh(np.diag([2.,-2.])))
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+H eigenvalues: [1.586 4.414]
+Saddle eigenvalues: [-2.  2.]
+```
+
+Meshgrid forms all coordinate pairs. The left contours include the value 11 at (1,2); the arrow is normalized then scaled for visibility. The right contours reveal two directions with opposite curvature. Eigenvalues confirm the visual distinction.
+
+The left panel shows elliptical equal-loss contours and a gradient arrow normal to the contour through (1,2). The right panel shows saddle contours with opposite directional curvature. The arrow is scaled for readability; it represents direction, not an unscaled optimizer update. A registered gradient-descent experiment is a complementary laboratory: inspect the gradient-driven path as the step size changes, and compare how curvature affects safe steps in the displayed objective. The next lesson derives stability for a quadratic.
+
+## 8. Practical ML application: least-squares curvature
+
+For row-oriented features $X\in\mathbb R^{n\times d}$, targets $y\in\mathbb R^n$, weights $w\in\mathbb R^d$ and no intercept for simplicity, let $L(w)=\|Xw-y\|_2^2/n$. The gradient from the preceding lesson is $g=(2/n)X^T(Xw-y)$. Distribute:
+
+$$
+g=\frac2n X^TXw-\frac2n X^Ty.
+$$
+
+The second term is constant in w. Differentiating each component with respect to every weight yields
+
+$$
+\boxed{H=\frac2n X^TX.}
+$$
+
+For any v, $v^THv=(2/n)(Xv)^T(Xv)=2\|Xv\|_2^2/n\ge0$, proving positive semidefiniteness. If X has independent columns, nonzero v cannot map to zero, so H is positive definite. Redundant features create zero-curvature directions; nearly redundant features create small curvature and may make weight recovery unstable. One can compute a Hessian-vector product as $Hv=(2/n)X^T(Xv)$ without allocating a dense d-by-d Hessian. Dense storage is $O(d^2)$ and exact factorization can cost $O(d^3)$; first-order or quasi-Newton methods may be more practical for large models.
+
+**Purpose and requirements.** Use two measured Iris features to check the Hessian of mean squared error.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+X = load_iris().data[:,:2]
+n = len(X)
+H = 2*X.T@X/n
+v = np.array([.3,-.2])
+hv = 2*X.T@(X@v)/n
+print("Shape:",H.shape)
+print("Symmetric:",np.allclose(H,H.T))
+print("PSD:",np.linalg.eigvalsh(H).min()>=-1e-12)
+print("HVP agrees:",np.allclose(H@v,hv))
+print("Quadratic form agrees:",np.isclose(v@H@v,2*np.mean((X@v)**2)))
+```
+
+**Expected printed output**
+
+```text
+Shape: (2, 2)
+Symmetric: True
+PSD: True
+HVP agrees: True
+Quadratic form agrees: True
+```
+
+The same H applies for all w because this objective is quadratic. `hv` evaluates the product without forming H in its expression. Compare to an explicitly formed small matrix as an audit; for large data, the matrix-free route avoids its storage.
+
+This measured-data example uses two fixed feature columns to audit curvature; it is not a fitted or evaluated model. A Hessian can be expensive, undefined at nonsmooth points, or indefinite in nonconvex models. An ill-conditioned Hessian can produce unstable Newton steps. Use finite differences of analytic gradients on small problems to validate Hessian-vector products, compare absolute and relative tolerances, and do not equate numerical stationarity with deployment quality.
+
+## 9. Exercises and complete solutions
+
+**1. Shape.** A differentiable function takes two inputs and produces three outputs. Solution: J has shape `(3,2)`; its transpose maps an output gradient `(3,)` to an input gradient `(2,)`. A scalar loss on two inputs has a `(2,2)` Hessian.
+
+**2. Taylor.** At (1,2), use perturbation (0,0.1) in the quadratic example. Solution: gradient contribution $9(0.1)=0.9$, quadratic contribution $\frac12(4)(0.1)^2=0.02$, total $11+0.92=11.92$. Direct calculation $1+2.1+2(2.1^2)=11.92$.
+
+**3. Coding.** Verify a Hessian-vector product from gradients. Hint: perturb the whole vector along v. Solution: for the quadratic, define `g=lambda x: H@x` and compute `(g(x+h*v)-g(x-h*v))/(2*h)`. Compare with `H@v` using `np.allclose` for moderate h. Since g is affine, exact arithmetic yields equality for any nonzero h.
+
+**4. Debugging.** A programmer uses `J@q` with a square nonsymmetric Jacobian rather than `J.T@q`. In the worked example this returns `(6,10)` instead of `(14,4)`. Solution: the local chain rule uses the transpose under the column-gradient convention; check dimensions on nonsquare cases to catch errors that square shapes hide.
+
+**5. Curvature.** For $L=x^2-y^2$, classify the origin. Solution: $g=(2x,-2y)$ vanishes there. H has eigenvalues 2 and -2, hence is indefinite. Along x the loss increases, along y it decreases, so the origin is a saddle.
+
+**6. Interview.** Why might we use Hessian-vector products instead of a full Hessian? They expose curvature along selected directions without storing all d squared entries; reverse-mode differentiation and structured expressions can compute them efficiently. Is a semidefinite Hessian at a stationary point always a minimum? No, the example $-x^4$ has zero Hessian there but a local maximum.
+
+## 10. Revision
+
+A scalar loss has a gradient vector and, when smooth enough, a square Hessian. A vector map has a rectangular Jacobian. Use the chosen orientation consistently in chain rules. Local linear and quadratic approximations have different roles. Inspect curvature sign and conditioning before choosing a second-order step. Least-squares curvature is a positive semidefinite Gram matrix, with zero directions representing redundancy.
+
+
+## Further reading
+
+- [OpenStax Calculus Volume 3](https://openstax.org/details/books/calculus-volume-3)
+- [Dive into Deep Learning: automatic differentiation](https://d2l.ai/chapter_preliminaries/autograd.html)
+- [NumPy eigvalsh](https://numpy.org/doc/stable/reference/generated/numpy.linalg.eigvalsh.html)
+- [Original curriculum lesson](https://raw.githubusercontent.com/cparv3716-creator/ml-engineer-academy/main/content/curriculum/lessons/mathematics/mathematics-gradients-jacobians-and-hessians.mdx)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mathematics-gradients-jacobians-and-hessians-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
 
 Let $L(x,y)=x^2+xy+2y^2$. Differentiating once gives $g=(2x+y,x+4y)$. Differentiating those entries gives $H=\begin{bmatrix}2&1\\1&4\end{bmatrix}$. Substituting $x+\delta_x,y+\delta_y$ and expanding produces the original function, its two linear gradient terms and the quadratic form $\delta_x^2+\delta_x\delta_y+2\delta_y^2$. Thus Taylor expansion is exact here. For vector output $f=(x^2,xy)$, each output supplies one Jacobian row: $(2x,0)$ and $(y,x)$.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** Here x and y are two input coordinates, not a feature and target; L is a scalar quadratic.
+
+$$L(x,y)=x^2+xy+2y^2$$
+
+**Step 2.** Differentiate once with respect to each coordinate to collect the gradient.
+
+$$\nabla L=(2x+y,x+4y)^T$$
+
+**Step 3.** Differentiate the gradient entries to obtain the Hessian H.
+
+$$H=\begin{bmatrix}2&1\\1&4\end{bmatrix}$$
+
+**Step 4.** v denotes the current coordinate vector and delta a perturbation; this expansion is exact for the quadratic.
+
+$$L(v+\delta)=L(v)+(\nabla L(v))^T\delta+\tfrac12\delta^TH\delta$$
+
+**Step 5.** Insert the point and perturbation to separate first-order and curvature changes.
+
+$$L((1,2)^T+(0.1,0)^T)=11+0.4+0.01=11.41$$
+
+### Solved numerical example
 
 At $(1,2)$, loss is $1+2+8=11$, gradient is $(4,9)$ and Hessian is constant. With perturbation $(0.1,0)$, linear change is 0.4 and curvature adds 0.01, yielding 11.41. Direct substitution gives $1.21+2.2+8=11.41$.
 
-## Python implementation from scratch
+### Guided teaching lab
 
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+For L=x*x+x*y+2*y*y at (1,2), value is eleven and gradient [4,9]. Moving x by 0.1 contributes 0.4 from slope plus 0.01 from curvature, yielding 11.41. Moving y by 0.1 instead contributes 0.9 plus 0.02, yielding 11.92.
+
+### Assumptions
+
+The symmetric-Hessian result assumes continuous mixed second partials near the point. Steepest direction is defined relative to the chosen norm. Quadratic examples need no approximation remainder.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -70,14 +316,6 @@ np.testing.assert_allclose(f(v+delta), 11.41)
 assert np.all(np.linalg.eigvalsh(H) > 0)
 ```
 
-## NumPy implementation
-
-The scratch example uses explicit NumPy arrays and independently specified expected values. Keep the dimensions visible: vectorization changes how operations are expressed, not their mathematical meaning. Use float arrays for division; integer storage can silently discard fractional updates.
-
-## Professional library implementation
-
-The following second check applies the concept to the bundled, measured Iris flower dataset. It downloads nothing. Rows are flowers and the four columns are measurements in centimeters. The calculation is descriptive, not an estimate of deployment performance.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -88,69 +326,3 @@ assert np.linalg.eigvalsh(H).min() >= -1e-12
 v = np.array([.3, -.2])
 np.testing.assert_allclose(v@H@v, 2*np.mean((X@v)**2))
 ```
-
-## Output interpretation
-
-Both blocks are assertion-based and print nothing on success. The first checks the worked mathematics; the second checks an invariant on measured data. Passing these finite tests does not prove a formula for every possible input, so retain the derivation and assumptions as part of the argument.
-
-## Visualization
-
-Draw ellipses for equal loss and place a gradient arrow perpendicular to one contour. Contrast a bowl with a saddle, whose two curvature directions have opposite signs. Label a Jacobian rectangle with outputs as rows and inputs as columns.
-
-## Practical implications
-
-Before using this operation in a model, record the meaning and units of each axis, and distinguish a mathematical identity from a statistical assumption. Test a small example by hand, then compare with a trusted routine. Report residuals or reconstruction error rather than relying on a visually plausible result.
-
-## Assumptions
-
-The symmetric-Hessian result assumes continuous mixed second partials near the point. Steepest direction is defined relative to the chosen norm. Quadratic examples need no approximation remainder.
-
-## Advantages
-
-Shape-aware derivatives unify sensitivity analysis and optimization. A dense Hessian needs $O(d^2)$ storage; Hessian-vector products can avoid that allocation when implemented directly.
-
-## Limitations
-
-Second derivatives can be expensive or undefined. An ill-conditioned Hessian makes Newton steps unstable. A local bowl says nothing by itself about distant regions of a nonconvex objective.
-
-## Common mistakes
-
-A gradient is not a Hessian diagonal. Do not call every matrix of derivatives a Hessian. Zero gradient alone does not prove optimality.
-
-## Comparison with alternatives
-
-First-order methods store gradients; Newton methods solve a curvature-scaled system. Quasi-Newton methods approximate curvature, while finite differences can audit small exact formulas.
-
-## Coding exercises
-
-Use perturbation $(0,0.1)$ in the worked Taylor check. Answer: linear change is 0.9 and quadratic change is 0.02, so loss becomes 11.92. Verify by direct evaluation.
-
-## Mathematical exercises
-
-For $L=x^2-y^2$, classify the origin. Answer: gradient is zero and Hessian has diagonal $(2,-2)$, so it is indefinite and the origin is a saddle.
-
-## Quiz with answer explanations
-
-What shape does the Jacobian of a three-output, two-input function have under this convention?
-
-A: Three by two
-
-B: Two by three
-
-Answer: A. Each output contributes a row and each input a column.
-
-## Real-world mini-project
-
-Use two Iris measurements to construct a least-squares Hessian. Verify symmetry and positive semidefiniteness using both eigenvalues and quadratic forms. Relate near-zero curvature to poorly identifiable parameter combinations.
-
-## Interview questions
-
-When is a zero gradient sufficient for a global minimum? Answer: for a differentiable convex objective. Why use Hessian-vector products? Answer: they expose curvature directions without materializing a dense d-by-d matrix.
-
-## Revision summary
-
-State derivative shapes, connect gradients to directional change, and use Hessians to examine curvature with appropriate local assumptions.
-
-## Further reading
-
-- [NumPy linear algebra reference](https://numpy.org/doc/stable/reference/routines.linalg.html)

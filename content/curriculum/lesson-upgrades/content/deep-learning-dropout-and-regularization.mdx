@@ -1,0 +1,283 @@
+---
+id: deep-learning-dropout-and-regularization
+title: "Dropout and regularization"
+status: published
+---
+
+Required lesson IDs: `deep-learning-backpropagation-and-chain-rule`, `deep-learning-loss-functions`.
+
+# Dropout and regularization
+
+## 1. Learning a pattern rather than memorizing
+
+A network trained on a small dataset can fit accidental details: a product identifier, background texture or repeated customer name. Training loss may become very small while loss on new customers increases. Regularization changes the learning procedure to prefer solutions less dependent on limited training evidence. Dropout perturbs intermediate activations, weight penalties constrain parameters, data augmentation encodes useful input invariances, and early stopping limits training duration. None excuses a leaky split or mislabeled data.
+
+We will derive inverted dropout's conditional mean and variance, distinguish it from weight penalties, implement its training/evaluation behavior, and compare three dropout rates on a small noisy regression fixture. Review derivatives, probability and loss functions first. The fixture is synthetic and not a production benchmark.
+
+## 2. Inverted dropout: a randomly missing activation
+
+Let $h_j$ be one fixed hidden activation, $p$ the probability of dropping it, and $q=1-p$ its keep probability. Assume $0<q\leq1$. During training sample a Bernoulli mask $m_j$, equal to 1 with probability $q$ and zero otherwise. Inverted dropout produces
+
+$$
+\tilde h_j=\frac{m_j h_j}{q}.
+$$
+
+The mask is sampled independently for ordinary elementwise dropout. Structured channel dropout, shared sequence masks and other variants use different dependence patterns. During ordinary evaluation the output is simply $h_j$; there is no additional multiplication by $q$. Why divide during training? For fixed $h_j$, expectation over the mask gives
+
+$$
+\begin{aligned}E[\tilde h_j\mid h_j]&=\frac{h_j}{q}E[m_j]\\&=\frac{h_j}{q}q=h_j.
+\end{aligned}
+$$
+
+For the second moment use $m_j^2=m_j$ because the mask is zero or one:
+
+$$
+E[\tilde h_j^2\mid h_j]=\frac{h_j^2}{q^2}E[m_j^2]=\frac{h_j^2}{q}.
+$$
+
+Subtract the squared mean:
+
+$$
+\operatorname{Var}(\tilde h_j\mid h_j)=\frac{h_j^2}{q}-h_j^2=h_j^2\frac{1-q}{q}.
+$$
+
+Original numerical example: $h=4,q=0.5$. The two possible training outputs are 0 and 8, equally likely. Mean $(0+8)/2=4$; variance $[(0-4)^2+(8-4)^2]/2=16$. At evaluation the output is 4. At keep probability 0.8, the possible outputs are 0 and 5, with probabilities 0.2 and 0.8; mean still 4, variance $16(0.2)/0.8=4$. More dropout increases conditional perturbation variance, not decreases the mean. At $q=1$ there is no perturbation. The expression is undefined at $q=0$; any library's all-drop behavior is a separate convention.
+
+```text
+                  mask 0 (prob 0.5) -> 0
+training h=4 ----|
+                  mask 1 (prob 0.5) -> 8
+mean over masks = 4
+ordinary evaluation h=4 -----------------> 4
+```
+
+The equality is for the single activation conditional on its value. It does not say the entire nonlinear network's expected prediction equals its deterministic prediction. For example with a downstream square, the two training outputs above yield expected squared value $(0^2+8^2)/2=32$, whereas the ordinary evaluation value squared is $4^2=16$. During backpropagation, with a fixed sampled mask for the current forward/backward pair, the derivative of $\tilde h_j$ with respect to $h_j$ is $m_j/q$. A dropped coordinate receives zero gradient through that branch in that pass; a kept coordinate is scaled up. Other examples and masks can train it later.
+
+### Pure Python and NumPy: exact outcomes and sampled distribution
+
+The first code uses only Python. It computes a probability-weighted mean and variance, which matters when outcomes are not equally likely. The second independently samples many masks with a fixed seed. The empirical mean and variance should be near, not exactly equal to, the analytic values.
+
+```python
+def moments(h,q):
+    if not 0<q<=1:raise ValueError("positive keep probability required")
+    values=[0.,h/q]; probs=[1-q,q]
+    mean=sum(v*p for v,p in zip(values,probs))
+    var=sum(p*(v-mean)**2 for v,p in zip(values,probs))
+    return values,mean,var
+for q in [0.5,0.8,1.]:
+    values,mean,var=moments(4.,q)
+    print(f"q={q}: outcomes={values}, mean={mean:.4f}, variance={var:.4f}")
+```
+
+**Expected output (verified locally):**
+
+    q=0.5: outcomes=[0.0, 8.0], mean=4.0000, variance=16.0000
+    q=0.8: outcomes=[0.0, 5.0], mean=4.0000, variance=4.0000
+    q=1.0: outcomes=[0.0, 4.0], mean=4.0000, variance=0.0000
+
+At q=1 the zero outcome has probability zero. Change h to -4: the kept output is negative and the variance is unchanged because it depends on the square. Dropout is not a ReLU; it does not clip negative activations according to their sign.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(11)
+fig,axes=plt.subplots(1,3,figsize=(9,3),sharey=True)
+for ax,q in zip(axes,[.5,.8,1.]):
+    h=4.; x=(rng.random(100000)<q)*h/q
+    values,counts=np.unique(x,return_counts=True)
+    print(f"q={q}: sampled mean={x.mean():.4f}, variance={x.var():.4f}")
+    ax.bar(values,counts/len(x),width=.4)
+    ax.axvline(h,color="black",linestyle="--",label="eval value")
+    ax.set(title=f"keep {q}",xlabel="training activation",ylim=(0,1.05))
+axes[0].set_ylabel("empirical probability");axes[0].legend(fontsize=8)
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    q=0.5: sampled mean=4.0047, variance=16.0000
+    q=0.8: sampled mean=3.9941, variance=4.0177
+    q=1.0: sampled mean=4.0000, variance=0.0000
+
+The bars show observed frequencies of the only possible values. Their weighted mean is near the dashed evaluation value even when the distribution is spread out. A seed provides reproducible sampling for this environment; bitwise identity across frameworks is not promised. Try a much smaller sample size and inspect fluctuation.
+
+## 3. Weight penalties and other regularization controls
+
+For task loss $L$ and selected parameter vector $w$, L2-penalized objective is
+
+$$
+J=L+\frac{\lambda}{2}\|w\|_2^2,\qquad \lambda\geq0.
+$$
+
+The penalty gradient for coordinate $w_j$ is $\lambda w_j$ because derivative of $w_j^2/2$ is $w_j$. Thus the total gradient is $\nabla_w L+\lambda w$. Example: $w=(3,-4)$ and lambda 0.2, penalty $0.1(9+16)=2.5$, gradient contribution $(0.6,-0.8)$. L1 penalty $\lambda\sum|w_j|$ adds signed gradient for nonzero weights and can encourage sparsity, with a subgradient at zero. AdamW implements decoupled shrinkage instead of necessarily inserting the L2 gradient into its adaptive moments (see optimizer lesson).
+
+Other controls solve different problems. Data augmentation changes the training inputs while keeping or consistently transforming labels; for instance a horizontal flip of a segmentation image requires flipping its mask. Early stopping uses validation performance to select a saved checkpoint, not simply the final epoch. Reducing capacity changes the hypothesis class. Dropout introduces random representation noise. These methods can interact: dropout before BatchNorm changes the statistics collected during training relative to inference. Check the particular architecture rather than inserting it blindly. A validation curve may show underfitting at excessive regularization, so stronger is not always better.
+
+## 4. Native PyTorch: training mode versus evaluation mode
+
+PyTorch CPU is optional and requires a native environment. `train()` and `eval()` change module behavior, while `torch.no_grad()` changes gradient recording. They are separate controls. Standard `nn.Dropout` uses inverted scaling. Here a fixed seed and all-ones input make the mask behavior easy to inspect.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import torch
+from torch import nn
+torch.manual_seed(11)
+drop=nn.Dropout(p=.5)
+x=torch.ones(12,requires_grad=True)
+drop.train(); y=drop(x);y.sum().backward()
+print("training values:",y.detach().tolist())
+print("training local gradients:",x.grad.tolist())
+drop.eval();z=drop(x)
+print("eval unchanged:",torch.equal(z,x))
+print("eval still records gradients:",z.requires_grad)
+with torch.no_grad():
+    detached=drop(x*1)
+print("no_grad output requires grad:",detached.requires_grad)
+```
+
+**Expected output (verified locally):**
+
+    training values: [2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 0.0, 2.0, 0.0, 0.0]
+    training local gradients: [2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 0.0, 2.0, 0.0, 0.0]
+    eval unchanged: True
+    eval still records gradients: True
+    no_grad output requires grad: False
+
+Training values are zero or two; local derivatives of a summed output are the same mask scaled by two. Eval returns unmodified input, and still permits gradient recording. The `x*1` inside `no_grad` demonstrates a computed value without gradient recording (an identity returning the original tensor need not change its existing `requires_grad` flag). In inference use both the intended eval mode and no-gradient/inference context. Monte Carlo dropout deliberately retains stochastic dropout for specialized uncertainty procedures; variation across masks is not automatically a calibrated uncertainty estimate.
+
+## 5. Mini-project: compare regularization using held-out data
+
+We fit a small MLP to synthetic $y=\sin(3x)+\epsilon$ with Gaussian noise. A fixed random dataset and split are generated before training. The training and validation observations are disjoint draws from the same defined distribution. Compare rates 0, 0.2 and 0.5 with matched initialization seeds and 120 updates each. We record validation MSE on noisy held-out targets and the best validation loss, which could be used for checkpoint selection. Three seeds provide a small reproducibility check, not a statistical guarantee or final test estimate. The entire reference implementation runs on native CPU PyTorch and Matplotlib; no datasets or external services.
+
+Runtime boundary: Optional native/framework environment: torch. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import torch
+from torch import nn
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(21)
+x=rng.uniform(-2,2,(160,1)); y=np.sin(3*x)+rng.normal(0,.2,x.shape)
+X=torch.tensor(x,dtype=torch.float32);Y=torch.tensor(y,dtype=torch.float32)
+Xt,Yt=X[:40],Y[:40];Xv,Yv=X[40:],Y[40:]
+fig,axes=plt.subplots(1,2,figsize=(9,3.5))
+for rate in [0.,.2,.5]:
+    tr=[];va=[]
+    for seed in [7,11,19]:
+        torch.manual_seed(seed)
+        model=nn.Sequential(nn.Linear(1,32),nn.Tanh(),nn.Dropout(rate),nn.Linear(32,1))
+        opt=torch.optim.Adam(model.parameters(),lr=.02)
+        train_log=[];val_log=[]
+        for _ in range(120):
+            model.train();opt.zero_grad(set_to_none=True)
+            loss=(model(Xt)-Yt).square().mean();loss.backward();opt.step()
+            model.eval()
+            with torch.no_grad():
+                train_log.append((model(Xt)-Yt).square().mean().item())
+                val_log.append((model(Xv)-Yv).square().mean().item())
+        tr.append(train_log);va.append(val_log)
+    tr=np.array(tr);va=np.array(va)
+    print(f"drop={rate}: final train mean={tr[:,-1].mean():.4f}, "
+          f"final val mean={va[:,-1].mean():.4f}, mean best val={va.min(axis=1).mean():.4f}")
+    for ax,a in zip(axes,[tr,va]):
+        ax.plot(a.mean(axis=0),label=f"drop {rate}")
+        ax.fill_between(range(a.shape[1]),a.min(axis=0),a.max(axis=0),alpha=.12)
+for ax,title in zip(axes,["Training data (eval mode)","Held-out validation"]):
+    ax.set(xlabel="update (zero-based)",ylabel="MSE",title=title);ax.legend(fontsize=8)
+fig.tight_layout();plt.show()
+```
+
+**Expected output (verified locally):**
+
+    drop=0.0: final train mean=0.0479, final val mean=0.0864, mean best val=0.0864
+    drop=0.2: final train mean=0.1214, final val mean=0.1816, mean best val=0.1561
+    drop=0.5: final train mean=0.2801, final val mean=0.3009, mean best val=0.2845
+
+Both curves are measured in eval mode so they are comparable; the optimized training objective uses stochastic dropout when rate is nonzero. Shaded areas span three seeds. Do not assume the largest dropout rate wins: inspect the actual validation curves, compare training loss to validation loss, and note that the best-validation statistic is selected on the same validation set. This script records the best validation loss, not an actual restored checkpoint. To implement early stopping, when `val_loss < best`, store a deep copy of `model.state_dict()`; after the loop restore the saved best state. Choose hyperparameters using validation only; for real work reserve an additional untouched test split. A larger validation gap can reflect distribution shift or noisy measurements as well as overfitting.
+
+## 6. Exercises and solutions
+
+**Numerical.** For h=3,q=.75, kept value is 4, with probability .75. Dropped value 0 occurs with .25. Mean 3; second moment 12; variance 3. The derivative conditional on keeping is $1/.75=4/3$.
+
+**Math.** Does mean-preserving dropout preserve the expected output after a square? No: for h=4,q=.5 the expected square is 32, while deterministic square is 16. Equal input means do not imply equal nonlinear output means.
+
+**Weight penalty.** For w=(2,-1), lambda .4, penalty $0.2(4+1)=1$, gradient $(.8,-.4)$. A pure gradient-descent step with zero task gradient and eta .1 gives $(1.92,-.96)$. Adaptive coupled decay need not reproduce this result.
+
+**Debugging.** Predictions differ between identical requests because the model remained in train mode. Solution: call `model.eval()` for standard inference, combine with no-gradient context, and verify repeated inputs yield equal outputs for deterministic remaining operations. Do not merely set a random seed per request, which leaves the wrong inference algorithm active.
+
+**Applied challenge.** A classifier memorizes user IDs. Solution: remove identifiers that are not valid predictors at deployment, group split by user if evaluating new users, then compare augmentation/penalty/dropout choices on validation. Dropout does not repair leakage from the split.
+
+**Interview.** Why scale by keep probability during training rather than inference? Inverted dropout matches activation means and allows ordinary evaluation to use unchanged activations. What does eval do to autograd? It changes certain layer semantics, not gradient recording itself. Why should early stopping save best weights? Validation may deteriorate after its minimum even while training improves.
+
+## 7. Revision
+
+Dropout changes hidden activation distributions through random masks. Inverted scaling preserves conditional mean but increases variance. Standard eval disables dropout. Penalties, augmentation and early stopping act through other mechanisms; compare them under controlled data splits and training budgets. Measure actual generalization rather than promising universal improvement.
+
+Read [Dropout paper](https://jmlr.org/papers/v15/srivastava14a.html) and [PyTorch Dropout](https://docs.pytorch.org/docs/stable/generated/torch.nn.Dropout.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `deep-learning-dropout-and-regularization-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Because E[m]=q, dividing mh by q preserves h in expectation. Since $m^2=m$, the second moment is $h^2/q$; subtracting the squared mean gives the variance formula. Differentiating the separate half-squared L2 penalty adds $\lambda w$ to the loss gradient, which is distinct from dropout masking.
+
+### Guided mathematical steps
+
+**Step 1.** h is a fixed activation, q keep probability and M the random keep mask.
+
+$$\widetilde h=Mh/q,\quad M\sim\operatorname{Bernoulli}(q),\quad0<q\le1$$
+
+**Step 2.** Expectation weights the two mask outcomes by their actual probabilities.
+
+$$E[\widetilde h]=E[M]h/q=qh/q=h$$
+
+**Step 3.** Scale the Bernoulli variance; this describes perturbation conditional on h.
+
+$$\operatorname{Var}(\widetilde h)=h^2q(1-q)/q^2=h^2(1-q)/q$$
+
+**Step 4.** The exercise has outcomes zero/four, not equally likely.
+
+$$h=3,\ q=0.75\Longrightarrow\operatorname{Var}(\widetilde h)=9(0.25)/0.75=3$$
+
+### Solved numerical example
+
+For h=4 and q=0.5, the perturbed activation is zero or eight with equal probability. Its mean is four and variance sixteen. At evaluation the activation is four. Increasing dropout does not reduce the conditional mean; it increases perturbation variance.
+
+### Guided teaching lab
+
+For h=4,q=0.5, outputs zero/eight each occur with probability one-half. Mean is four and variance sixteen. For h=3,q=0.75, outputs zero/four occur with probabilities 0.25/0.75, giving mean three and variance three. Their values are not equally likely in the second case.
+
+### Assumptions
+
+The simple moment calculation conditions on a fixed activation and uses an independent Bernoulli mask. Structured channel dropout or sequence masks have different dependence structures.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+h = 4.0
+q = 0.5
+possible = [0.0 * h / q, 1.0 * h / q]
+mean = sum(possible) / 2
+variance = sum(((v - mean) ** 2 for v in possible)) / 2
+assert possible == [0.0, 8.0] and mean == 4.0 and (variance == 16.0)
+```
+
+```python
+import numpy as np
+rng = np.random.default_rng(11)
+h = np.full(100000, 4.0)
+q = 0.5
+masked = (rng.random(h.shape) < q) * h / q
+assert set(np.unique(masked)) == {0.0, 8.0}
+assert abs(masked.mean() - 4) < 0.05
+np.testing.assert_allclose(h[:3], [4.0, 4.0, 4.0])
+```

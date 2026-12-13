@@ -1,0 +1,264 @@
+---
+id: software-engineering-data-structures
+title: "Data structures"
+status: published
+---
+
+Required lesson IDs: `python-functions`, `python-dictionaries`.
+
+# Data structures
+
+## Choose a structure from its operations
+
+Suppose incoming inference requests must be processed in arrival order, duplicate request IDs must be detected, and the latest 100 latency values must be kept for diagnostics. A list can represent all three tasks, but it does not perform every operation equally well. A data structure is a representation plus a set of operations and guarantees. Choose it from the required access pattern, ordering, mutability and resource budget, not from whichever literal is shortest to type.
+
+You will compare sequences, hash maps, sets, stacks, queues and heaps; reason about operation costs; implement ordered deduplication; and use standard-library collections for an ML-shaped workload. You should know Python collections and functions.
+
+## Operation contracts and cost model
+
+| Structure | Good fit | Typical operation cost or caveat |
+|---|---|---|
+| list | Ordered, indexed, mutable sequence | Index O(1); append amortized O(1); front removal O(n) |
+| tuple | Fixed sequence of references | Index O(1); nested objects can still be mutable |
+| dict | Map an ID to a record or statistic | Average O(1) lookup/update under ordinary hash assumptions; insertion order |
+| set | Membership and uniqueness | Average O(1) lookup; no sequence order contract |
+| deque | Queue or bounded recent history | Efficient append/pop at both ends; middle indexing not generally O(1) |
+| heap | Repeated smallest/highest-priority selection | Minimum O(1); push/pop O(log n) for a binary heap |
+| NumPy ndarray | Dense homogeneous numerical data | Vectorized arithmetic, shape and dtype contracts |
+
+These costs describe conventional implementations and operation models, not timing measurements or worst-case guarantees for hash structures. Hash collisions, resizing, equality cost, element size and implementation details matter. An amortized bound distributes occasional expensive resizing over many operations. A dict maps keys to values; a set stores membership only. Keys or set elements must be hashable with consistent equality and hashing. A tuple is immutable as a sequence, but it can contain a mutable list and may then be unhashable.
+
+A list stores references to Python objects; a dense numeric ndarray stores fixed-width elements in a buffer. List multiplication repeats references, not elementwise arithmetic. This distinction matters for memory budgets and numerical work.
+
+## Stack, queue and deque
+
+```text
+stack (LIFO):    push -> [a, b, c] <- pop c
+queue (FIFO):    pop a <- [a, b, c] <- append d
+deque:           both ends permit append and pop
+```
+
+A stack removes the most recently added item. A queue removes the oldest pending item. A deque supports both ends efficiently. A bounded deque with `maxlen` discards the oldest item at the opposite end when an append would exceed the bound; that is useful for recent history, but unacceptable for pending requests if silent loss is not permitted. Decide whether overflow should reject, block, spill, or evict. The deque type alone does not define an application-level concurrency or delivery guarantee.
+
+### Why repeated list-front removal is expensive
+
+In the simplified contiguous-reference model, a list of n elements must shift n-1 remaining references when the first is removed. The next removal shifts n-2, and so on. Total shifts for emptying the list from the front are
+
+$$
+S=(n-1)+(n-2)+\cdots+1+0=\frac{n(n-1)}{2}.
+$$
+
+For n=5, this is 4+3+2+1+0=10. The total grows quadratically. A deque's end operations avoid this repeated suffix shifting. The count is an abstract model, not measured wall time.
+
+### Preserve the first occurrence of each ID
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+records = [("a", 10), ("b", 20), ("a", 99)]
+seen = set()
+unique = []
+for record in records:
+    key = record[0]
+    if key not in seen:
+        seen.add(key)
+        unique.append(record)
+print(unique)
+print("distinct:", len(seen))
+print("front-pop shift model:", sum(range(5)))
+```
+
+**Expected stdout:**
+
+```text
+[('a', 10), ('b', 20)]
+distinct: 2
+front-pop shift model: 10
+```
+
+The set answers membership; the list preserves first-seen order and the original payload. This explicitly chooses first occurrence, so the later correction for ID a is not accepted. If later records are corrections, choose a different contract, such as last value by ID. Average work is linear under ordinary hash assumptions, with additional memory for seen and output.
+
+### Use deque and Counter for stream bookkeeping
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+from collections import Counter, deque
+
+queue = deque(["r1", "r2"])
+print("serve:", queue.popleft())
+queue.append("r3")
+print("pending:", list(queue))
+history = deque(maxlen=2)
+for value in [1, 2, 3]:
+    history.append(value)
+print("latest:", list(history))
+print("a count:", Counter(["a", "b", "a"])["a"])
+```
+
+**Expected stdout:**
+
+```text
+serve: r1
+pending: ['r2', 'r3']
+latest: [2, 3]
+a count: 2
+```
+
+popleft serves the earliest request. A different deque stores recent history with an intentional eviction policy. Counter is a mapping specialized for counts. A real pending-work queue should define what happens if capacity is reached instead of using maxlen to silently discard work.
+
+## Heaps for priority and top-k
+
+A binary min-heap keeps the smallest element at its root; the rest of the internal list is not globally sorted. Python's `heapq` supports efficient push and pop. A size-k min-heap can retain the k largest scores from n inputs by replacing its smallest retained score only when a larger one arrives. Under the usual comparison model this costs O(n log k) for k at least two, plus O(k log k) if sorting the final retained results, using O(k) auxiliary elements. Tie and priority direction must be specified. For request priorities, a monotonically increasing sequence number can break ties without comparing arbitrary payload objects.
+
+### Maintain a small top-k score heap
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import heapq
+
+scores = [0.3, 0.9, 0.5, 0.8, 0.1]
+k = 2
+heap = []
+for score in scores:
+    if len(heap) < k:
+        heapq.heappush(heap, score)
+    elif score > heap[0]:
+        heapq.heapreplace(heap, score)
+print(sorted(heap, reverse=True))
+print("retained:", len(heap))
+```
+
+**Expected stdout:**
+
+```text
+[0.9, 0.8]
+retained: 2
+```
+
+The smallest retained score is the threshold for replacement. After processing all inputs, the heap retains the two largest scores; sorting only those two gives presentation order. This lab assumes finite comparable scores and positive k. For k=0 define and handle the boundary separately; do not access an empty root.
+
+## Practice with full solutions
+
+### 1. Design a queue overflow rule
+
+You can hold three pending requests. When a fourth arrives, may you silently remove the oldest request with a bounded deque?
+
+**Solution.** Not if each accepted request must receive a result. Use an explicit reject or backpressure policy before appending. A bounded history of completed requests can evict old entries if that is documented. Use separate structures for the two responsibilities.
+
+### 2. Calculate operation work
+
+How many reference shifts does the front-removal model predict for a list of 10 items?
+
+**Solution.** 9+8+...+0 = 10*9/2 = 45. Removing from the end avoids shifting the earlier references. This counts only modelled shifts, not allocations, interpreter overhead or elapsed seconds.
+
+### 3. Preserve payloads and handle duplicate policy
+
+A stream contains `(id, payload)` records. Keep the latest payload for each ID, but retain first-seen ID order. How does the implementation differ from first-occurrence deduplication?
+
+### Worked latest-payload policy
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+records = [("a", 10), ("b", 20), ("a", 99)]
+latest = {}
+for key, payload in records:
+    latest[key] = payload
+print(list(latest.items()))
+```
+
+**Expected stdout:**
+
+```text
+[('a', 99), ('b', 20)]
+```
+
+A dict preserves first insertion order for these keys; updating an existing key changes its value without moving that key. This yields a different semantic result from the first-occurrence lab. Deleting and reinserting would change the order.
+
+### 4. ML mini-project: bounded processing simulator
+
+**Worked design.** Represent pending requests in a deque with an explicit capacity check, use a set or dict for accepted IDs, and record recent completed latencies in a bounded history. Accept `[a,b,a,c]` with capacity three and a first-ID policy; the pending order is a,b,c, the duplicate is rejected explicitly. Serve a then b, leaving c. A history limit two retains only the two latest completed measurements. Test full capacity, empty pop, duplicate ID and ordinary delivery. For a real long-running service, a permanently growing seen set is unbounded: define an expiry or durable deduplication policy. Do not present this in-memory simulation as durable exactly-once delivery.
+
+Benchmark if needed using identical operations, representative sizes, warm-up and repeated trials; record environment and memory, and do not generalize from one timing.
+
+## Interview and revision
+
+- Why a set for membership and a list for ordered payloads? Their contracts complement each other.
+- Why is dict lookup described as average rather than guaranteed constant? Hash behavior and collisions matter.
+- Why is a deque useful for queues? Its end operations avoid repeated list-front shifts.
+- Why not use a heap as a sorted list? Only the root has the extreme-value guarantee.
+- Why does ndarray differ from a Python list? Homogeneous numerical storage and vectorized operations have different shape, dtype and arithmetic contracts.
+
+References: [Python data structures](https://docs.python.org/3/tutorial/datastructures.html), [collections](https://docs.python.org/3/library/collections.html), [heapq](https://docs.python.org/3/library/heapq.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-data-structures-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+A first removal shifts n-1 references, then n-2 and so on. Pair the ascending and descending counts to obtain n(n-1)/2. For membership tests, compare a repeated list scan with an index keyed by stable ID, while accounting for index construction and memory.
+
+### Guided mathematical steps
+
+**Step 1.** S counts shifted references when repeatedly removing the first item from an n-item array-backed list in this simplified model.
+
+$$S=(n-1)+(n-2)+\cdots+1+0$$
+
+**Step 2.** Pair the arithmetic-series terms to derive quadratic total work.
+
+$$S=n(n-1)/2=5(4)/2=10$$
+
+### Solved numerical example
+
+Removing five list-front items shifts 4+3+2+1=10 references in the model. For records with IDs [a,b,a], a set detects two distinct IDs, while an ordered deduplication policy can preserve [a,b].
+
+### Guided teaching lab
+
+For [a,b,a], append a then b and skip the final a: ordered unique result [a,b], set size two. Removing all five list-front items shifts four,three,two,one,zero later references, total ten in the simplified cost model. A maxlen-two deque retaining [1,2,3] ends as [2,3].
+
+### Assumptions
+
+Keys are hashable and their identity semantics are stable. The reference-shift estimate describes a conceptual Python list workload, not a precise runtime benchmark.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+records = ['a', 'b', 'a']
+seen = set()
+unique = []
+for key in records:
+    if key not in seen:
+        seen.add(key)
+        unique.append(key)
+assert unique == ['a', 'b'] and len(seen) == 2
+assert sum(range(5)) == 5 * 4 // 2 == 10
+```
+
+```python
+import numpy as np
+X=np.array([[1.,2.],[3.,4.]])
+assert X.shape==(2,2) and X.dtype.kind=='f'
+np.testing.assert_allclose(X.mean(axis=0),[2.,3.])
+assert [1,2]*2==[1,2,1,2]
+np.testing.assert_array_equal(np.array([1,2])*2,[2,4])
+```
+
+```python
+from collections import deque, Counter
+queue = deque(['r1', 'r2'])
+assert queue.popleft() == 'r1'
+history = deque(maxlen=2)
+for value in [1, 2, 3]:
+    history.append(value)
+assert list(history) == [2, 3]
+assert Counter(['a', 'b', 'a'])['a'] == 2
+```

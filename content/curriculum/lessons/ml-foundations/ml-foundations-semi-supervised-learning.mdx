@@ -4,57 +4,299 @@ title: "Semi-supervised learning"
 status: published
 ---
 
-# Semi-supervised learning
-
-## Introduction
-
-Semi-supervised learning combines labeled and unlabeled examples. Unlabeled geometry helps only under assumptions connecting that geometry to labels; additional unlabeled data can otherwise be unhelpful or harmful.
-
-## Learning objectives
-
-- `ml-foundations-semi-supervised-learning-apply`: derive a graph-smoothing update and identify the cluster assumption it relies on
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `ml-foundations-supervised-learning`, `ml-foundations-unsupervised-learning`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Semi-supervised learning
 
-## Why the concept exists
+## 1. Labels are expensive; unlabeled structure is not always free evidence
 
-Labels can be expensive while inputs are plentiful. A learning objective can use unlabeled structure to constrain predictions without pretending that missing labels are known answers.
+Imagine you have 100,000 documents but human reviewers have categorized only 1,000. Supervised learning can use the labeled subset; unsupervised learning can explore all document representations. Semi-supervised learning tries to use both together to improve a target predictor. The unlabeled examples can reveal structure such as clusters or neighborhoods, but they do not tell us the answer by themselves. The method works when assumptions connecting structure to labels are reasonable.
 
-## Real-world motivation
+**Learning objectives:** distinguish semi-supervision from self-supervision and self-training; derive a graph harmonic update; solve a small anchored graph; implement a weighted propagation example; compare a supervised baseline with graph-based learning using an independent evaluation set.
 
-A small set of annotated flowers and many unannotated measurements can motivate label propagation. Neighbor similarity is useful only if the chosen features connect similar-label cases.
+## 2. Learning signals and assumptions
 
-## Intuitive explanation
+Let $L=\{(x_i,y_i)\}$ be labeled examples and $U=\{x_j\}$ unlabeled examples. A generic semi-supervised training objective may combine a supervised loss and an unlabeled regularizer:
 
-Spread known label information across strong similarity links, keeping labeled anchors fixed. A bridge between two classes can spread the wrong information just as efficiently as the right one.
+$$
+J(\theta)=\frac1{|L|}\sum_{(x,y)\in L}\ell(f_\theta(x),y)+\lambda\Omega(f_\theta,U,L).
+$$
 
-## Detailed theory
+Here $f_\theta$ is a model, $\ell$ measures errors on observed labels, $\Omega$ encodes a structure or consistency objective, and $\lambda\ge0$ controls its influence. $|L|$ is the nonzero number of labeled examples. The exact definition of the unlabeled term depends on the algorithm. Setting $\lambda=0$ yields the supervised objective alone.
 
-The smoothness assumption says nearby points under a meaningful representation tend to share labels. Graph propagation is often transductive: predictions concern the graph’s unlabeled nodes. Inductive deployment to new points requires an explicit extension. Self-training instead uses confident model predictions as pseudo-labels, which can reinforce mistakes. Confidence is not proof of correctness.
+Two common ideas are the **smoothness assumption**, that nearby inputs in a meaningful representation tend to share labels, and the **cluster assumption**, that decision boundaries lie in low-density regions between same-label groups. These are modeling assumptions, not laws. If two classes overlap heavily or a nuisance feature dominates similarity, unlabeled geometry can mislead. Other methods use perturbation consistency (predictions should be stable under appropriate input changes) or pseudo-labeling (select confident predictions as provisional targets). None makes pseudo-labels equivalent to human-verified labels.
 
-## Mathematical formulation
+## 3. Graph propagation: make neighbors agree
 
-$E(f)=\tfrac12\sum_{i,j}W_{ij}(f_i-f_j)^2$. For an unlabeled node u, stationarity gives $f_u=\sum_jW_{uj}f_j/\sum_jW_{uj}$ when its weighted degree is positive.
+Represent each observation as a node. A nonnegative symmetric weight $W_{ij}=W_{ji}$ measures similarity between nodes $i,j$, with $W_{ii}=0$. Large weights mean strong ties. Let $f_i$ be a scalar score for binary class 1 at node $i$. Clamp scores of labeled nodes to their observed labels 0 or 1; choose the remaining scores to minimize smoothness energy
 
-## Explanation of every symbol
+$$
+E(f)=\frac12\sum_{i,j}W_{ij}(f_i-f_j)^2.
+$$
 
-$W_{ij}$ is a nonnegative symmetric similarity, $f_i$ a scalar class score at node i, E smoothness energy, u an unlabeled node and j its neighbors. Labeled scores are clamped. Degree is the sum of weights connected to a node.
+The factor $1/2$ avoids double-counting undirected edges. Here $E$ names energy, not statistical expectation. Every term is nonnegative and penalizes disagreement across strong links. The weighted degree $d_u=\sum_jW_{uj}$ is the total strength of edges from node $u$.
 
-## Step-by-step derivation
+### 3.1 Derive the harmonic update
+
+Hold every other score fixed and consider one unlabeled node $u$. Terms not touching $u$ are constant. Because the graph is symmetric, the relevant energy is $\sum_jW_{uj}(f_u-f_j)^2$ plus that constant. Differentiate with respect to $f_u$:
+
+$$
+\frac{\partial E}{\partial f_u}=2\sum_jW_{uj}(f_u-f_j).
+$$
+
+Set the derivative to zero, expand and collect the unknown:
+
+$$
+2f_u\sum_jW_{uj}-2\sum_jW_{uj}f_j=0
+$$
+
+$$
+f_ud_u=\sum_jW_{uj}f_j.
+$$
+
+When $d_u>0$, divide:
+
+$$
+\boxed{f_u=\frac{\sum_jW_{uj}f_j}{d_u}.}
+$$
+
+The second derivative for this one-node problem is $2d_u>0$, so the update is a coordinate minimum. A simultaneous harmonic solution satisfies these equations at every free node. If every connected component containing unlabeled nodes also contains a fixed anchor, the quadratic energy is strictly convex in the free scores and the solution is unique: a zero-energy change must be constant across each connected component and zero at the anchors. Without an anchor, adding a constant on an unlabeled component leaves its energy unchanged. An isolated node has degree zero and the formula cannot identify a score. Use an explicit abstention or fallback rather than inventing certainty.
+
+## 4. Numerical graph: three observations
+
+```text
+Known label 0             Unknown score t            Known label 1
+   [ 0 ] --------------------- [ ? ] --------------------- [ 1 ]
+              weight 1                      weight 1
+```
+
+The energy of the two unique edges is
+
+$$
+E(t)=(t-0)^2+(t-1)^2=2t^2-2t+1.
+$$
+
+Differentiate: $E'(t)=4t-2$. Set to zero: $4t=2$, so $t=0.5$. The second derivative is 4, positive. At $t=0.5$, energy $0.25+0.25=0.5$; at either endpoint it is 1. The graph gives an ambiguous score, not a confirmed label or calibrated probability.
+
+Now change the left edge weight to 3 and keep the right edge at 1. The weighted average is $(3\cdot0+1\cdot1)/(3+1)=0.25$. Energy is $3t^2+(t-1)^2$; derivative $8t-2=0$ agrees. A wrong high-weight link can pull a node toward the wrong class.
+
+**Purpose and requirements.** Native Python; solve one free-node update and demonstrate an invalid zero-degree case.
+
+```python
+def score(weights,values):
+    if len(weights)!=len(values) or any(w<0 for w in weights) or sum(weights)<=0:
+        raise ValueError("Need aligned nonnegative weights and positive degree")
+    return sum(w*v for w,v in zip(weights,values))/sum(weights)
+for weights in ([1,1],[3,1]):
+    t=score(weights,[0,1])
+    energy=weights[0]*t*t+weights[1]*(t-1)**2
+    print(f"Weights {weights}: score={t:.2f}, energy={energy:.2f}")
+try:
+    score([0,0],[0,1])
+except ValueError:
+    print("Zero degree rejected")
+```
+
+**Expected printed output**
+
+```text
+Weights [1, 1]: score=0.50, energy=0.50
+Weights [3, 1]: score=0.25, energy=0.75
+Zero degree rejected
+```
+
+The denominator is the sum of similarity weights, not the number of neighbors. Nonnegative weights ensure a weighted average. The caught exception prevents an undefined graph score from becoming a fabricated prediction.
+
+### 4.1 Multiple unlabeled nodes
+
+For a four-node chain with equal edges, endpoint scores 0 and 1, internal scores $a,b$ satisfy $a=b/2$ and $b=(a+1)/2$. Substituting gives $b=(b/2+1)/2=b/4+1/2$, so $3b/4=1/2$, $b=2/3$, $a=1/3$. In vector form, split the graph Laplacian (degree matrix minus similarity matrix) into unlabeled and labeled blocks. The harmonic equations are $L_{UU}f_U=-L_{UL}f_L$. Solve this linear system when the anchor condition holds. Iterative neighbor averaging is another approach; in large sparse graphs prefer sparse representations and appropriate numerical solvers.
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; solve a four-node anchored graph and visualize the interpolated scores.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+W=np.array([[0,1,0,0],[1,0,1,0],[0,1,0,1],[0,0,1,0]],dtype=float)
+L=np.diag(W.sum(axis=1))-W
+U=[1,2]; A=[0,3]; anchor=np.array([0.,1.])
+f=np.zeros(4); f[A]=anchor
+f[U]=np.linalg.solve(L[np.ix_(U,U)],-L[np.ix_(U,A)]@anchor)
+print("Scores:",np.round(f,3).tolist())
+fig,ax=plt.subplots(figsize=(6,2.2))
+ax.plot(range(4),[0]*4,color="gray",zorder=0)
+pts=ax.scatter(range(4),[0]*4,c=f,vmin=0,vmax=1,cmap="coolwarm",s=440,edgecolors="black")
+for i,v in enumerate(f):
+    ax.text(i,.13,f"{v:.2f}",ha="center")
+ax.set(xlim=(-.5,3.5),ylim=(-.2,.35),yticks=[],xticks=range(4),xticklabels=["Anchor 0","Free A","Free B","Anchor 1"])
+fig.colorbar(pts,ax=ax,label="Harmonic score"); fig.tight_layout()
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Scores: [0.0, 0.333, 0.667, 1.0]
+```
+
+`np.ix_` constructs submatrix index grids. The degree-minus-weight matrix has one row per node; the free block solves the two harmonic equations. The plot shows scores by color and text, without implying spatial distances beyond the chain edges.
+
+## 5. Professional implementation: label spreading with honest holdout
+
+Label spreading uses a normalized graph and **soft clamping** (known labels influence the solution but are not held exactly fixed as in our hard-clamped derivation). For a radial basis function (RBF) graph a typical similarity is
+
+$$
+W_{ij}=\exp(-\gamma\lVert x_i-x_j\rVert^2),\qquad\gamma>0.
+$$
+
+$\gamma$ controls how rapidly similarity decays with distance. The hard-clamped toy formula is an intuition and not an exact implementation of the library estimator. Dense graphs need $O(n^2)$ storage; sparse nearest-neighbor graphs reduce it but may disconnect unlabeled nodes from all anchors. Scaling and graph choice matter.
+
+**Purpose and requirements.** Optional scikit-learn; compare graph learning with a supervised estimator using a fixed artificial annotation budget and separate test set.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.semi_supervised import LabelSpreading
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score
+X,y=load_iris(return_X_y=True)
+Xtr,Xte,ytr,yte=train_test_split(X,y,test_size=.3,random_state=7,stratify=y)
+scaler=StandardScaler().fit(Xtr)
+a,b=scaler.transform(Xtr),scaler.transform(Xte)
+labels=np.full(len(ytr),-1)
+picks=np.concatenate([np.flatnonzero(ytr==k)[:3] for k in range(3)])
+labels[picks]=ytr[picks]
+semi=LabelSpreading(kernel="rbf",gamma=.5,max_iter=200).fit(a,labels)
+sup=LogisticRegression(max_iter=1000).fit(a[picks],labels[picks])
+print("Known training labels:",len(picks))
+print("Distribution shape:",semi.label_distributions_.shape)
+print("Normalized:",bool(np.allclose(semi.label_distributions_.sum(1),1)))
+print(f"Semi-supervised test accuracy: {accuracy_score(yte,semi.predict(b)):.3f}")
+print(f"Supervised test accuracy: {accuracy_score(yte,sup.predict(b)):.3f}")
+```
+
+**Expected printed output**
+
+```text
+Known training labels: 9
+Distribution shape: (105, 3)
+Normalized: True
+Semi-supervised test accuracy: 0.800
+Supervised test accuracy: 0.844
+```
+
+The masking operation uses true training labels only for selected anchors. The scaler is fitted on the complete unlabeled/labeled training pool. The baseline fits only anchor labels. Reported scores belong to this fixed split and package version; they are not claims of general superiority.
+
+This deliberately small benchmark uses a fixed stratified training/test split. In the training pool, the exercise simulates annotation of three examples per species (an artificial class-aware selection that real unlabeled projects may not be able to perform). All remaining training labels are hidden from the learner using sentinel `-1`. The same nine labeled examples train a logistic regression baseline. Both estimators use the same training-derived scaling for a controlled comparison; the baseline thus shares unlabeled preprocessing information, not a fully label-only preprocessing protocol. Label spreading receives the unlabeled training inputs. Neither model sees test features during fitting. The observed test accuracy is lower for graph spreading on this seed; semi-supervision is not guaranteed to help. Do not tune based on that final test result. Compare annotation policies and hyperparameters on a separate labeled validation set and use multiple planned splits or seeds for robustness.
+
+A transductive setup predicts labels of specific unlabeled nodes already in its fitted graph. An inductive setup predicts genuinely new observations using a defined extension, such as the estimator's `predict` method. Clearly disclose if evaluation inputs were in the fitted graph; do not present transductive results as deployment to unseen inputs. Soft probability-like distributions are normalized in the example, but that does not establish calibration.
+
+## 6. Practical alternatives and failure modes
+
+- **Self-training:** fit on observed labels, predict unlabeled rows, select predictions above a confidence criterion, fit again. Incorrect confident predictions can become reinforced. Keep a real labeled validation set and limit accumulation of errors. Do not call pseudo-labels ground truth.
+- **Self-supervised learning:** construct targets from input structure (for example, predict a masked measurement). That is different from using the model's guessed class to annotate an input.
+- **Active learning:** choose which unlabeled examples should be sent for genuine annotation, potentially improving label efficiency; selection bias must be handled.
+- **Domain mismatch:** unlabeled inputs from an irrelevant or shifted population can dominate geometry; collect appropriate data or reduce its influence. Classes absent from anchors cannot be reliably discovered as known classes through propagation alone.
+
+## 7. Exercises and worked solutions
+
+### A. Weighted update
+
+An unlabeled node is connected to scores 0.2, 0.6, 1.0 with weights 2, 1, 3. **Solution:** numerator $2(0.2)+1(0.6)+3(1)=4$; degree $2+1+3=6$; score $4/6=2/3$. The weighted average lies between neighbor extremes because weights are nonnegative.
+
+### B. Missing anchors
+
+Two unlabeled nodes are connected only to each other. What minimizes their energy? **Solution:** $w(a-b)^2$ is minimized whenever $a=b$ for positive $w$. Any shared score has zero energy, so there is no unique label. Connect a reliable anchor, obtain a label, or abstain; do not divide by a zero degree for an isolated node.
+
+### C. Debug mask conventions
+
+A team uses 0 to mark all unlabeled rows in a binary dataset. **Solution:** 0 is a real class, so the estimator will interpret those rows as observed negative labels. Use a distinct sentinel accepted by the algorithm, such as -1 for the scikit-learn example. Verify counts and classes before fitting.
+
+### D. Coding: quantify sensitivity to a wrong edge
+
+Keep a node connected to label 1 with weight 1; vary the weight to label 0 from 0 to 4. **Hint:** score is $1/(w+1)$. **Solution:** scores are 1, 0.5, 1/3, 0.25, 0.2. Stronger left links reduce the propagated score even if the link is semantically incorrect.
+
+**Purpose and requirements.** Native Python; sweep the left similarity weight with right weight fixed to one.
+
+```python
+for w in range(5):
+    t=1/(w+1)
+    print(f"Left weight {w}: {t:.3f}")
+```
+
+**Expected printed output**
+
+```text
+Left weight 0: 1.000
+Left weight 1: 0.500
+Left weight 2: 0.333
+Left weight 3: 0.250
+Left weight 4: 0.200
+```
+
+The denominator grows with left-edge strength, reducing the influence of the positive anchor. A zero left weight removes that edge but the right degree stays positive.
+
+### E. Real-world evaluation
+
+You have labeled and unlabeled training documents and 500 independently labeled test documents. How do you choose graph settings? **Solution:** reserve some genuinely labeled development/validation documents from training collection, fit vectorizers and graphs within each allowed training pool, tune distance, regularization and confidence thresholds on validation only, compare with a supervised baseline using identical annotation budgets, and evaluate once on the untouched 500. Report whether test inputs were seen in graph fitting and distinguish transductive from inductive use.
+
+### F. Interview question
+
+Why can adding unlabeled examples hurt? **Solution:** unlabeled geometry imposes assumptions. If proximity reflects topic, device, or another nuisance rather than the target label, propagation can smooth across true class boundaries. If unlabeled population shifts, apparent clusters may not represent deployment. More examples reduce neither label bias nor wrong modeling assumptions automatically.
+
+## 8. Revision and reading
+
+Semi-supervision combines real label evidence with a structural or consistency assumption about unlabeled inputs. Graph harmonic scores are weighted neighbor averages when degree is positive; connected anchors identify scores. Soft spreading and pseudo-labeling differ from hard-clamped smoothing. Keep true held-out labels independent and measure whether added data actually helps.
+
+- [scikit-learn semi-supervised learning](https://scikit-learn.org/stable/modules/semi_supervised.html)
+- [LabelSpreading API](https://scikit-learn.org/stable/modules/generated/sklearn.semi_supervised.LabelSpreading.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `ml-foundations-semi-supervised-learning-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
 
 Differentiate the symmetric edge energy with respect to one free score. Terms touching the node contribute a common factor times the sum of weight times score difference. Setting the derivative to zero gives degree times the node score equal to the weighted sum of neighbors. Dividing by positive degree produces a weighted average. An unlabeled component with no labeled anchor cannot determine its label uniquely through smoothness alone.
 
-## Solved numerical example
+### Guided mathematical steps
+
+**Step 1.** t is the unknown middle score and E sums squared differences over the two unique unit-weight edges.
+
+$$E(t)=t^2+(t-1)^2$$
+
+**Step 2.** Both graph paths contribute to the derivative.
+
+$$E\prime(t)=2t+2(t-1)=4t-2$$
+
+**Step 3.** Equal endpoint weights balance the score at one-half.
+
+$$E\prime(t)=0\Longrightarrow t=1/2$$
+
+**Step 4.** Tripling only the zero-endpoint edge produces the independent exercise’s quarter score.
+
+$$E_\mathrm{weighted}\prime(t)=6t+2(t-1)=8t-2\Longrightarrow t=1/4$$
+
+### Solved numerical example
 
 Consider a three-node chain with unit edge weights. Endpoint labels are 0 and 1; the middle score is t. Energy over the two unique edges is $t^2+(t-1)^2$. Its derivative is $4t-2$, giving t equal to 0.5. This is an ambiguous middle score, not confident evidence of either class.
 
-## Python implementation from scratch
+### Guided teaching lab
 
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+With equal edges to labels zero and one, middle energy t*t+(t-1)*(t-1) is minimized at 0.5. Endpoint-like score zero has energy one, while 0.5 has 0.5. Heavier weight three toward zero and one toward one shifts the minimizing score to 0.25.
+
+### Assumptions
+
+Weights are symmetric and nonnegative; unlabeled scores need positive degree and label-connected components. Useful statistical performance also requires geometry aligned with labels.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -68,14 +310,6 @@ assert energy(.5) < energy(0.)
 assert energy(.5) < energy(1.)
 ```
 
-## NumPy implementation
-
-The NumPy scratch block makes the objective or update explicit. Check shapes before reducing across observations, preserve a separate feature axis, and compare a small hand-computed result before using a larger dataset. Vectorization is an implementation technique, not a different learning principle.
-
-## Professional library implementation
-
-The professional example uses the bundled, measured Iris dataset with fixed choices and no network download. It checks an implementation property rather than promising a predictive score. Dataset availability and deterministic computation do not establish representativeness or causal validity.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -88,69 +322,3 @@ model = LabelSpreading(kernel='rbf', gamma=.5, max_iter=200).fit(StandardScaler(
 assert model.label_distributions_.shape == (150, 3)
 np.testing.assert_allclose(model.label_distributions_.sum(axis=1), 1.)
 ```
-
-## Output interpretation
-
-The graph example proves the middle harmonic score is one half. The library uses soft clamping with a fully connected RBF similarity and gamma 0.5 controlling distance decay. A sparse seven-neighbor version left some nodes without propagated label mass during validation; the connected example avoids that failure, illustrating the anchor assumption. Three selected labels are an illustration, not a reliable benchmark design.
-
-## Visualization
-
-Draw the chain with endpoint colors and a mixed middle node. Add a spurious high-weight cross-class edge to illustrate why a wrong similarity graph can propagate errors.
-
-## Practical implications
-
-Keep a genuinely labeled validation set separate from pseudo-labels. Audit which population the unlabeled pool represents. Record whether evaluation is transductive or inductive and prevent accidental test-label use.
-
-## Assumptions
-
-Weights are symmetric and nonnegative; unlabeled scores need positive degree and label-connected components. Useful statistical performance also requires geometry aligned with labels.
-
-## Advantages
-
-The approach can exploit abundant inputs when labels are scarce. Dense graph storage costs $O(n^2)$; sparse neighborhood graphs reduce storage but require neighbor construction.
-
-## Limitations
-
-Class bridges, distribution mismatch and poor scaling can cause negative transfer. Sparse labels may not identify all classes or graph components.
-
-## Common mistakes
-
-Do not describe pseudo-labels as ground truth. Do not hide evaluation labels and then use them to tune every graph choice. Do not present transductive fitting as unchanged new-sample deployment.
-
-## Comparison with alternatives
-
-Supervised learning uses only labeled objective terms; self-supervised learning creates targets from inputs; active learning chooses which examples to send for actual annotation.
-
-## Coding exercises
-
-Change the middle node’s edge weights to 3 toward label 0 and 1 toward label 1. Answer: its harmonic score becomes $1/4$, reflecting graph weights rather than new observed labels.
-
-## Mathematical exercises
-
-What happens to an isolated unlabeled node? Answer: its degree is zero and the displayed update is undefined; no graph evidence determines its label.
-
-## Quiz with answer explanations
-
-Is a high-confidence pseudo-label guaranteed correct?
-
-A: Yes
-
-B: No
-
-Answer: B. A mistaken model can be confidently wrong and amplify its error during self-training.
-
-## Real-world mini-project
-
-Hide a fixed subset of Iris labels, fit label spreading and compare against a supervised baseline using a separately reserved labeled audit set. Report every label-selection and graph-tuning decision.
-
-## Interview questions
-
-What is the cluster assumption? Answer: label changes tend to occur across low-density or weakly connected regions in a suitable representation. When can unlabeled data hurt? Answer: when that structure conflicts with target labels.
-
-## Revision summary
-
-Unlabeled data supply structure, not verified answers. Make the geometry-label assumption and deployment setting explicit.
-
-## Further reading
-
-- [Scikit-learn user guide](https://scikit-learn.org/stable/user_guide.html)

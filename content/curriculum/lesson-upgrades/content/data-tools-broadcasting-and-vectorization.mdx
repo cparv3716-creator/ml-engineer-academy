@@ -1,0 +1,496 @@
+---
+id: data-tools-broadcasting-and-vectorization
+title: "Broadcasting and vectorization"
+status: published
+---
+
+Required lesson IDs: `data-tools-reshaping-indexing-and-slicing`.
+
+# Broadcasting and vectorization
+
+Imagine a model receives three customers, each described by two numerical features: visits and spending. Before training, you want to subtract the average of each feature from every customer. You could write a loop over customers and another over features. NumPy offers a shorter expression that performs the same arithmetic. Broadcasting tells NumPy which values to reuse; vectorization lets an array operation do the numerical work without a Python loop over every element. These are separate ideas, and neither guarantees that a calculation is semantically correct.
+
+## Learning objectives
+
+- Predict the shape of an array expression before executing it.
+- Explain singleton dimensions, implicit repetition and vectorized operations.
+- Center tabular features using loops and NumPy, and interpret the result.
+- Detect a silently incorrect mean squared error caused by broadcasting.
+- Estimate output memory and choose between vectorization and chunking.
+
+Prerequisites: Python loops, array creation, indexing, slicing and reshaping. All examples use small, synthetic data; no downloads or GPU are required. NumPy is needed for array examples, pandas for the optional table example, and scikit-learn for the independent metric comparison.
+
+## 1. Start with a table
+
+| Customer | Visits | Spend (units) |
+|---|---:|---:|
+| A | 1 | 10 |
+| B | 3 | 20 |
+| C | 5 | 30 |
+| Mean | 3 | 20 |
+
+We want a new table whose columns describe deviations from their means. The visits and spend columns have different units: do not combine their means into one number. Subtract 3 from each visits value and 20 from each spend value.
+
+```text
+Input (3, 2)       Means (2,)       Output (3, 2)
+[1  10]            [3  20]          [-2  -10]
+[3  20]       -    [3  20]     =    [ 0    0]
+[5  30]            [3  20]          [ 2   10]
+                   conceptual reuse
+```
+
+The repeated mean rows in this diagram explain the arithmetic, not an actual copied buffer. Centering removes the training mean but does not equalize feature scales. A model may still need scaling.
+
+## 2. Pure Python reference implementation
+
+This example uses only the standard library. The outer list contains observations, and each inner list contains two features.
+
+```python
+rows = [[1, 10], [3, 20], [5, 30]]
+n, d = len(rows), len(rows[0])
+means = [sum(row[j] for row in rows) / n for j in range(d)]
+centered = [[row[j] - means[j] for j in range(d)] for row in rows]
+print(means)
+print(centered)
+```
+
+Expected output:
+
+```text
+[3.0, 20.0]
+[[-2.0, -10.0], [0.0, 0.0], [2.0, 10.0]]
+```
+
+The first comprehension iterates over features and accumulates each column. The second visits every row and feature, subtracting the corresponding mean. The code assumes a nonempty rectangular table of finite numbers. Empty or ragged inputs require explicit validation in production. Try adding a fourth customer and recomputing both means. Python list multiplication repeats elements; it is not numerical scaling.
+
+## 3. Mathematical formulation and derivation
+
+Let $X$ be a matrix with $n$ observations and $d$ features, both positive integers. $X_{ij}$ is feature $j$ of observation $i$, with mathematical indices starting at 1. The training mean for feature $j$ is $\mu_j$. The centered matrix is $C$.
+
+$$
+\mu_j=\frac{1}{n}\sum_{i=1}^{n}X_{ij}
+$$
+
+$$
+C_{ij}=X_{ij}-\mu_j
+$$
+
+Why does centering produce zero column means? Begin with the definition of the mean of the centered column.
+
+$$
+\frac{1}{n}\sum_{i=1}^{n}C_{ij}=\frac{1}{n}\sum_{i=1}^{n}(X_{ij}-\mu_j)
+$$
+
+Substitute the definition of each centered entry, then distribute the finite sum.
+
+$$
+=\frac{1}{n}\left(\sum_{i=1}^{n}X_{ij}-n\mu_j\right)
+$$
+
+The same constant occurs exactly $n$ times. Using the original definition of the mean gives
+
+$$
+=\frac{n\mu_j-n\mu_j}{n}=0.
+$$
+
+For visits, the numerical substitution is
+
+$$
+\mu_1=\frac{1+3+5}{3}=3
+$$
+
+$$
+C_{11}=1-3=-2,\quad C_{21}=3-3=0,\quad C_{31}=5-3=2
+$$
+
+$$
+\frac{-2+0+2}{3}=0.
+$$
+
+The final zero means the training column is centered, not that its variance is zero. Floating-point computation can yield a tiny nonzero residual. Validation data transformed using training means need not have zero mean; refitting on validation data would leak information.
+
+## 4. Broadcasting rules: prove the shape first
+
+Read dimensions from right to left. Two aligned dimensions are compatible if equal or if either is 1. Missing leading dimensions are treated as 1. The result takes the common size, or the non-singleton size when the other is 1. This also handles a zero-sized axis paired with 1, which produces size 0 rather than 1.
+
+```text
+Feature-wise subtraction:
+X          3   2
+mean       1   2   (implicit leading axis)
+result     3   2
+
+Row-wise subtraction:
+X          3   2
+row mean   3   1
+result     3   2
+
+Incompatible:
+X          3   2
+other      1   3
+               ^  2 and 3 conflict
+```
+
+| First shape | Second shape | Result |
+|---|---|---|
+| (3, 2) | (2,) | (3, 2) |
+| (3, 2) | (3, 1) | (3, 2) |
+| (3, 2) | (3,) | Error |
+| (5, 1, 3) | (1, 7, 1) | (5, 7, 3) |
+| (0, 2) | (1, 2) | (0, 2) |
+
+A one-dimensional array of shape `(3,)` is neither a two-dimensional row nor a column. Use `[:, None]` to insert a column axis, or `[None, :]` to insert a row axis. A scalar has shape `()` and can broadcast across any array. Shape compatibility does not establish that rows refer to the same observations.
+
+## 5. NumPy implementation
+
+```python
+import numpy as np
+x = np.array([[1., 10.], [3., 20.], [5., 30.]])
+means = x.mean(axis=0)
+centered = x - means
+print('shapes:', x.shape, means.shape, centered.shape)
+print(centered)
+print('column means:', centered.mean(axis=0))
+```
+
+Expected output:
+
+```text
+shapes: (3, 2) (2,) (3, 2)
+[[ -2. -10.]
+ [  0.   0.]
+ [  2.  10.]]
+column means: [0. 0.]
+```
+
+`axis=0` reduces the observation axis, leaving one mean per feature. Subtraction broadcasts the means without an explicit repeated matrix. For row means, use `axis=1, keepdims=True` so the result has shape `(3, 1)`. Without `keepdims`, a `(3,)` result cannot broadcast against this particular matrix. With a square matrix it may silently subtract along the wrong axis.
+
+## 6. Optional pandas: preserve column identities
+
+```python
+import pandas as pd
+frame = pd.DataFrame({'visits': [1, 3, 5], 'spend': [10, 20, 30]},
+                     index=['A', 'B', 'C'])
+means = frame.mean()
+print(frame.to_string())
+print(means.to_string())
+print(frame.sub(means, axis='columns').to_string())
+```
+
+The intermediate table, column means and resulting table are:
+
+```text
+   visits  spend
+A       1     10
+B       3     20
+C       5     30
+visits     3.0
+spend     20.0
+   visits  spend
+A    -2.0  -10.0
+B     0.0    0.0
+C     2.0   10.0
+```
+
+Unlike NumPy positional broadcasting, pandas aligns this Series by column labels. Missing or misspelled labels can introduce missing values. Check column names, order and dtypes before converting a DataFrame to NumPy for model inference.
+
+## 7. A silent machine learning bug
+
+Suppose targets are $y=(1,2,3)$ and predictions are $p=(1,2,4)$. For $n=3$ matched observations, mean squared error is
+
+$$
+J=\frac{1}{n}\sum_{i=1}^{n}(y_i-p_i)^2.
+$$
+
+Here $y_i$ is the actual value, $p_i$ the prediction and $J$ the average squared residual. Subtract matched observations first:
+
+$$
+J=\frac{(1-1)^2+(2-2)^2+(3-4)^2}{3}
+$$
+
+$$
+=\frac{0+0+1}{3}=\frac{1}{3}.
+$$
+
+If predictions have shape `(3,1)` and targets `(3,)`, NumPy instead forms $E_{ij}=y_j-p_i$, with two independent observation indices. The residual matrix becomes
+
+$$
+E=\begin{bmatrix}0&1&2\\-1&0&1\\-3&-2&-1\end{bmatrix}.
+$$
+
+The wrong average is
+
+$$
+\frac{0+1+4+1+0+1+9+4+1}{9}=\frac{21}{9}=\frac{7}{3}.
+$$
+
+Only the diagonal contains matched residuals. The wrong value is seven times the correct MSE, despite the subtraction being legal. MSE has squared target units and cannot be negative for finite real inputs.
+
+```python
+import numpy as np
+y = np.array([1., 2., 3.])
+p = np.array([[1.], [2.], [4.]])
+wrong = y - p
+print(wrong)
+print('wrong MSE:', round(float(np.mean(wrong**2)), 6))
+if p.shape != (y.size, 1) or y.ndim != 1 or y.size == 0:
+    raise ValueError('Expected one prediction per observation')
+matched = y - p[:, 0]
+print('matched residuals:', matched)
+print('correct MSE:', round(float(np.mean(matched**2)), 6))
+```
+
+```text
+[[ 0.  1.  2.]
+ [-1.  0.  1.]
+ [-3. -2. -1.]]
+wrong MSE: 2.333333
+matched residuals: [ 0.  0. -1.]
+correct MSE: 0.333333
+```
+
+The explicit column selection is appropriate only because the task declares one output per observation. Never flatten an arbitrary multi-output matrix to silence a shape error. Validate ordering and finite values at the data boundary as well.
+
+### Professional library comparison
+
+```python
+from sklearn.metrics import mean_squared_error
+y = [1., 2., 3.]
+p = [1., 2., 4.]
+print(round(mean_squared_error(y, p), 6))
+```
+
+Expected output: `0.333333`. This independently compares the matched calculation with a library metric. Library input coercion is not a substitute for specifying observation and output shapes.
+
+## 8. Vectorization, memory and performance
+
+Broadcasting is a shape rule; vectorization is expressing work as array operations. NumPy numerical kernels can avoid Python dispatch per element. They may still loop internally and may allocate outputs or temporary arrays. `np.vectorize` is primarily a convenience wrapper for scalar Python functions, not a general speed optimizer.
+
+For $n$ by $m$ pairwise comparisons with $d$ features and $b$ bytes per element, a materialized difference tensor occupies $nmd b$ data bytes. For 1000 queries, 2000 references, 10 features and float64 (8 bytes), that is $1000\times2000\times10\times8=160000000$ bytes, or 160 MB in decimal units, before additional arrays or object metadata. If you only need nearest neighbors, process query batches and discard intermediate distances after extracting minima.
+
+```python
+import numpy as np
+small = np.array([1., 2., 3.])
+view = np.broadcast_to(small, (4, 3))
+print(view.shape, view.strides, view.flags.writeable)
+print(np.shares_memory(small, view))
+```
+
+Expected output on ordinary float64 NumPy arrays:
+
+```text
+(4, 3) (0, 8) False
+True
+```
+
+A stride is the byte distance between adjacent positions along an axis. A zero stride means moving along that axis reuses the same bytes. This particular broadcast view is read-only. Computing `view + 1` normally allocates a separate output. Do not assume `nbytes` of a view measures newly allocated storage.
+
+### Measure instead of guessing
+
+Runtime boundary: Timing output depends on hardware, process scheduling and warm-up; numerical equivalence passed but exact timings are not portable. The author timing capture is illustrative; this optional benchmark has no certified exact timing output.
+
+```python optional-runtime
+import timeit
+import numpy as np
+values = list(range(10000))
+arr = np.array(values, dtype=np.float64)
+loop = min(timeit.repeat(lambda: [v * 2 for v in values], number=20, repeat=3))
+vector = min(timeit.repeat(lambda: arr * 2, number=20, repeat=3))
+print('loop seconds:', loop)
+print('array seconds:', vector)
+print('same values:', np.array_equal([v * 2 for v in values], arr * 2))
+```
+
+The first two lines contain machine-dependent durations for 20 calls; the third is `same values: True`. Conversion is deliberately excluded, so this compares repeated operations on already prepared inputs rather than end-to-end ingestion. Integer lists and float64 arrays have different storage and semantics; this small range yields equal results. Include conversion, dtype, memory and realistic input sizes before drawing performance conclusions. No fixed speedup is promised.
+
+## 9. Practice with worked solutions
+
+### Conceptual: why not use a repeated matrix?
+
+Question: Does broadcasting guarantee that subtraction needs no new memory?
+
+Hint: Distinguish operands from outputs.
+
+Solution: No. The small operand can be reused without materializing repeated rows, but subtraction ordinarily allocates a result. Chained expressions may allocate additional temporaries.
+
+### Numerical: predict shape and memory
+
+Question: Combine shapes `(5,1,3)` and `(1,7,1)` with addition. Find the result shape and float64 data size.
+
+Hint: Align from the trailing dimension.
+
+Solution: 3 with 1 gives 3; 1 with 7 gives 7; 5 with 1 gives 5. The output is `(5,7,3)`. It contains $5\times7\times3=105$ cells. At eight bytes each, it requires 840 data bytes, excluding overhead.
+
+### Coding: center each row of a four-by-three array
+
+Hint: Keep the reduced axis as a singleton dimension.
+
+```python
+import numpy as np
+x = np.arange(1, 13).reshape(4, 3)
+result = x - x.mean(axis=1, keepdims=True)
+print(result)
+print(result.mean(axis=1))
+```
+
+```text
+[[-1.  0.  1.]
+ [-1.  0.  1.]
+ [-1.  0.  1.]
+ [-1.  0.  1.]]
+[0. 0. 0. 0.]
+```
+
+Every row consists of consecutive integers, so its middle entry is its mean. The means have shape `(4,1)` and subtract across the three columns. In a real feature table, row centering may be inappropriate when features have different units.
+
+### Debugging: the square-matrix trap
+
+Question: Why does `x - x.mean(axis=1)` run for a two-by-two matrix but fail to center rows?
+
+Hint: The trailing axis of a one-dimensional result aligns with columns.
+
+```python
+import numpy as np
+x = np.array([[1., 3.], [10., 20.]])
+print(x - x.mean(axis=1))
+print(x - x.mean(axis=1, keepdims=True))
+```
+
+```text
+[[ -1. -12.]
+ [  8.   5.]]
+[[-1.  1.]
+ [-5.  5.]]
+```
+
+Row means are 2 and 15. The first expression subtracts those from columns instead of rows. The second preserves the row axis and gives zero mean for each row.
+
+### Applied mini-project: a safe single-output loss
+
+Build a function accepting matched one-dimensional arrays only. Reject empty, nonfinite or incompatible inputs before calculating MSE. Compare against a trusted small example.
+
+```python
+import numpy as np
+
+def mse(actual, predicted):
+    y = np.asarray(actual, dtype=float)
+    p = np.asarray(predicted, dtype=float)
+    if y.ndim != 1 or p.shape != y.shape or y.size == 0:
+        raise ValueError('Expected equal nonempty 1D arrays')
+    if not (np.isfinite(y).all() and np.isfinite(p).all()):
+        raise ValueError('Values must be finite')
+    return float(np.mean((y - p)**2))
+
+print(round(mse([1, 2, 3], [1, 2, 4]), 6))
+try:
+    mse([1, 2, 3], [[1], [2], [4]])
+except ValueError as error:
+    print(error)
+```
+
+```text
+0.333333
+Expected equal nonempty 1D arrays
+```
+
+The function rejects the column representation rather than guessing its meaning. Very large finite inputs can still overflow during subtraction or squaring; production numerical policies should address that separately. A subjective design extension is to document how a multi-output metric would aggregate over outputs; review your answer against the intended metric rather than treating it as automatically graded.
+
+### Interview questions
+
+Why can vectorized pairwise distance exhaust memory? Because an expanded result may be much larger than either input. Estimate intermediate shapes, use chunking, or choose an algorithm that avoids materializing all pairwise differences.
+
+What is the difference between `*` and `@`? `*` multiplies corresponding broadcast-compatible elements. `@` contracts matrix dimensions according to matrix multiplication rules. For two square matrices both can run while computing entirely different mathematics.
+
+Why fit feature means on training data only? Validation and test sets should simulate unseen observations; learning means from them allows information about their distribution to enter the preprocessing pipeline.
+
+## 10. Revision
+
+Predict shapes before arithmetic. Align dimensions from the right; equal sizes and singleton axes are compatible. Distinguish shape compatibility from observation identity. Compare vectorized calculations with a small reference implementation. Estimate output and intermediate bytes. Fit preprocessing on training data and reuse the learned parameters for evaluation and inference.
+
+Further reading: [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html), [NumPy copies and views](https://numpy.org/doc/stable/user/basics.copies.html), [scikit-learn MSE](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.mean_squared_error.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `broadcasting-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+For centering, keep the row axis and select each column's mean, hence shape `(d,)` broadcasts across n rows. For matched residuals, observation i must subtract prediction i, so both arrays must represent that same one-dimensional coordinate. A column prediction and row-shaped target instead introduce two independent axes. Write the desired residual shape `(n,)` before computing it and assert that invariant.
+
+### Guided mathematical steps
+
+**Step 1.** The accidental broadcast compares every target j with prediction i; these indices do not denote matched observations.
+
+$$R_{ij}=y_j-p_i$$
+
+**Step 2.** Square every cell of the three by three residual table and add the row totals.
+
+$$\sum_{i,j}R_{ij}^2=5+2+14=21$$
+
+**Step 3.** The accidental mean divides by nine comparisons.
+
+$$J_{\mathrm{broadcast}}=21/9=7/3$$
+
+**Step 4.** Matching each observation once produces the intended loss.
+
+$$J_{\mathrm{matched}}=(0^2+0^2+(-1)^2)/3=1/3$$
+
+### Solved numerical example
+
+Targets [1,2,3] and predictions [1,2,4] have residuals [0,0,-1], giving MSE 1/3. With a column prediction, the first pairwise row is [0,1,2], the second [-1,0,1] and third [-3,-2,-1]. Their squared sum is 21, so the wrong mean is 21/9=7/3.
+
+### Guided teaching lab
+
+Targets [1,2,3] minus prediction rows [1],[2],[4] produce rows [0,1,2],[-1,0,1],[-3,-2,-1]. Squared row sums are five, two and fourteen; total twenty-one over nine cells gives 7/3. Matched residuals [0,0,-1] instead give 1/3.
+
+### Assumptions
+
+All observations are aligned, finite and numeric. Reshaping is justified because the column genuinely represents one prediction per row. Flattening an arbitrary multi-output prediction matrix would violate a different contract.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+y, prediction = [1., 2., 3.], [1., 2., 4.]
+if len(y) != len(prediction) or not y:
+    raise ValueError('equal nonempty sequences required')
+matched = [actual-estimate for actual, estimate in zip(y, prediction, strict=True)]
+assert matched == [0., 0., -1.]
+assert sum(error*error for error in matched)/len(y) == 1/3
+```
+
+```python
+import numpy as np
+y = np.array([1., 2., 3.])
+column = np.array([[1.], [2.], [4.]])
+wrong = y-column
+assert wrong.shape == (3, 3)
+np.testing.assert_allclose(np.mean(wrong**2), 7/3)
+prediction = column.reshape(-1)
+assert y.shape == prediction.shape
+residual = y-prediction
+assert residual.shape == (3,)
+np.testing.assert_allclose(np.mean(residual**2), 1/3)
+x = np.array([[1., 10.], [3., 20.], [5., 30.]])
+np.testing.assert_allclose((x-x.mean(axis=0)).mean(axis=0), [0, 0])
+assert np.broadcast_shapes((3, 1), (2,)) == (3, 2)
+try:
+    np.broadcast_shapes((3, 2), (3,))
+except ValueError:
+    pass
+else:
+    raise AssertionError('incompatible shape accepted')
+```
+
+```python
+import numpy as np
+from sklearn.metrics import mean_squared_error
+y = np.array([1., 2., 3.])
+prediction = np.array([1., 2., 4.])
+assert y.ndim == prediction.ndim == 1
+np.testing.assert_allclose(mean_squared_error(y, prediction), 1/3)
+```

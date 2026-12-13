@@ -1,71 +1,328 @@
 ---
 id: software-engineering-debugging
-title: "Debugging ML systems: reproduce, localize and verify the fix"
+title: "Debugging"
 status: published
 ---
 
-# Debugging ML systems: reproduce, localize and verify the fix
-
-## Introduction
-Debugging is a disciplined search for the cause of observed behavior. ML failures include exceptions, incorrect shapes, leakage and suspicious metrics. A reproducible failing example and an explicit hypothesis usually provide more progress than changing many hyperparameters at once.
-
-## Learning objectives
-- `software-engineering-debugging-apply`: reduce a failure to a small example, inspect traceback and tensor contracts and add a regression check tied to the actual bug.
-- Reproduce the worked example, check its assumptions, and explain a failure case before applying the method to new data.
-
-## Prerequisites
 Required lesson IDs: `python-debugging`, `software-engineering-unit-tests-and-integration-tests`.
 
-Read the linked foundations first. The core lab uses small, explicitly synthetic inputs on a CPU, with no dataset download or paid service. Shapes, labels and expected values are stated in the example.
+# Debugging
 
-## Why the concept exists
-Complex pipelines contain many possible failure sources. Without isolation, a change that appears to help can merely hide the symptom or alter the data rather than correct the cause.
+## Debug the first violated invariant, not the final metric
 
-## Real-world motivation
-A regression model may show a strangely large loss because [n,1] predictions were subtracted from [n] targets, broadcasting to [n,n]. The program runs successfully, so an exception debugger alone will not reveal the semantic error.
+An ML system can fail in many ways: a process crashes, an array broadcasts into an unintended shape, a feature order changes, a scaler learns from held-out data, or a gradient is numerically wrong. A plausible loss value can conceal a serious bug. This lesson extends Python debugging to numerical and pipeline failures. You will reproduce a bug, derive the correct result independently, locate the first contract violation, repair it, and add a regression case.
 
-## Intuitive explanation
-Move from the symptom toward the first broken assumption. Check one boundary at a time, predict what should be there and compare the actual value before adding another fix.
+Start with the exact command, input/fixture identity, feature schema, model artifact revision, configuration, interpreter/dependency versions, and relevant device. Record safe diagnostics, not confidential rows or credentials. Reduce the case while preserving the failure. Inspect shapes, dtypes, units, finite values, feature order and row identities at boundaries. Change one supported hypothesis at a time, rerun the failing case and preserve the expected behavior in tests. A traceback points to a detected failure; the underlying cause can arise earlier. Avoid broad catch-and-return defaults.
 
-## Detailed theory
-Start with exact command, inputs, environment and artifact revisions. Reproduce the issue, then minimize while preserving the failure. Tracebacks show call paths and the failing operation, but the root cause can originate earlier. Inspect shapes, dtypes, ranges, feature names and missingness at boundaries. Use assertions for internal developer invariants and explicit exceptions for public validation; Python optimization can disable assert statements. Numerical gradient checks, tiny-batch overfitting and simple baselines diagnose different learning failures. Avoid blanket exception handling that replaces errors with plausible outputs. Change one justified cause, rerun the failing case and add a focused regression test.
-
-## Mathematical formulation
-Correct paired MSE is $n^{-1}\sum_i(p_i-y_i)^2$. Accidental broadcasting can instead compute $n^{-2}\sum_i\sum_j(p_i-y_j)^2$, a different objective despite valid numeric output.
-
-## Explanation of every symbol
-n is batch size, p_i the prediction for example i and y_i its paired target. The second expression compares every prediction against every target. Axis and row identity are part of mathematical correctness.
-
-## Step-by-step derivation
-Write the intended scalar equation first. Map its indices to tensor axes. If predictions have shape [n,1], targets must be aligned deliberately rather than relying on implicit broadcasting. Inspect the subtraction result shape before reducing. Correct the shape at the contract boundary and test an example where the wrong cross-pair objective differs sharply.
-
-## Solved numerical example
-Predictions [1,3] and matching targets [1,3] should have zero MSE. Broadcasting a column prediction against a row target creates residuals [[0,-2],[2,0]], whose mean square is two.
-
-## Python implementation from scratch
-The assertions are independent checks of the worked calculation. Successful execution is silent.
-
-```python
-pred=[1.,3.]; target=[1.,3.]
-paired=sum((p-y)**2 for p,y in zip(pred,target))/len(pred)
-cross=sum((p-y)**2 for p in pred for y in target)/(len(pred)*len(target))
-assert paired==0. and cross==2.
+```text
+input contract -> feature transform -> batch shape/order -> predictor
+       |                   |                  |              |
+   validate schema    check fit state    inspect identity   loss / gradient
+                                                              |
+                                                       compare with oracle
 ```
 
-## NumPy implementation
-The array version makes the batch or state dimensions explicit; check the result rather than relying on broadcasting to choose the intended computation.
+Assertions are appropriate for internal developer invariants and tests. Public validation should raise explicit documented errors because optimized Python can disable assert. Tests should not duplicate the buggy implementation to generate their expected result.
+
+## Case 1: a legal NumPy operation computes the wrong loss
+
+Mean squared error (MSE) for n paired observations with predictions $\hat{y}_i$ and targets $y_i$ is
+
+$$
+\operatorname{MSE}=\frac{1}{n}\sum_{i=1}^{n}(\hat{y}_i-y_i)^2.
+$$
+
+Both arrays must represent the intended corresponding rows and output dimensions; n is positive. For prediction [1,3] and matching target [1,3], residuals are [0,0] and MSE is zero. But a prediction column of shape (2,1) and a target vector of shape (2,) are broadcastable. NumPy aligns dimensions from the right; the length-one column dimension and the implicit leading length-one target dimension expand. Instead of two paired residuals, it computes four cross-pair residuals:
+
+```text
+                      target values
+                        1      3
+prediction 1            0     -2
+prediction 3            2      0
+```
+
+The squared values are 0,4,4,0. Mean over four values = 8/4 = 2, although every intended pair was correct. Broadcasting succeeded, so there need not be an exception. The bug is semantic: unintended shape and correspondence.
+
+### Pure Python: compare the two mathematical meanings
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+predictions = [1.0, 3.0]
+targets = [1.0, 3.0]
+paired = sum((p - y) ** 2 for p, y in zip(predictions, targets)) / len(predictions)
+cross = sum((p - y) ** 2 for p in predictions for y in targets) / (len(predictions) * len(targets))
+print("paired:", paired)
+print("cross:", cross)
+```
+
+**Expected stdout:**
+
+```text
+paired: 0.0
+cross: 2.0
+```
+
+The zip pairs observations by position under this equal-length fixture; zip alone can silently truncate unequal lengths. The nested loops enumerate all cross combinations. The calculations are distinct contracts. In real code validate lengths and row identity before pairing.
+
+### Reproduce the NumPy broadcasting failure
+
+**Requires:** numpy.
 
 ```python
 import numpy as np
-pred=np.array([[1.],[3.]]); target=np.array([1.,3.])
-wrong=pred-target
-assert wrong.shape==(2,2) and np.mean(wrong**2)==2.
-aligned=target.reshape(-1,1)
-assert pred.shape==aligned.shape and np.mean((pred-aligned)**2)==0.
+
+prediction = np.array([[1.0], [3.0]])
+target = np.array([1.0, 3.0])
+residual = prediction - target
+print("shapes:", prediction.shape, target.shape, residual.shape)
+print(residual.tolist())
+print("wrong loss:", float(np.mean(residual ** 2)))
 ```
 
-## Professional library implementation
-The standard traceback library can capture an error for inspection without printing sensitive payloads. A real diagnostic should preserve useful context and re-raise or handle the documented error rather than swallowing it.
+**Expected stdout:**
+
+```text
+shapes: (2, 1) (2,) (2, 2)
+[[0.0, -2.0], [2.0, 0.0]]
+wrong loss: 2.0
+```
+
+The arrays are valid broadcast operands, so NumPy performs the cross-pair calculation without complaint. This deliberately wrong numerical result is an expected reproducer, not an endorsement. Inspect the residual shape before trusting its mean.
+
+### Repair at the contract boundary
+
+Do not silently reshape arbitrary data to make subtraction legal. Decide whether the application expects one-dimensional scalar predictions or a multi-output shape, and require the intended shapes. Check finite values and row correspondence. The next function accepts two nonempty one-dimensional arrays of equal shape. The caller is responsible for verifying row identity using the data pipeline's IDs; positional equality of shape cannot establish identity. The explicit rejection is part of the public contract.
+
+### Fix the paired-loss function and preserve the regression
+
+**Requires:** numpy.
+
+```python
+import numpy as np
+
+def paired_mse(prediction, target):
+    prediction = np.asarray(prediction, dtype=float)
+    target = np.asarray(target, dtype=float)
+    if prediction.ndim != 1 or target.ndim != 1 or prediction.shape != target.shape or prediction.size == 0:
+        raise ValueError("expected aligned nonempty vectors")
+    if not np.isfinite(prediction).all() or not np.isfinite(target).all():
+        raise ValueError("finite vectors required")
+    return float(np.mean((prediction - target) ** 2))
+
+print(paired_mse([1, 3], [1, 3]))
+print(paired_mse([1, 3], [0, 1]))
+try:
+    paired_mse([[1], [3]], [1, 3])
+except ValueError as error:
+    print(error)
+else:
+    raise AssertionError("broadcasting regression")
+assert paired_mse([1, 3], [1, 3]) == 0.0
+assert paired_mse([1, 3], [0, 1]) == 2.5
+```
+
+**Expected stdout:**
+
+```text
+0.0
+2.5
+expected aligned nonempty vectors
+```
+
+The second valid fixture has residuals [1,2], so MSE=(1+4)/2=2.5. The shape check occurs before subtraction. The invalid original case now raises a clear error. Extreme finite values may overflow during squaring; production code needs a domain/precision policy for that case too.
+
+## Case 2: preprocessing leakage and feature identity
+
+Suppose training observations are 8 and 12, and a held-out observation is 100. Fitting a scaler only on training gives mean (8+12)/2=10, while fitting on all three yields (8+12+100)/3=40. The second scaler has incorporated information from a held-out record. Even if its code is mathematically correct, the evaluation protocol is violated. The training pipeline must fit learned preprocessing only on the permitted training partition and apply that state to held-out data. In cross-validation, fit separately within each fold using an appropriate pipeline.
+
+A related error occurs when model inputs are positional and a caller changes feature order. For score $s=2x_0-x_1$, [2,3] gives 1 but [3,2] gives 4. The same two-column shape does not establish correct order, units or row identity. Record and validate the feature schema with fitted artifacts. Use a synthetic ordered fixture and deliberately swap names/order in a test.
+
+### Identify leaked scaling statistics
+
+**Requires:** numpy, scikit-learn.
+
+```python
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+
+training = np.array([[8.0], [12.0]])
+held_out = np.array([[100.0]])
+correct = StandardScaler().fit(training)
+leaked = StandardScaler().fit(np.concatenate([training, held_out]))
+print("training mean:", float(correct.mean_[0]))
+print("leaked mean:", float(leaked.mean_[0]))
+before = correct.mean_.copy()
+correct.transform(held_out)
+np.testing.assert_array_equal(before, correct.mean_)
+print("fit state unchanged after transform: True")
+```
+
+**Expected stdout:**
+
+```text
+training mean: 10.0
+leaked mean: 40.0
+fit state unchanged after transform: True
+```
+
+The leaked fit intentionally violates split isolation to expose the discrepancy. The correct transform uses its stored training mean and does not fit on the held-out value. This is a minimal diagnosis, not proof that an actual pipeline has no other leakage paths.
+
+## Case 3: a small gradient check
+
+When learning code fails to improve, check the data pipeline and baseline before changing many hyperparameters. Tiny-batch overfitting can diagnose whether a model can learn a small controlled dataset; it does not establish generalization. A gradient check compares an analytic derivative with a numerical approximation on a tiny smooth function. It can expose sign, scaling and indexing errors.
+
+For a scalar parameter w and function $f(w)=w^2$, the derivative is $f'(w)=2w$. A centered finite difference with small positive step h approximates the derivative:
+
+$$
+\frac{f(w+h)-f(w-h)}{2h}.
+$$
+
+For this exact quadratic, expanding gives numerator $(w^2+2wh+h^2)-(w^2-2wh+h^2)=4wh$. Dividing by 2h gives 2w, provided h is nonzero. At w=3 the exact gradient is 6. Floating arithmetic introduces error, so compare within a justified tolerance. In general smooth functions the approximation has truncation error, while very small h can amplify cancellation/rounding. At nondifferentiable points a derivative check requires special care. A large model's parameters and loss shapes need their own gradient-check procedure.
+
+### Check a derivative and catch a wrong sign
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+import math
+
+def f(w):
+    return w * w
+
+w, h = 3.0, 1e-4
+numerical = (f(w + h) - f(w - h)) / (2 * h)
+analytic = 2 * w
+wrong = -2 * w
+print("numerical:", round(numerical, 6))
+print("correct matches:", math.isclose(numerical, analytic, rel_tol=0, abs_tol=1e-8))
+print("wrong matches:", math.isclose(numerical, wrong, rel_tol=0, abs_tol=1e-8))
+```
+
+**Expected stdout:**
+
+```text
+numerical: 6.0
+correct matches: True
+wrong matches: False
+```
+
+The centered difference agrees with the hand-derived derivative to the chosen tolerance for this simple unit-scale quadratic. Reversing the sign fails. This checks one small smooth function, not a neural network or every parameter.
+
+## Practice with full solutions
+
+### 1. Diagnose a nonzero MSE for matching values
+
+Your prediction shape is (3,1), target shape (3,), and loss is nonzero despite matching scalar values. What should you inspect and change?
+
+**Solution.** Inspect residual shape; broadcasting may produce (3,3) cross differences. Check the intended one-dimensional contract and row identifiers. Convert to the agreed representation at a validated boundary if appropriate, not by arbitrary reshape, and enforce exact expected shape before computing loss. Add a known zero-loss test and a rejection test for the original mismatched shapes, as in the repaired lab.
+
+### 2. Locate a hidden leak
+
+A normalizer is fitted before splitting training and validation. Why is this invalid and how can you test the fix?
+
+**Solution.** The fitted statistics may depend on held-out observations. Split first and fit only training, or use a pipeline fitted within each training fold. With training [8,12] and held-out [100], training mean must be 10, not 40. Change only held-out inputs and ensure fitted state produced by the actual training orchestration is unchanged. Test that transform does not mutate fit state. Do not use the test set for tuning.
+
+### 3. Feature order error and explicit diagnostics
+
+A prediction function expects `length_cm, weight_kg` but receives `weight_kg, length_cm`. Both are numeric and valid shape. Design a minimal check.
+
+### Worked ordered schema guard
+
+**Requires:** Python 3.12+; no third-party Python packages.
+
+```python
+def predict(values, names):
+    expected = ("length_cm", "weight_kg")
+    if tuple(names) != expected or len(values) != len(expected):
+        raise ValueError("feature order mismatch")
+    return 2 * values[0] - values[1]
+
+print(predict([2, 3], ["length_cm", "weight_kg"]))
+try:
+    predict([3, 2], ["weight_kg", "length_cm"])
+except ValueError as error:
+    print(error)
+```
+
+**Expected stdout:**
+
+```text
+1
+feature order mismatch
+```
+
+The expected schema is checked in order before arithmetic. A production schema would also validate type, numeric domain, actual units, feature versions and row identity. This fixture exposes the specific swapped-column bug without logging real input values.
+
+### 4. ML mini-project: systematic debugging notebook or script
+
+**Worked plan.** Build three isolated reproductions: mismatched broadcast loss (wrong 2, intended 0), leaked scaler mean (40 instead of 10), and swapped feature order (wrong 4 instead of 1 when unguarded). For each, state the independent expected output, print safe shape/schema/state diagnostics, identify the first violated contract, implement the focused fix and add a regression case that fails before the repair. Use the executable labs above as fixtures. Add a gradient sign check for a simple quadratic and a tiny baseline experiment when diagnosing training. Preserve exact command, versions, expected and observed output and limitations. Do not claim that these synthetic checks prove broad production readiness or model performance.
+
+## Interview and revision
+
+- A legal broadcast can produce a wrong mathematical operation; verify intended shapes and identities.
+- Learned preprocessing must respect training/held-out boundaries; equal shape does not establish semantic feature order.
+- Derive small known results independently and reproduce the bug before changing code.
+- Finite differences can check a smooth gradient locally, not guarantee all training behavior.
+- Rerun the failing fixture after a focused repair and keep a regression test; avoid hiding failures behind plausible values.
+
+References: [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html), [scikit-learn common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html), [NumPy testing](https://numpy.org/doc/stable/reference/routines.testing.html), [Python traceback](https://docs.python.org/3/library/traceback.html).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `software-engineering-debugging-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+Write the intended scalar equation first. Map its indices to tensor axes. If predictions have shape [n,1], targets must be aligned deliberately rather than relying on implicit broadcasting. Inspect the subtraction result shape before reducing. Correct the shape at the contract boundary and test an example where the wrong cross-pair objective differs sharply.
+
+### Guided mathematical steps
+
+**Step 1.** Match each prediction with its corresponding target.
+
+$$L_{\mathrm{paired}}=((1-1)^2+(3-3)^2)/2=0$$
+
+**Step 2.** The accidental every-pair calculation introduces two unrelated mismatches.
+
+$$L_{\mathrm{cross}}=(0^2+(-2)^2+2^2+0^2)/4=2$$
+
+### Solved numerical example
+
+Predictions [1,3] and matching targets [1,3] should have zero MSE. Broadcasting a column prediction against a row target creates residuals [[0,-2],[2,0]], whose mean square is two.
+
+### Guided teaching lab
+
+Matched predictions/targets [1,3] give residuals [0,0], MSE zero. Cross-comparisons give [[0,-2],[2,0]], squares totaling eight over four cells, MSE two. The discrepancy arises from pairing, not failed optimizer convergence.
+
+### Assumptions
+
+The intended equation and input pairing are known. The minimal fixture preserves the relevant failure mechanism.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+pred = [1.0, 3.0]
+target = [1.0, 3.0]
+paired = sum(((p - y) ** 2 for p, y in zip(pred, target))) / len(pred)
+cross = sum(((p - y) ** 2 for p in pred for y in target)) / (len(pred) * len(target))
+assert paired == 0.0 and cross == 2.0
+```
+
+```python
+import numpy as np
+pred = np.array([[1.0], [3.0]])
+target = np.array([1.0, 3.0])
+wrong = pred - target
+assert wrong.shape == (2, 2) and np.mean(wrong ** 2) == 2.0
+aligned = target.reshape(-1, 1)
+assert pred.shape == aligned.shape and np.mean((pred - aligned) ** 2) == 0.0
+```
 
 ```python
 import traceback
@@ -79,53 +336,3 @@ except ValueError:
 else:
     raise AssertionError("failure did not reproduce")
 ```
-
-## Output interpretation
-The first two examples reproduce and correct a silent objective bug. The traceback fixture demonstrates controlled error inspection; no actual production incident or model-quality result is claimed.
-
-## Visualization
-```text
-symptom -> exact reproduction -> smallest failing case -> broken invariant -> focused fix -> regression check
-```
-
-Trace one observation through these stages. Write the value or shape at each arrow; the diagram describes the computation, not a deployed service.
-
-## Practical implications
-Keep a short hypothesis log and preserve failing inputs under data policies. Inspect split logic when metrics look implausibly good, and distinguish data, numerical, code and infrastructure causes.
-
-## Assumptions
-The intended equation and input pairing are known. The minimal fixture preserves the relevant failure mechanism.
-
-## Advantages
-Small reproductions shorten feedback loops and meaningful regression tests prevent recurrence. Explicit hypotheses make reasoning reviewable.
-
-## Limitations
-Not every failure is deterministic or local. Distributed, data-dependent and hardware-specific bugs can require traces and controlled environment recreation.
-
-## Common mistakes
-Changing many settings at once, catching every exception, trusting legal broadcasting, adding a test that repeats the same bug and claiming a fix without rerunning the failing case obscure evidence.
-
-## Comparison with alternatives
-Profiling identifies resource bottlenecks; debugging identifies incorrect behavior; evaluation estimates model performance. A slow correct model and a fast incorrect model need different investigations.
-
-## Coding exercises
-Add a shape check before paired loss. Answer: require prediction and target arrays to have identical intended shapes and compatible row identities; raising a clear exception is better than silently reshaping arbitrary inputs.
-
-## Mathematical exercises
-Can a lower loss after reshaping prove the model improved? Answer: not necessarily. The objective itself may have changed from an incorrect cross-pair calculation to the intended paired calculation.
-
-## Quiz with answer explanations
-Does an exception-free tensor computation guarantee the intended mathematical objective? A: yes; B: no. Answer B. Broadcasting and axis mistakes can produce valid but incorrect calculations.
-
-## Real-world mini-project
-Create a debugging workbook with the broadcasting bug, a leaked scaler and a wrong feature-order artifact. Deliver minimal reproductions, cause explanations, focused fixes and actual regression-test output.
-
-## Interview questions
-Why minimize a failing case? Answer: remove irrelevant moving parts while retaining the cause. Why investigate suspiciously excellent metrics? Answer: leakage can improve apparent scores while invalidating generalization evidence.
-
-## Revision summary
-Reproduce the symptom, identify the broken contract and verify one focused fix. Numeric output and passing execution are not enough to establish semantic correctness.
-
-## Further reading
-- [Python traceback](https://docs.python.org/3/library/traceback.html).
-- [NumPy broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html).

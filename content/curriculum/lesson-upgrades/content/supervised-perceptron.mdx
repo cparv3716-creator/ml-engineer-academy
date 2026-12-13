@@ -1,0 +1,423 @@
+---
+id: supervised-perceptron
+title: "Perceptron"
+status: published
+---
+
+Required lesson IDs: `ml-foundations-supervised-learning`, `mathematics-dot-products-and-matrix-multiplication`.
+
+# Perceptron
+
+## Why this matters
+
+A perceptron is a simple classifier that learns by correcting mistakes. Imagine drawing a straight boundary through a scatter plot. Each mislabeled point tells the model which direction to move the line's normal vector. Unlike logistic regression, a perceptron does not estimate probabilities and does not need a smooth likelihood. Under a precise separability condition, its number of mistake updates is bounded; outside that condition it may never settle.
+
+## Learning objectives
+
+- Implement the signed-label update and define a tie convention.
+- Derive the perceptron mistake bound from projection and norm growth.
+- Diagnose nonseparable data and compare with a professional estimator.
+
+## Before you begin
+
+Know dot products, Euclidean norms, Cauchy-Schwarz and linear decision boundaries. Use labels -1 and +1 in the mathematical derivation.
+
+## Signed scores and mistake-driven learning
+
+Let $x_i\in\mathbb R^p$ be a feature column, $y_i\in\{-1,+1\}$ its label and w a weight vector. The score $w^Tx_i$ is a real number. A positive score predicts +1, negative predicts -1. For training, call a nonpositive **signed margin** $y_iw^Tx_i\le0$ a mistake or tie and update $w\leftarrow w+\eta y_ix_i$, with fixed eta>0. This is not the geometric distance unless divided by the weight norm. The positive example pushes w toward x, negative pushes it away. To include a bias b, append a constant one to each x and let the extra weight store b. The mistake bound then uses norms and margins in the augmented space. The perceptron loss per row can be written $\max(0,-y_iw^Tx_i)$; a subgradient at nonpositive signed score gives the update rule, with a chosen subgradient at equality. This differs from the SVM hinge loss $\max(0,1-y_iw^Tx_i)$, which also penalizes correctly signed points inside a canonical margin.
+
+Binary labels use minus one and plus one. Augmenting inputs with a constant includes an intercept in the update and bound. A perceptron score is not a calibrated probability. Nonseparable data can cycle; shuffled epochs and iteration limits do not manufacture separability.
+
+## How a mistake update changes the current score
+
+Let the same row x be reconsidered immediately after a mistake update; its label y is either +1 or -1.
+
+**Step 1.** Apply the correction rule.
+
+$$
+w_{new}=w+\eta yx
+$$
+
+**Step 2.** Inspect the signed score of the row just used.
+
+$$
+yw_{new}^Tx=y(w+\eta yx)^Tx
+$$
+
+**Step 3.** Since y²=1, the update increases this signed score by a nonnegative amount.
+
+$$
+yw_{new}^Tx=yw^Tx+\eta y^2 x^Tx=yw^Tx+\eta\lVert x\rVert^2
+$$
+
+The current example becomes less wrong if its norm is nonzero, but may still be wrong after a single step. Scores of other rows may worsen. A zero feature vector without an intercept cannot be moved by this update.
+
+## Derive the mistake bound
+
+Assume a fixed finite sequence of eligible examples drawn from a set with a unit separator u such that $y_i u^Tx_i\ge\gamma>0$ and $\lVert x_i\rVert\le R$ for all rows. Initialize w=0 and use fixed eta>0; let M count mistake updates (not every row inspected).
+
+**Step 1.** Each correction increases projection on the separating direction by at least eta gamma.
+
+$$
+u^Tw_{new}=u^Tw+\eta y_i u^Tx_i\ge u^Tw+\eta\gamma
+$$
+
+**Step 2.** Sum the bound over M corrections starting at zero.
+
+$$
+u^Tw_M\ge M\eta\gamma
+$$
+
+**Step 3.** Expand the squared norm.
+
+$$
+\lVert w_{new}\rVert^2=\lVert w\rVert^2+2\eta y_iw^Tx_i+\eta^2\lVert x_i\rVert^2
+$$
+
+**Step 4.** A correction occurs only when the cross term is nonpositive.
+
+$$
+\lVert w_{new}\rVert^2\le\lVert w\rVert^2+\eta^2R^2
+$$
+
+**Step 5.** Sum from zero initialization.
+
+$$
+\lVert w_M\rVert^2\le M\eta^2R^2
+$$
+
+**Step 6.** Use Cauchy-Schwarz with unit u.
+
+$$
+M\eta\gamma\le u^Tw_M\le\lVert u\rVert\lVert w_M\rVert\le\eta R\sqrt M
+$$
+
+**Step 7.** For M>0 divide by eta sqrt(M) and gamma, then square. M=0 already satisfies the bound.
+
+$$
+\boxed{M\le(R/\gamma)^2}
+$$
+
+If repeatedly scanning all training rows, a full pass without mistakes certifies positive signed scores for every training row at that fixed w. The bound counts corrections, not epochs or test errors. No positive gamma exists when identical inputs have contradictory labels. A loose upper bound can far exceed observed mistakes.
+
+## Worked example: two opposite points
+
+Start at w=(0,0), eta=1; training pairs are x1=(1,2), y1=+1, x2=(-1,-2), y2=-1.
+
+**Step 1.** The zero score triggers a correction under the tie rule.
+
+$$
+y_1w^Tx_1=1(0)=0
+$$
+
+**Step 2.** Update toward the positive point.
+
+$$
+w\leftarrow(0,0)+1(1)(1,2)=(1,2)
+$$
+
+**Step 3.** Rechecking the first example gives a positive signed margin.
+
+$$
+y_1w^Tx_1=1(1+4)=5
+$$
+
+**Step 4.** The second example is already correctly signed, so no correction.
+
+$$
+y_2w^Tx_2=(-1)(-1-4)=5
+$$
+
+**Step 5.** This unit separator has equal positive margins and norms for the two points. The theorem predicts at most one correction.
+
+$$
+u=(1,2)/\sqrt5,\quad R=\sqrt5,\quad\gamma=\sqrt5,\quad (R/\gamma)^2=1
+$$
+
+The observed one correction matches the bound for this unusually simple geometry. A second pass certifies no remaining training mistakes. The decision boundary is x1+2x2=0; its normal vector is (1,2).
+
+## Native Python: train with a cap and explicit tie handling
+
+Implement an online pass over rows. Return parameter values, number of updates and whether a complete mistake-free pass occurred; demonstrate a contradictory duplicate.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+def dot(a,b):return sum(x*y for x,y in zip(a,b))
+def fit(X,y,eta=1.,epochs=10):
+    w=[0.]*len(X[0]);total=0
+    for epoch in range(epochs):
+        changes=0
+        for x,t in zip(X,y):
+            if t*dot(w,x)<=0:
+                w=[a+eta*t*b for a,b in zip(w,x)]
+                changes+=1;total+=1
+        if changes==0:return w,total,True
+    return w,total,False
+
+X=[[1.,2.],[-1.,-2.]];y=[1,-1]
+w,m,ok=fit(X,y)
+print("Separable:",w,m,ok)
+print("Signed scores:",[t*dot(w,x) for x,t in zip(X,y)])
+w,m,ok=fit(X+[[1.,2.]],y+[-1],epochs=3)
+print("Conflicting duplicate converged:",ok)
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Separable: [1.0, 2.0] 1 True
+Signed scores: [5.0, 5.0]
+Conflicting duplicate converged: False
+```
+
+**Code walkthrough.**
+
+- Lines 1–11: Recompute the score after every online change, and distinguish the cap from actual convergence. The example assumes valid nonempty paired rows and signed labels.
+- Lines 13–18: The contradiction uses the same input with opposite label. It cannot satisfy both strict signed inequalities.
+
+**Interpretation.** The algorithm reports success only after a complete pass with no updates. A cap avoids an infinite loop in the contradictory case.
+
+**Common errors.** Do not encode negative labels as zero in this update; they would contribute no correction. For zero scores, apply the declared training policy.
+
+**Try it.** Reverse the input order and compare the resulting separating vector. Add a constant feature to see how an intercept enters.
+
+## NumPy: visualize the separator before and after learning
+
+Train on a small separable two-dimensional design with an augmented intercept. Plot the final line and demonstrate the bound using an explicitly known separator.
+
+**Runtime:** Python with `matplotlib`, `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+X=np.array([[2.,1.],[3.,-1.],[1.,2.],[-2.,1.],[-3.,-1.],[-1.,-2.]])
+y=np.array([1,1,1,-1,-1,-1])
+A=np.column_stack([X,np.ones(len(X))]);w=np.zeros(3)
+u=np.array([1.,0.,0.]);R=np.linalg.norm(A,axis=1).max();gamma=np.min(y*(A@u))
+updates=0
+for epoch in range(50):
+    m=0
+    for row,t in zip(A,y):
+        if t*(row@w)<=0:w+=t*row;m+=1;updates+=1
+    if not m:break
+print("Converged:",bool(np.all(y*(A@w)>0)))
+print(f"Mistakes={updates}, bound={R**2/gamma**2:.1f}")
+assert updates<=R**2/gamma**2+1e-10
+
+a,b=np.meshgrid(np.linspace(-4,4,200),np.linspace(-3,3,200))
+Z=w[0]*a+w[1]*b+w[2]
+plt.contourf(a,b,Z>=0,levels=[-.5,.5,1.5],cmap="coolwarm",alpha=.25)
+plt.contour(a,b,Z,levels=[0],colors='black')
+for t in [-1,1]:plt.scatter(*X[y==t].T,label=f"label {t}")
+plt.xlabel("x1");plt.ylabel("x2");plt.title("Final learned separating line")
+plt.legend();plt.axis('equal');plt.tight_layout();plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Converged: True
+Mistakes=1, bound=11.0
+```
+
+**Code walkthrough.**
+
+- Lines 1–15: Known separator uses first coordinate only. Calculate R in augmented space including the constant and gamma from that separator.
+- Lines 17–23: Use the score-zero contour instead of dividing by a possibly zero coefficient.
+
+**Interpretation.** The data are separable under a known separator, so the measured update count must satisfy the theorem. The learned separator can differ from the known one; the perceptron does not optimize maximum margin.
+
+**Common errors.** Do not use the learned w normalized as an independent known separator before it has actually separated the data. The bound depends on the existence of a valid separator.
+
+**Try it.** Move a point across the known separator and determine whether the whole data set is still linearly separable.
+
+## Professional library: compare perceptron and logistic regression
+
+Train two binary classifiers on the same measured Iris split with frozen scaling. Verify the perceptron produces legal labels and one linear coefficient per feature. Compare decision scores with logistic probabilities.
+
+**Runtime:** Python with `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import Perceptron,LogisticRegression
+X,y=load_iris(return_X_y=True);y=(y==0).astype(int)
+Xtr,Xva,ytr,yva=train_test_split(X,y,test_size=.3,random_state=7,stratify=y)
+p=make_pipeline(StandardScaler(),Perceptron(max_iter=1000,random_state=7,tol=1e-3)).fit(Xtr,ytr)
+m=make_pipeline(StandardScaler(),LogisticRegression(max_iter=1000)).fit(Xtr,ytr)
+print("Perceptron coefficients:",p[-1].coef_.shape)
+assert set(p.predict(Xva)).issubset({0,1})
+
+print(f"Perceptron accuracy={p.score(Xva,yva):.6f}, logistic accuracy={m.score(Xva,yva):.6f}")
+print("Perceptron score sample:",p.decision_function(Xva[:3]).round(3).tolist())
+print("Logistic class-1 probabilities:",m.predict_proba(Xva[:3])[:,1].round(3).tolist())
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Perceptron coefficients: (1, 4)
+Perceptron accuracy=1.000000, logistic accuracy=1.000000
+Perceptron score sample: [-9.702, -2.897, 6.94]
+Logistic class-1 probabilities: [0.0, 0.023, 0.955]
+```
+
+**Code walkthrough.**
+
+- Lines 1–12: Library accepts 0/1 labels and handles signed updates internally; the custom native implementation requires explicit -1/+1. Pipeline preprocessing is fitted on training rows only.
+- Lines 14–16: Compare the outputs by their actual semantics. A perceptron real score is not a probability, and its magnitude need not fall in [0,1].
+
+**Interpretation.** A similar accuracy does not imply similar scores or probability estimates. The library has its own tolerance and stopping policy; its `n_iter_` is not the number of mistake updates in the theorem.
+
+**Common errors.** Do not apply sigmoid to a perceptron score and call it calibrated. If probability quality matters, train a probabilistic model or calibrate scores on independent development data.
+
+**Try it.** Use versicolor versus all other species and inspect training mistakes and held-out errors; separability may be worse.
+
+### Interactive experiment: From weights to signed score
+
+Use the registered single-neuron experiment to change input and weight controls, inspect its weighted sum, and connect the sign of the preactivation to a perceptron prediction. The experiment is not a demonstration of the convergence theorem. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+Perceptron costs O(p) per example with O(p) persistent parameters. It is simple and useful for online linear learning, but data order, conflicting labels and noise matter. Consider averaged or pocket variants when nonseparability makes final iterates unstable; use margin methods or logistic regression when their objectives suit the task. Record epoch cap, mistakes, label mapping, feature scale, seed and a separate evaluation. Never report cap termination as mathematical convergence.
+
+## Assumptions to keep visible
+
+The mistake bound assumes a fixed positive separating margin and bounded input norm. Probability claims require separate calibration, not a score rename.
+
+## Practice: problems and hints
+
+### Exercise 1: For w=(1,0), x=(-1,2), y=+1 and eta=.5, calculate the correction.
+
+**Hint:** Signed score is negative; add half of the positive row.
+
+### Exercise 2: Can x=0 be classified with strict positive margin by a homogeneous perceptron?
+
+**Hint:** Its score is always zero.
+
+### Exercise 3: Does a mistake bound of 16 guarantee zero error on unseen data?
+
+**Hint:** Identify the set in the theorem.
+
+### Exercise 4: Add the same input with the opposite label to the toy.
+
+**Hint:** No hyperplane can give the same point both signed labels.
+
+### Exercise 5: For R=2 and gamma=0.5, state the bound.
+
+**Hint:** Square the ratio.
+
+## Complete worked solutions
+
+### Solution 1
+
+Old signed score is -1. New w=(1,0)+.5(-1,2)=(.5,1). New score is $-.5+2=1.5$. Increase is 2.5, equal to eta times squared norm .5(1+4).
+
+### Solution 2
+
+No. Without an intercept, every w yields score zero, and the update is also zero. A constant feature may help for a noncontradictory label but changes the margin geometry.
+
+### Solution 3
+
+No. It bounds training mistake updates on a set with a known positive separator and bounded feature norm. Generalization needs an independent statistical evaluation.
+
+### Solution 4
+
+The strict-separability assumption fails and updates can continue indefinitely; impose a cap and report failure rather than claim convergence.
+
+### Solution 5
+
+At most 16 mistakes under the theorem assumptions; it is an upper bound, not a promised observed count.
+
+## Knowledge checks
+
+**What triggers the declared training update?**
+
+- A. Only score larger than one
+- B. Nonpositive signed score
+- C. All correctly classified points
+
+**Answer:** B. A wrong sign or a zero tie is corrected.
+
+**What must be true for the stated finite mistake bound?**
+
+- A. Positive separating margin and bounded input norm
+- B. All labels equal zero
+- C. Calibrated sigmoid scores
+
+**Answer:** A. The projection growth proof requires gamma>0 and norm bound R.
+
+**What if one exact input has opposite labels?**
+
+- A. The algorithm finds a maximum-margin separator eventually
+- B. Use more epochs and claim success
+- C. Strict separation is impossible; report capped failure
+
+**Answer:** C. A single score cannot simultaneously be positive and negative.
+
+## Interview preparation
+
+Why does projection grow under a mistake update? Each correction has positive signed projection on the separator. Why is norm growth only proportional to the square root of mistake count? Squared-norm cross terms are nonpositive at updates. What is the difference from logistic regression? Perceptron applies a mistake-driven update, not a probability likelihood.
+
+## Revision notes
+
+Use signed labels, correct nonpositive signed scores, include intercept explicitly when desired, and condition the convergence theorem on separation.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/linear_model.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-perceptron-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. A mistake satisfies $y_iw^Tx_i\le0$.
+
+2. After update, projection on separator grows by at least $\eta\gamma$. After M mistakes, $w^Tu\ge M\eta\gamma$.
+
+3. Squared norm grows by at most $\eta^2R^2$ per mistake because the cross term is nonpositive.
+
+4. Cauchy-Schwarz gives $M\eta\gamma\le\eta R\sqrt M$, yielding the bound when M is positive.
+
+### Solved numerical example
+
+With x=(1,2), label +1, initial weights zero and eta 1, update gives w=(1,2), and the new signed score is 5. A negative example (-1,-2) then has signed score 5 too, so it causes no update.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+X = np.array([[1., 2.], [-1., -2.]])
+y = np.array([1., -1.])
+w = np.zeros(2)
+for row, label in zip(X, y):
+    if label*(w@row) <= 0:
+        w += label*row
+np.testing.assert_allclose(w, [1., 2.])
+assert np.all(y*(X@w) > 0)
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import Perceptron
+X, y = load_iris(return_X_y=True)
+model = make_pipeline(StandardScaler(), Perceptron(max_iter=1000, random_state=7))
+model.fit(X, (y==0).astype(int))
+assert set(model.predict(X[:5])).issubset({0, 1})
+assert model[-1].coef_.shape == (1, 4)
+```

@@ -1,0 +1,444 @@
+---
+id: supervised-ridge-lasso-and-elasticnet
+title: "Ridge, Lasso and ElasticNet"
+status: published
+---
+
+Required lesson IDs: `supervised-multiple-linear-regression-and-ordinary-least-squares`, `ml-foundations-bias-variance-trade-off-and-regularization`.
+
+# Ridge, Lasso and ElasticNet
+
+## Why this matters
+
+Two nearly identical predictors can make ordinary least squares assign very large coefficients that cancel each other. Such coefficients may react strongly to small changes in training data. Regularization adds a cost for certain coefficient patterns, trading some training fit for stability or sparsity. Ridge shrinks weights smoothly; Lasso can make some exactly zero; Elastic Net combines the two. This lesson fixes the objective convention before comparing numeric penalty settings.
+
+## Learning objectives
+
+- Derive Ridge normal equations and the Lasso/Elastic Net coordinate update with correct scaling.
+- Calculate the original one-feature example for four penalty settings.
+- Map library alpha conventions to the mathematical objective and compare leakage-safe regularized pipelines.
+
+## Before you begin
+
+Know OLS, gradients, absolute value and the idea of subgradients at a kink. Training feature scale affects the cost of a given coefficient.
+
+## Penalties as engineering choices
+
+Let $X\in\mathbb R^{n\times p}$ be centered or training-standardized features, $y$ the centered target, and $\beta\in\mathbb R^p$ slopes. For exposition, assume intercept was removed by centering; a fitted intercept is normally not penalized. Use the **sum-loss** convention
+
+$$
+J(\beta)=\tfrac12\lVert y-X\beta\rVert^2+\lambda_1\sum_j|\beta_j|+\tfrac{\lambda_2}{2}\sum_j\beta_j^2,
+$$
+
+where penalties $\lambda_1,\lambda_2\ge0$. Ridge has lambda1=0, Lasso has lambda2=0, Elastic Net can have both positive. OLS is the zero-penalty limit. Ridge's squared term has continuous derivative and discourages large slopes. Lasso's absolute-value term has a kink at zero; the derivative interval at zero makes zero coefficients possible. Elastic Net combines shrinkage and sparsity. The raw values of penalty parameters are not comparable across conventions unless loss normalizations match.
+
+Penalty scale depends on loss normalization and feature units. An intercept is usually excluded from the penalty. Lasso selection is not proof of feature relevance or causal importance, and correlated features can share or swap selected roles. Elastic net can stabilize correlated selections but still needs validation.
+
+## Ridge: stabilize the normal equations
+
+Set $\lambda_1=0$. The gradient of the squared penalty is $\lambda_2\beta$.
+
+**Step 1.** Write the ridge objective in matrix form.
+
+$$
+J=\tfrac12(X\beta-y)^T(X\beta-y)+\tfrac{\lambda_2}{2}\beta^T\beta
+$$
+
+**Step 2.** Differentiate the residual term and the penalty.
+
+$$
+\nabla J=X^T(X\beta-y)+\lambda_2\beta
+$$
+
+**Step 3.** Set the gradient to zero and gather terms.
+
+$$
+\boxed{(X^TX+\lambda_2I)\hat\beta=X^Ty}
+$$
+
+**Step 4.** For nonzero v and lambda2>0, the added term makes the slope Hessian positive definite.
+
+$$
+v^T(X^TX+\lambda_2I)v=\lVert Xv\rVert^2+\lambda_2\lVert v\rVert^2>0
+$$
+
+Solve the modified system rather than explicitly inverting it. If an intercept is included in a non-centered design, use a penalty matrix with a zero on its intercept coordinate. Ridge often reduces variance from correlated slopes but introduces bias.
+
+## Lasso and Elastic Net: soft threshold from subgradients
+
+Hold all coefficients except $\beta_j$ fixed. Let $x_j$ be column j, $r=y-\sum_{k\ne j}x_k\beta_k$ the partial residual, $z_j=x_j^Tx_j$, $\rho_j=x_j^Tr$, and assume $z_j+\lambda_2>0$.
+
+**Step 1.** Only coordinate b=beta_j is varied.
+
+$$
+J_j(b)=\tfrac12\lVert r-x_jb\rVert^2+\lambda_1|b|+\tfrac{\lambda_2}{2}b^2+\text{constant}
+$$
+
+**Step 2.** Expand the squared residual and collect terms depending on b.
+
+$$
+J_j(b)=\tfrac12(z_j+\lambda_2)b^2-\rho_j b+\lambda_1|b|+\text{constant}
+$$
+
+**Step 3.** For positive b, derivative of |b| is +1. The solution is positive only when rho exceeds lambda1.
+
+$$
+b>0:\quad (z_j+\lambda_2)b-\rho_j+\lambda_1=0
+$$
+
+**Step 4.** For negative b, derivative of |b| is -1. The solution is negative only when rho is below -lambda1.
+
+$$
+b<0:\quad (z_j+\lambda_2)b-\rho_j-\lambda_1=0
+$$
+
+**Step 5.** At the kink, the subgradient interval contains zero exactly in this range.
+
+$$
+b=0:\quad 0\in-\rho_j+\lambda_1[-1,1]\iff |\rho_j|\le\lambda_1
+$$
+
+**Step 6.** Combine the three cases into a single soft-threshold update.
+
+$$
+\boxed{\beta_j\leftarrow\frac{S(\rho_j,\lambda_1)}{z_j+\lambda_2}},\quad S(a,t)=\operatorname{sign}(a)\max(|a|-t,0)
+$$
+
+Cycling coordinates with current partial residuals gives coordinate descent; a stopping tolerance or optimality audit is needed. With lambda1=0, the update is a smooth shrinkage. With lambda1>0, small correlations can be set exactly to zero. A zero-variance feature with zero ridge penalty needs a defined policy, such as removal.
+
+## Worked example: a centered scalar predictor
+
+Take x=(-1,0,1), y=(-2,0,2). Both are centered; there is no penalized intercept.
+
+**Step 1.** Compute squared column length and partial residual correlation.
+
+$$
+z=x^Tx=1+0+1=2,\quad\rho=x^Ty=2+0+2=4
+$$
+
+**Step 2.** Both penalties are zero.
+
+$$
+\hat b_{OLS}=4/2=2
+$$
+
+**Step 3.** Use lambda2=2, lambda1=0.
+
+$$
+\hat b_{Ridge}=4/(2+2)=1
+$$
+
+**Step 4.** Use lambda1=1, lambda2=0; correlation survives the threshold.
+
+$$
+\hat b_{Lasso}=(4-1)/2=1.5
+$$
+
+**Step 5.** Use both penalties together.
+
+$$
+\hat b_{Elastic}=(4-1)/(2+2)=0.75
+$$
+
+**Step 6.** Once the threshold exceeds the correlation, the optimum is exactly zero.
+
+$$
+\lambda_1=5\Longrightarrow S(4,5)=0\Longrightarrow\hat b=0
+$$
+
+These different numbers are correct for different objectives. For the synthetic exact relation, OLS has zero training residual; the regularized solutions deliberately allow residual error to pay less penalty.
+
+## Translate library penalty conventions before comparing
+
+Scikit-learn Ridge minimizes squared residual **sum** plus `alpha` times squared norm. Multiplying our ridge objective by two gives that form, so alpha=lambda2. Lasso uses $(1/(2n))\lVert y-X\beta\rVert^2+\alpha\lVert\beta\rVert_1$; multiplying by n gives lambda1=n*alpha. ElasticNet uses $\alpha\,r\lVert\beta\rVert_1+\alpha(1-r)\lVert\beta\rVert^2/2$ added to mean half-squared loss, where r=`l1_ratio`. Thus lambda1=n*alpha*r and lambda2=n*alpha*(1-r). These equations assume the same intercept and feature scaling conventions. At alpha=0 use an OLS routine rather than relying on a regularized solver to handle the limit.
+
+## Native Python: solve one coordinate and audit the kink
+
+Reproduce all four analytic solutions and the zero-threshold case using ordinary Python. Print the objective for each fitted coefficient under its own penalties.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+from math import copysign
+x=[-1.,0.,1.];y=[-2.,0.,2.]
+z=sum(v*v for v in x);rho=sum(a*b for a,b in zip(x,y))
+def soft(a,t):
+    return copysign(max(abs(a)-t,0.),a)
+def fit(l1,l2):
+    return soft(rho,l1)/(z+l2)
+def objective(b,l1,l2):
+    return .5*sum((v*b-t)**2 for v,t in zip(x,y))+l1*abs(b)+.5*l2*b*b
+
+for name,l1,l2 in [("OLS",0,0),("Ridge",0,2),("Lasso",1,0),("Elastic",1,2),("Threshold",5,0)]:
+    b=fit(l1,l2)
+    print(f"{name}: slope={b:.2f}, objective={objective(b,l1,l2):.4f}")
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+OLS: slope=2.00, objective=0.0000
+Ridge: slope=1.00, objective=2.0000
+Lasso: slope=1.50, objective=1.7500
+Elastic: slope=0.75, objective=2.8750
+Threshold: slope=0.00, objective=4.0000
+```
+
+**Code walkthrough.**
+
+- Lines 1–9: Compute the coordinate curvature and correlation; implement the soft threshold and the sum-loss objective.
+- Lines 11–13: Evaluate each minimizer and its own objective; different penalty objectives should not be ranked as if they were the same loss.
+
+**Interpretation.** The slopes reproduce 2,1,1.5,.75,0. The objective values include different penalties, so compare prediction loss or a common validation criterion when selecting methods.
+
+**Common errors.** Do not forget absolute value in L1. The denominator uses the partial coordinate curvature, not n unless features were scaled to make z=n.
+
+**Try it.** Negate y and verify that the slopes flip signs; the penalty magnitudes remain unchanged.
+
+## NumPy: coordinate descent on a small two-feature design
+
+Implement cyclic coordinate descent for centered arrays. Compare its solution to scikit-learn ElasticNet with mapped penalties, including a convergence check.
+
+**Runtime:** Python with `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+from sklearn.linear_model import ElasticNet
+X=np.array([[-1.,-1.],[-1.,0.],[1.,0.],[1.,1.]])
+y=np.array([-2.,-1.,1.,2.])
+l1,l2=.4,.8
+b=np.zeros(X.shape[1])
+for epoch in range(1000):
+    old=b.copy()
+    for j in range(X.shape[1]):
+        x=X[:,j]
+        r=y-X@b+x*b[j]
+        rho=x@r
+        b[j]=np.sign(rho)*max(abs(rho)-l1,0)/(x@x+l2)
+    if np.linalg.norm(b-old)<1e-12:
+        break
+
+alpha=(l1+l2)/len(y)
+ratio=l1/(l1+l2)
+ref=ElasticNet(alpha=alpha,l1_ratio=ratio,fit_intercept=False,tol=1e-12,max_iter=10000).fit(X,y)
+print("Coordinate solution:",b.round(6).tolist())
+print("Library solution:",ref.coef_.round(6).tolist())
+print("Agreement:",bool(np.allclose(b,ref.coef_,atol=1e-8)))
+np.testing.assert_allclose(b,ref.coef_,atol=1e-8)
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Coordinate solution: [0.898305, 0.644068]
+Library solution: [0.898305, 0.644068]
+Agreement: True
+```
+
+**Code walkthrough.**
+
+- Lines 1–15: For each coordinate compute residual excluding its current contribution, update with the derived threshold, and cycle until coefficients change little. Inputs and targets are centered.
+- Lines 17–23: Map sum-loss lambda values to the library mean-loss convention; compare independently optimized solutions under the same objective.
+
+**Interpretation.** Agreement verifies the coordinate update and scaling on this small problem. A coefficient-change criterion alone may not prove exact optimality in ill-conditioned cases; real solvers use additional duality-gap or KKT criteria.
+
+**Common errors.** Recompute partial residual at the current b for each cyclic update. Updating all coordinates with stale residuals is a different algorithm. Do not penalize the intercept accidentally.
+
+**Try it.** Increase lambda1 and inspect which coordinates vanish; compare with Ridge-like lambda1=0 using a suitable solver.
+
+## Professional library: compare penalty paths and held-out loss
+
+Use Iris petal width as a numerical response and other three measurements as predictors. Fit training-only scaling inside pipelines. Compare Ridge, Lasso and ElasticNet over illustrative alpha grids; show coefficient paths and development RMSE. The alpha grids have different loss conventions.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import Ridge,Lasso,ElasticNet
+from sklearn.metrics import mean_squared_error
+D=load_iris().data;X,y=D[:,:3],D[:,3]
+tr,va=train_test_split(np.arange(len(y)),test_size=.3,random_state=7)
+alphas=np.logspace(-3,1,9)
+fig,axs=plt.subplots(1,3,figsize=(10,3.7),layout="constrained")
+
+for name,ctor,ax in [("Ridge",lambda a:Ridge(alpha=a),axs[0]),("Lasso",lambda a:Lasso(alpha=a,max_iter=10000),axs[1]),("ElasticNet",lambda a:ElasticNet(alpha=a,l1_ratio=.5,max_iter=10000),axs[2])]:
+    weights=[];errors=[]
+    for a in alphas:
+        m=make_pipeline(StandardScaler(),ctor(a)).fit(X[tr],y[tr])
+        weights.append(m[-1].coef_)
+        errors.append(np.sqrt(mean_squared_error(y[va],m.predict(X[va]))))
+    weights=np.array(weights)
+    ax.semilogx(alphas,weights)
+    ax.axhline(0,color="gray",linewidth=.7)
+    ax.set(title=name,xlabel="Library alpha",ylabel="Standardized slope")
+    i=int(np.argmin(errors))
+    print(f"{name}: best development alpha={alphas[i]:.4g}, RMSE={errors[i]:.4f}, zero slopes={int(np.count_nonzero(np.abs(weights[i])<1e-10))}")
+fig.suptitle("Regularization paths (same data, different alpha conventions)")
+plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Ridge: best development alpha=1, RMSE=0.1626, zero slopes=0
+Lasso: best development alpha=0.003162, RMSE=0.1628, zero slopes=0
+ElasticNet: best development alpha=0.01, RMSE=0.1630, zero slopes=0
+```
+
+**Code walkthrough.**
+
+- Lines 1–12: Freeze the measured-data split. The plotted alpha values are native library conventions, not equivalent sum-loss penalties.
+- Lines 14–27: Fit each candidate on training rows and compute development loss. Standardized coefficients make within-path scale comparable. Count zero slopes with a numerical tolerance.
+
+**Interpretation.** Ridge usually shrinks smoothly; Lasso and ElasticNet can set coefficients to zero. Best values shown are selected on the development partition and are not final-test estimates. Correlated features can share or swap selected roles.
+
+**Common errors.** Do not compare identical numerical alpha as identical penalties across estimators. Fit scaling inside cross-validation; an unscaled large-unit feature gets a smaller coefficient for the same effect.
+
+**Try it.** Use nested validation and repeat seeds to measure selection stability. Include OLS and mean baseline.
+
+### Interactive experiment: Shrinkage and sparsity
+
+Use the registered Ridge versus Lasso model to observe how regularization changes the fitted coefficients. Predict which penalty can create exact zeros, then explain how the loss convention and input scale affect the amount of shrinkage. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+Regularization is valuable for high-dimensional or correlated predictors, but changes the bias and coefficient interpretation. Ridge tends to keep all slopes; Lasso can compress a model yet become unstable with correlated variables; Elastic Net may group correlated signals but is not a causal selector. For a project use identical folds and training-only scaling, tune each penalty using its own grid, compare a baseline, report validation RMSE and repeated selected features, and reserve independent final evaluation. Record objective normalization and intercept treatment.
+
+## Assumptions to keep visible
+
+Use positive coordinate curvature or a defined degenerate-column policy. Penalties must exclude or intentionally include the intercept.
+
+## Practice: problems and hints
+
+### Exercise 1: For z=5, rho=-3, lambda1=1, lambda2=2, compute the coordinate update.
+
+**Hint:** Use sign-preserving soft threshold and denominator z+lambda2.
+
+### Exercise 2: For n=100, ElasticNet alpha=.02 and l1_ratio=.25, compute sum-loss penalties.
+
+**Hint:** Multiply the mean-loss penalties by n.
+
+### Exercise 3: Why can a feature with a Lasso coefficient of zero still be predictive?
+
+**Hint:** Consider a correlated copy of that feature.
+
+### Exercise 4: Increase lambda1 to five in the toy update.
+
+**Hint:** Compare it to rho=4.
+
+### Exercise 5: How does sklearn mean-loss lasso alpha relate to the displayed sum-loss lambda1?
+
+**Hint:** Multiply the entire objective by n.
+
+## Complete worked solutions
+
+### Solution 1
+
+$S(-3,1)=-\max(3-1,0)=-2$. Divide by 7 to obtain $-2/7\approx-0.2857$. The negative sign is retained; using absolute rho without restoring sign is wrong.
+
+### Solution 2
+
+lambda1=100*.02*.25=.5; lambda2=100*.02*.75=1.5. These are the coefficients in the objective written with lambda2/2 times squared norm.
+
+### Solution 3
+
+A different correlated feature can carry nearly the same signal and be selected instead. Penalty, scaling and sampling determine the solution. Zero coefficient is not evidence of causal irrelevance. Compare selections across training resamples and evaluate actual downstream loss.
+
+### Solution 4
+
+Soft threshold becomes zero, so the optimum is exactly zero regardless of the positive denominator.
+
+### Solution 5
+
+For the same unpenalized intercept treatment, lambda1 equals n times alpha.
+
+## Knowledge checks
+
+**Which penalty has a kink at zero?**
+
+- A. L2 only
+- B. L1
+- C. Neither
+
+**Answer:** B. Absolute value has a subgradient interval at zero, allowing exactly zero coordinates.
+
+**What does increasing lambda2 do to the ridge slope Hessian?**
+
+- A. Adds a nonnegative diagonal term
+- B. Removes the data fit term
+- C. Always makes held-out loss smaller
+
+**Answer:** A. The added lambda2 I improves positive definiteness, but prediction trade-offs require validation.
+
+**Does a library alpha of 1 mean the same sum-loss penalty for Ridge and Lasso?**
+
+- A. Yes
+- B. No, normalizations differ
+- C. Only if the target is binary
+
+**Answer:** B. Ridge uses sum loss; Lasso uses mean half-squared loss. Match conventions before comparing.
+
+## Interview preparation
+
+**Interview:** Why can Ridge make a singular system invertible? Positive lambda2 adds strictly positive curvature to slopes. How does Lasso yield zero? The subgradient condition admits zero when absolute partial correlation is below threshold. Why standardize? Penalizing raw coefficients otherwise treats feature units inconsistently.
+
+## Revision notes
+
+Define the loss convention, keep intercept treatment explicit, derive the shrinkage/threshold update, and select penalties with validation.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/linear_model.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-ridge-lasso-and-elasticnet-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Hold other coordinates fixed and write partial residual $r=y-\sum_{k\ne j}x_k\beta_k$.
+
+2. Collect coordinate terms: $(z_j+\lambda_2)\beta_j^2/2-\rho_j\beta_j+\lambda_1|\beta_j|$.
+
+3. For positive beta, stationarity gives $(\rho_j-\lambda_1)/(z_j+\lambda_2)$; negative beta gives the corresponding plus threshold.
+
+4. If $|\rho_j|\le\lambda_1$, zero satisfies the subgradient condition. Combine the cases into soft threshold and cycle coordinates to convergence.
+
+### Solved numerical example
+
+For x=(-1,0,1), y=(-2,0,2), z=2 and rho=4. Unpenalized slope is 2. Ridge lambda2=2 gives 1; lasso lambda1=1 gives 1.5; both penalties together give 0.75. These are different objectives, not contradictory solver outputs.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x, y = np.array([-1., 0., 1.]), np.array([-2., 0., 2.])
+rho, z = x@y, x@x
+def update(l1, l2):
+    return np.sign(rho)*max(abs(rho)-l1, 0)/(z+l2)
+np.testing.assert_allclose([update(0, 0), update(0, 2), update(1, 0), update(1, 2)], [2., 1., 1.5, .75])
+assert update(4, 0) == 0.
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.linear_model import Ridge, Lasso, ElasticNet
+from sklearn.preprocessing import StandardScaler
+X = load_iris().data
+Z = StandardScaler().fit_transform(X[:100, :3])
+for model in [Ridge(alpha=1.), Lasso(alpha=.01, max_iter=5000), ElasticNet(alpha=.01, l1_ratio=.5, max_iter=5000)]:
+    model.fit(Z, X[:100, 3])
+    assert model.coef_.shape == (3,) and np.isfinite(model.coef_).all()
+```

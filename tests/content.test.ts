@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import path from "node:path";
 import {
   manifest,
@@ -36,7 +36,7 @@ describe("unified curriculum", () => {
   );
   it("refuses planned IDs, filesystem paths and unknown IDs", async () => {
     for (const id of [
-      allLessons.find((l) => l.status === "planned")!.id,
+      ...allLessons.filter((l) => l.status === "planned").map(l => l.id),
       "../manifest.json",
       "C:\\secret",
       "lessons/python/python-variables.mdx",
@@ -49,6 +49,20 @@ describe("unified curriculum", () => {
     );
     expect(isContained(root, root + "-outside/lesson.mdx")).toBe(false);
     expect(isContained(root, path.resolve(root, "../secret"))).toBe(false);
+  });
+  it("refuses a planned ID with a real file using an isolated catalog fixture", async () => {
+    const fixture = structuredClone(manifest);
+    const pending = fixture.tracks[0].modules[0].lessons[0];
+    pending.status = "planned";
+    vi.resetModules();
+    vi.doMock("../content/curriculum/manifest.json", () => ({ default: fixture }));
+    try {
+      const { resolveLessonContent: resolveFixture } = await import("@/lib/lesson-content.server");
+      expect(await resolveFixture(pending.id)).toBeNull();
+    } finally {
+      vi.doUnmock("../content/curriculum/manifest.json");
+      vi.resetModules();
+    }
   });
   it.each(["unknown", "self", "cycle", "metadata", "duplicate-module", "path"])(
     "rejects invalid %s",

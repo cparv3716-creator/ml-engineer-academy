@@ -4,47 +4,252 @@ title: "Partial derivatives and chain rule"
 status: published
 ---
 
-# Partial derivatives and chain rule
-
-## Introduction
-A partial derivative changes one input while holding the others fixed. The chain rule combines local sensitivities through composed functions, which is the mathematical foundation of backpropagation.
-
-## Learning objectives
-- `mathematics-partial-derivatives-and-chain-rule-apply`: derive partial derivatives and propagate them through a two-stage calculation
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `mathematics-limits-and-derivatives`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Partial derivatives and chain rule
 
-## Why the concept exists
-A model has many parameters, so one scalar derivative is insufficient. Compositions require tracking which intermediate values depend on which parameters.
+## 1. One model, many control knobs
 
-## Real-world motivation
-A linear regression prediction feeds a squared loss. The derivative of loss with respect to a weight combines the sensitivity of loss to prediction and prediction to weight.
+A linear model with one feature has a weight and an intercept. Changing either can alter a prediction and therefore its loss. A partial derivative changes one independent input while holding the others fixed. The chain rule tracks how a change travels through intermediate calculations. This is the heart of backpropagation: instead of guessing how a weight affects a loss, compose local sensitivities along a computation graph.
 
-## Intuitive explanation
-Hold all but one control knob still and measure the local effect of the remaining knob. If that knob acts through multiple paths, add the sensitivity contributed by each path.
+**Learning objectives:** compute partial derivatives, distinguish partial from total changes, derive the chain rule for several paths, calculate regression and neural-activation gradients, and audit implementations with finite differences. **Prerequisites:** limits, derivatives, algebra and basic Python.
 
-### Guided teaching lab
+## 2. Partial derivatives as one-dimensional slices
 
-A partial derivative asks how loss changes when one control moves while the others stay fixed. The chain rule traces that change through intermediate computations.
+For $f(x,y)$, vary x while keeping y fixed at its current value:
 
-## Detailed theory
-A partial derivative is a one-dimensional derivative of a slice. Existence of all partial derivatives at a point does not alone imply total differentiability. Under differentiability, a small perturbation has a linear approximation. In a computational graph, products follow one path and sums combine multiple paths. Constants relative to one differentiation variable can still be variables elsewhere.
+$$
+\frac{\partial f}{\partial x}(x,y)=\lim_{h\to0}\frac{f(x+h,y)-f(x,y)}h.
+$$
 
-### Guided teaching lab
+The symbol $\partial$ emphasizes that other independent inputs are fixed. Similarly $f_y$ changes y while x remains fixed. For $f(x,y)=x^2y+y^3$, differentiate each slice:
 
-Compute prediction, then signed error, then its square. Differentiate the square with respect to prediction before multiplying by each local parameter sensitivity. This lesson uses full squared error; the backprop reference uses half squared error, so their gradients differ by a factor of two for otherwise identical inputs.
+$$
+f_x(x,y)=2xy,\qquad f_y(x,y)=x^2+3y^2.
+$$
 
-## Mathematical formulation
-If $u=wx+b$ and $L=(u-y)^2$, then $\partial L/\partial w=2(u-y)x$ and $\partial L/\partial b=2(u-y)$. In general $dL/dt=\sum_j(\partial L/\partial u_j)(du_j/dt)$.
+At $(2,1)$, $f_x=2(2)(1)=4$, $f_y=4+3=7$. The value of the function is $4+1=5$, different from both rates. A small movement $\delta x=0.1$ with y fixed gives linearized change 0.4; direct calculation at $(2.1,1)$ gives $4.41+1-5=0.41$. A small movement in both coordinates has first-order change $f_x\delta x+f_y\delta y$ when f is differentiable. The existence of both partial derivatives alone does not guarantee total differentiability. For example $f(x,y)=xy/(x^2+y^2)$ away from the origin and zero at the origin has both partials zero at the origin along axes, yet is 1/2 along $x=y\ne0$, so it is not even continuous there.
 
-## Explanation of every symbol
-$x$ is a feature, $w$ its weight, $b$ an intercept, $y$ a fixed target, $u$ the prediction, $L$ squared loss, and t an upstream variable. The partial symbol holds other independent inputs fixed; j indexes intermediate paths.
+## 3. Chain rule with intermediate nodes
 
-## Step-by-step derivation
+Suppose a scalar upstream variable t affects two differentiable intermediate functions $u_1(t)$ and $u_2(t)$, and a differentiable scalar function $L(u_1,u_2)$ uses both. A small upstream change $\delta t$ gives $\delta u_j\approx u_j'(t)\delta t$. The first-order loss change is
+
+$$
+\delta L\approx\frac{\partial L}{\partial u_1}\delta u_1+\frac{\partial L}{\partial u_2}\delta u_2.
+$$
+
+Substitute the local changes, divide by the nonzero $\delta t$ and take its limit:
+
+$$
+\boxed{\frac{dL}{dt}=\frac{\partial L}{\partial u_1}\frac{du_1}{dt}+\frac{\partial L}{\partial u_2}\frac{du_2}{dt}.}
+$$
+
+The same pattern holds for finitely many intermediate paths, with a sum indexed by j. The products represent successive sensitivities along each dependency path; the sum combines distinct contributions. The formula assumes the maps are differentiable in the required neighborhoods. For a one-dimensional composition, only one path remains. Variables that are fixed for one partial may depend on another upstream variable, so partial and total derivatives differ.
+
+Consider $u_1=t^2$, $u_2=t$ and $L=(u_1+u_2)^2$. Let $s=u_1+u_2$. Each partial $\partial L/\partial u_j=2s$. At $t=2$, $u_1=4$, $u_2=2$, $s=6$, loss is 36. Local rates $du_1/dt=4$ and $du_2/dt=1$. Thus
+
+$$
+\frac{dL}{dt}=12(4)+12(1)=60.
+$$
+
+Direct differentiation of $(t^2+t)^2$ gives $2(t^2+t)(2t+1)$, which at t=2 is $2(6)(5)=60$. Omitting the second path would give 48, incorrect. In a computation graph, shared parameters often feed several branches, so all path contributions must be added.
+
+## 4. Derive a linear regression gradient
+
+For one observed pair $(x,y)$, let x be the fixed feature and y the fixed target. Trainable weight w and intercept b produce prediction $u=wx+b$. Define error $e=u-y$ and squared loss $L=e^2$. The graph is
+
+```text
+w -- multiply by x --\
+                      + --> u --> e = u-y --> L=e^2
+b -- identity -------/
+
+Local rates: du/dw=x, du/db=1, de/du=1, dL/de=2e.
+```
+
+Differentiate from the loss backward. The outer square gives
+
+$$
+\frac{\partial L}{\partial e}=2e=2(u-y).
+$$
+
+Subtracting a fixed target gives $\partial e/\partial u=1$. The prediction's local derivatives are $\partial u/\partial w=x$, $\partial u/\partial b=1$. Multiply along each path:
+
+$$
+\boxed{\frac{\partial L}{\partial w}=2(u-y)x,\quad \frac{\partial L}{\partial b}=2(u-y).}
+$$
+
+For the original example x=2, w=1, b=1, y=5, prediction $u=1(2)+1=3$, error $e=-2$, loss 4. Weight derivative is $2(-2)(2)=-8$; bias derivative $2(-2)=-4$. A simultaneous gradient update with step size 0.05 gives $w_{\mathrm{new}}=1+0.4=1.4$, $b_{\mathrm{new}}=1+0.2=1.2$. Prediction becomes $1.4(2)+1.2=4$, error -1 and loss 1. Both derivatives must be computed at the same original parameter values. Updating w first and then recomputing b's derivative gives a different algorithm.
+
+For n observations and d features, let $X\in\mathbb R^{n\times d}$ have rows $x_i^T$, weight vector $w\in\mathbb R^d$, target vector $y\in\mathbb R^n$ and scalar b. Let $e_i=x_i^Tw+b-y_i$. Mean squared loss is $L=(1/n)\sum_i e_i^2$. Differentiating finite sums term by term gives for weight component j
+
+$$
+\frac{\partial L}{\partial w_j}=\frac1n\sum_{i=1}^n 2e_i\frac{\partial e_i}{\partial w_j}
+$$
+$$
+=\frac2n\sum_{i=1}^n e_iX_{ij}.
+$$
+
+The derivative of each residual with respect to b is 1, so $\partial L/\partial b=(2/n)\sum_i e_i$. Stack the weight derivatives:
+
+$$
+\boxed{\nabla_w L=\frac2n X^Te,\qquad \frac{\partial L}{\partial b}=\frac2n\sum_i e_i.}
+$$
+
+The symbol $\nabla_w$ denotes a vector collecting partial derivatives, developed in the next lesson. Shapes are `(d,n) @ (n,) -> (d,)`. This calculation costs $O(nd)$ for dense data, matching the order of forward prediction. Features and targets are fixed during parameter differentiation; no gradient flows into label values in this objective.
+
+## 5. A nonlinear activation as a second stage
+
+A sigmoid activation $a=1/(1+e^{-z})$ converts a scalar z to a value between zero and one. Differentiate: let $q=1+e^{-z}$, so $q'=-e^{-z}$. Then $a=q^{-1}$ gives $a'= -q^{-2}q'=e^{-z}/(1+e^{-z})^2$. Since $1-a=e^{-z}/(1+e^{-z})$, this simplifies to $a'=a(1-a)$. For a squared loss $L=(a-y)^2$ with $z=wx+b$, the chain gives
+
+$$
+\frac{\partial L}{\partial w}=2(a-y)a(1-a)x.
+$$
+
+If w=0, b=0, x=2 and y=1, then z=0, a=0.5, loss 0.25. Its weight derivative is $2(-0.5)(0.5)(0.5)(2)=-0.5$. The inner sigmoid factor is essential. This is an educational squared-loss neuron, not the usual binary cross-entropy objective, which has a different simplified derivative. For extreme z, sigmoid slopes approach zero; stable sigmoid routines also avoid overflow. The example is evaluated at z=0 where the calculation is safe.
+
+## 6. Native Python: check both parameter paths
+
+**Purpose and requirements.** Use native Python to compute the original two-parameter loss, partials and independent central differences.
+
+```python
+def loss(w,b):
+    return (2*w+b-5)**2
+w,b = 1.,1.
+e = 2*w+b-5
+gw,gb = 2*e*2,2*e
+h = 1e-5
+nw = (loss(w+h,b)-loss(w-h,b))/(2*h)
+nb = (loss(w,b+h)-loss(w,b-h))/(2*h)
+print("Analytic:",gw,gb)
+print(f"Numeric: {nw:.4f}, {nb:.4f}")
+print(f"Updated loss: {loss(w-.05*gw,b-.05*gb):.2f}")
+t = 2
+print("Shared derivative:",2*(t*t+t)*(2*t+1))
+```
+
+**Expected printed output**
+
+```text
+Analytic: -8.0 -4.0
+Numeric: -8.0000, -4.0000
+Updated loss: 1.00
+Shared derivative: 60
+```
+
+Only the selected variable is perturbed in each finite difference. The simultaneous update uses the original gw and gb. The last line independently verifies the two-path scalar example.
+
+## 7. NumPy: vectorize a batch gradient
+
+**Purpose and requirements.** Calculate an MSE gradient for two rows and two features.
+
+```python
+import numpy as np
+X = np.array([[1.,2.],[3.,4.]])
+y = np.array([4.,6.])
+w = np.array([1.,1.])
+b = 0.
+e = X@w+b-y
+n = len(y)
+gw = 2*X.T@e/n
+gb = 2*e.mean()
+print("Residual:",e)
+print("Weight gradient:",gw)
+print("Bias gradient:",gb)
+print("Gradient shape:",gw.shape)
+```
+
+**Expected printed output**
+
+```text
+Residual: [-1.  1.]
+Weight gradient: [2. 2.]
+Bias gradient: 0.0
+Gradient shape: (2,)
+```
+
+Prediction is `[3,7]`, so residual is `[-1,1]`. First weight gradient is `-1+3=2`, second is `-2+4=2`; mean bias derivative is zero because residuals cancel. Zero bias derivative does not imply every weight derivative is zero.
+
+The diagram below records the scalar example's backward flow. Each product corresponds to a local derivative; neither gradient equals the error alone.
+
+```text
+loss 4      upstream rate to e: -4
+   ^
+error -2    rate to u: 1
+   ^
+prediction 3
+   ^              ^
+w rate x=2        b rate 1
+result -8         result -4
+```
+
+For an interactive exercise, use the registered backpropagation experiment. Inspect forward values, then change an input or weight and compare the displayed local and propagated sensitivities. Predict how the loss gradient changes when one local derivative becomes small. The experiment may use a different loss or activation than our squared example, so derive its formula from its own graph rather than forcing the same numerical values.
+
+## 8. Professional gradient audit on measured data
+
+**Purpose and requirements.** Use a professional finite-difference gradient checker on ten bundled Iris measurements.
+
+```python
+import numpy as np
+from scipy.optimize import check_grad
+from sklearn.datasets import load_iris
+X = load_iris().data[:10,0]
+y = load_iris().data[:10,1]
+def loss(p):
+    return np.mean((X*p[0]+p[1]-y)**2)
+def grad(p):
+    e = X*p[0]+p[1]-y
+    return np.array([2*np.mean(e*X),2*np.mean(e)])
+for p in [np.array([.2,.3]),np.array([.8,-.1])]:
+    print("Gradient check:",check_grad(loss,grad,p)<1e-5)
+```
+
+**Expected printed output**
+
+```text
+Gradient check: True
+Gradient check: True
+```
+
+The first ten observations provide a deterministic small descriptive sample. The loss and gradient take the same two-element parameter array. The threshold is an absolute numerical tolerance for this scale; inspect actual discrepancies when checks fail.
+
+`check_grad` compares a supplied analytic gradient with a forward finite-difference estimate. The check is useful on small vectors at several fixed parameter values. It does not certify correct data selection, the desired objective or every possible input. The measured-data example is a descriptive gradient audit, not a train/test evaluation. For nondifferentiable operations, finite differences near kinks can disagree with a library's chosen subgradient convention. Avoid stale intermediate values after parameters change, keep the residual sign consistent, and account for all reduction factors. Automatic differentiation evaluates the chain rule over program operations, while symbolic differentiation rewrites formulas.
+
+## 9. Exercises with worked solutions
+
+**1. Partial derivatives.** For $f(x,y)=x^2y+y^3$, find both partials at (2,1). Solution: treat y constant for $f_x=2xy=4$; treat x constant for $f_y=x^2+3y^2=4+3=7$.
+
+**2. Shared path.** For $L=(t^2+t)^2$ at t=1, solution: intermediate sum 2, outer derivative 4, inner derivative $2t+1=3$, total 12. Separately path rates 2 and 1 give $4(2)+4(1)=12$.
+
+**3. Coding challenge.** Change y to 1 in the native regression example. Solution: prediction stays 3, error becomes 2, loss 4, weight partial $2(2)(2)=8$, bias partial $2(2)=4$. Change the target constant inside `loss`, rerun the two central differences and compare to 8 and 4; the signs reverse.
+
+**4. Debugging.** A batch gradient is coded `2*X.T@e` without division by n. Solution: that is the gradient of the summed squared loss, not the mean. Divide by n. For n=2 the update would otherwise be twice as large at the same learning rate.
+
+**5. Application.** A squared-loss sigmoid neuron has a nearly saturated activation a=0.99, target 0, feature x=2. Solution: $2(0.99)(0.99)(0.01)(2)=0.039204$; although prediction error is large, the local activation derivative is small. Loss choice and stable activation arithmetic matter.
+
+**6. Interview.** Why must gradients accumulate when one parameter is reused? The total differential adds contributions from each dependency path. Why can existence of partials be insufficient for differentiability? Axis-wise limits do not control every approach direction, as the discontinuous example near the origin shows.
+
+## 10. Revision
+
+A partial derivative freezes other independent inputs. The chain rule multiplies successive local sensitivities and adds contributions across paths. Regression MSE gradients must include feature factors and the sample denominator. Compute simultaneous updates from the same forward pass. Compare analytic and numerical gradients on small, smooth examples, and distinguish optimization from predictive performance.
+
+
+## Further reading
+
+- [OpenStax Calculus Volume 3](https://openstax.org/details/books/calculus-volume-3)
+- [SciPy check_grad](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.check_grad.html)
+- [Dive into Deep Learning: Automatic Differentiation](https://d2l.ai/chapter_preliminaries/autograd.html)
+- [Original curriculum lesson](https://raw.githubusercontent.com/cparv3716-creator/ml-engineer-academy/main/content/curriculum/lessons/mathematics/mathematics-partial-derivatives-and-chain-rule.mdx)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `mathematics-partial-derivatives-and-chain-rule-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 First differentiate the outer square: sensitivity to u is $2(u-y)$. Then differentiate the prediction: sensitivity to w is x and sensitivity to b is 1. Multiply along each path to obtain the displayed formulas. If a shared parameter appears twice, both paths contribute: for $u=t^2+t$, the inner derivative is $2t+1$, not merely one of those terms. Central finite differences provide an independent numerical check away from nonsmooth points.
 
 ### Guided mathematical steps
@@ -69,15 +274,21 @@ $$\partial L/\partial w=2(u-y)x=2(-2)(2)=-8$$
 
 $$\partial L/\partial b=2(u-y)=-4$$
 
-## Solved numerical example
+### Solved numerical example
+
 Take $x=2$, $w=1$, $b=1$ and $y=5$. Prediction is 3, error is -2, and loss is 4. The weight partial is $2(-2)(2)=-8$; the intercept partial is $2(-2)=-4$. A small positive weight change decreases loss locally; a large change can still overshoot.
 
 ### Guided teaching lab
 
 At x=2,w=1,b=1,y=5, prediction is three, error minus two, loss four. Loss sensitivity to prediction is minus four. Multiplying by prediction sensitivity x=2 gives weight gradient minus eight; multiplying by bias sensitivity one gives minus four.
 
-## Python implementation from scratch
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+### Assumptions
+
+The stated chain rule assumes differentiability of each relevant map. Features and targets are treated as fixed when differentiating with respect to parameters.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -93,30 +304,6 @@ np.testing.assert_allclose(analytic, [-8., -4.])
 np.testing.assert_allclose(numeric, analytic, atol=1e-8)
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `(x, w, b, y)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Define `loss(w, b)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 4: Return `(w * x + b - y) ** 2` to the caller and stop this function call; later statements in this call do not run.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `error`. This expression uses `subtract` on `w * x + b` and `y`; grouping and shapes determine the mathematical operation.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `analytic`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `h`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `numeric`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `numeric`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 10: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 11: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The scratch example uses explicit NumPy arrays and independently specified expected values. Keep the dimensions visible: vectorization changes how operations are expressed, not their mathematical meaning. Use float arrays for division; integer storage can silently discard fractional updates.
-
-## Professional library implementation
-The following second check applies the concept to the bundled, measured Iris flower dataset. It downloads nothing. Rows are flowers and the four columns are measurements in centimeters. The calculation is descriptive, not an estimate of deployment performance.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -130,80 +317,3 @@ def grad(p):
     return np.array([2*np.mean(e*X[:, 0]), 2*np.mean(e)])
 assert check_grad(f, grad, np.array([.2, .3])) < 1e-5
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.datasets import load_iris` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from scipy.optimize import check_grad` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `X`. Select the indicated key/index/slice; label, position and view/copy semantics follow the source object's API.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `y`. Select the indicated key/index/slice; label, position and view/copy semantics follow the source object's API.
-- Line 6: Define `f(p)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 7: Return `np.mean((X[:, 0] * p[0] + p[1] - y) ** 2)` to the caller and stop this function call; later statements in this call do not run.
-- Line 8: Define `grad(p)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `e`. This expression uses `subtract` on `X[:, 0] * p[0] + p[1]` and `y`; grouping and shapes determine the mathematical operation.
-- Line 10: Return `np.array([2 * np.mean(e * X[:, 0]), 2 * np.mean(e)])` to the caller and stop this function call; later statements in this call do not run.
-- Line 11: Check the independently stated condition `check_grad(f, grad, np.array([0.2, 0.3])) < 1e-05`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Both blocks are assertion-based and print nothing on success. The first checks the worked mathematics; the second checks an invariant on measured data. Passing these finite tests does not prove a formula for every possible input, so retain the derivation and assumptions as part of the argument.
-
-## Visualization
-Draw the graph `weight → prediction → loss` with local rates on each arrow. Add a second arrow from the intercept into prediction. For a shared parameter, draw both outgoing paths and sum their products at the end.
-
-## Practical implications
-Before using this operation in a model, record the meaning and units of each axis, and distinguish a mathematical identity from a statistical assumption. Test a small example by hand, then compare with a trusted routine. Report residuals or reconstruction error rather than relying on a visually plausible result.
-
-## Assumptions
-The stated chain rule assumes differentiability of each relevant map. Features and targets are treated as fixed when differentiating with respect to parameters.
-
-## Advantages
-Local derivatives compose efficiently and explain exact parameter sensitivity. This linear-model gradient costs $O(nd)$ for n rows and d features, matching the order of its prediction work.
-
-## Limitations
-Gradients are local and do not guarantee globally safe steps. Nonsmooth points need conventions or subgradient reasoning; finite differences near a kink can be misleading.
-
-## Common mistakes
-Do not forget the feature factor x when differentiating a weight. Do not confuse total and partial derivatives when intermediate variables depend on the same input. Never reuse a stale prediction after parameters change.
-
-### Guided teaching lab
-
-Do not update one parameter before computing the other’s gradient: both belong at the same old parameter point. For a shared variable appearing on multiple graph paths, add path contributions.
-
-## Comparison with alternatives
-Symbolic differentiation manipulates expressions, finite differences perturb values, and automatic differentiation follows executed operations. They can check one another but have different numerical and computational tradeoffs.
-
-## Coding exercises
-Change the target to 1 and recompute both partials. Answer: error becomes 2, so weight and intercept partials become 8 and 4. Verify with central differences.
-
-### Guided teaching lab
-
-Change only y to one. Hint 1: prediction stays three. Hint 2: recompute the signed error before differentiating. Worked solution: error two, loss four, gradients [8,4]. A loss can stay the same while the gradient reverses direction. Compare analytical derivatives with central differences only after deriving them.
-
-## Mathematical exercises
-For $f(x,y)=x^2y+y^3$, derive both partials. Answer: with y fixed, $f_x=2xy$; with x fixed, $f_y=x^2+3y^2$. At $(2,1)$ these are 4 and 7.
-
-## Quiz with answer explanations
-A parameter reaches a loss along two paths. What happens to their derivative contributions?
-
-A: Add the path contributions
-
-B: Keep only the larger path contribution
-
-Answer: A. The total differential is linear, so all dependency paths contribute.
-
-## Real-world mini-project
-Fit a two-parameter descriptive relationship between two Iris measurements. Implement and check the analytic mean-loss gradient at several fixed parameter vectors before invoking an optimizer. This is a gradient audit, not a held-out performance study.
-
-## Interview questions
-Does every partial existing imply differentiability? Answer: no, additional regularity is needed. Why do gradients add for shared weights? Answer: each use creates another dependency path to the same scalar objective.
-
-## Revision summary
-Hold independent variables fixed for partials, multiply local rates through a path and add contributions across paths.
-
-## Further reading
-- [OpenStax Calculus volume 3](https://openstax.org/details/books/calculus-volume-3)

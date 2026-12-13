@@ -1,0 +1,451 @@
+---
+id: supervised-roc-auc-and-pr-auc
+title: "ROC-AUC and PR-AUC"
+status: published
+---
+
+Required lesson IDs: `supervised-decision-thresholds`.
+
+# ROC-AUC and PR-AUC
+
+## Why this matters
+
+A classifier can assign scores that rank almost all real events above non-events, even if its default threshold performs poorly. Receiver operating characteristic (ROC) and precision-recall (PR) curves examine what happens across possible thresholds. ROC area summarizes pairwise ranking; average precision emphasizes how many real events appear in an alert queue. They are related but distinct. We will compute both by hand, handle tied scores correctly, and explain why neither score supplies a deployment threshold by itself.
+
+## Learning objectives
+
+- Construct ROC and PR points from descending score thresholds with ties grouped.
+- Derive pairwise ROC-AUC and step-weighted average precision; distinguish trapezoidal PR area.
+- Evaluate ranking on held-out scores, with explicit prevalence, label and calibration limitations.
+
+## Before you begin
+
+Know confusion counts, recall, FPR, precision, thresholds, and the meaning of empirical probability.
+
+## One ranked list, many decision rules
+
+Let $s_i$ be a finite score whose larger values indicate stronger evidence for positive label $y_i=1$. Use n_pos actual positives and n_neg actual negatives. For the curve convention in this lesson, alert when score is greater than or equal to threshold t. This differs from the strict action example in the preceding lesson; the set of attainable grouped alert states is the same, but a threshold's numerical interpretation differs. Start with no alerts, then lower t through each distinct score; include all equal-score rows at once. Recall or true-positive rate is $R=TP/n_{pos}$, false-positive rate is $FPR=FP/n_{neg}$ and precision is $P=TP/(TP+FP)$ when its denominator is positive. Both class counts must be positive for ordinary ROC-AUC. Average precision requires actual positives for a meaningful recall scale; all-positive data have no ranking challenge against negatives. Undefined cases need a documented policy.
+
+ROC plots FPR on the horizontal axis and TPR on the vertical axis. PR plots recall horizontally and precision vertically. A random ranking has expected ROC-AUC .5; an all-tied score yields .5 exactly using half credit for ties. The prevalence is a useful PR reference (all-tied average precision equals prevalence when positives exist). Finite random rankings' realized AP need not equal prevalence exactly. AUCs summarize discrimination, not probability calibration or cost at a specific threshold.
+
+ROC uses true-positive rate versus false-positive rate. PR uses precision versus recall and is more visibly affected by prevalence. AUC does not specify a deployable threshold or probability calibration. Average precision weights precision by recall increments; trapezoidal PR integration imposes linear interpolation with different meaning.
+
+## ROC-AUC as the probability of ranking a positive above a negative
+
+Let $s_+$ and $s_-$ be independent uniformly selected scores from the positive and negative evaluation subsets. To derive the empirical ROC area, group equal scores and sweep from highest to lowest. In a tied group k let a_k be positive count and b_k negative count. Let $A_{k-1}$ be cumulative positives strictly above its score.
+
+**Step 1.** A group moves ROC horizontally according to its negatives; earlier positives determine the starting height.
+
+$$
+\Delta FPR_k=b_k/n_{neg},\quad TPR_{before}=A_{k-1}/n_{pos}
+$$
+
+**Step 2.** The group adds a_k positives.
+
+$$
+TPR_{after}=(A_{k-1}+a_k)/n_{pos}
+$$
+
+**Step 3.** Use the trapezoid between the before and after ROC points. Vertical-only moves have zero area.
+
+$$
+\mathrm{area}_k=\frac{b_k}{n_{neg}}\frac{2A_{k-1}+a_k}{2n_{pos}}
+$$
+
+**Step 4.** Sum the group areas; the first term counts strictly higher positives paired with each negative.
+
+$$
+\mathrm{AUC}_{ROC}=\frac{\sum_k b_k A_{k-1}+\tfrac12\sum_k a_kb_k}{n_{pos}n_{neg}}
+$$
+
+**Step 5.** Equal-score cross-class pairs contribute half, exactly the trapezoidal tie convention.
+
+$$
+\boxed{\mathrm{AUC}_{ROC}=P(s_+>s_-)+\tfrac12P(s_+=s_-)}
+$$
+
+Thus ROC-AUC is invariant to any strictly increasing score transformation in exact arithmetic, because pairwise wins and ties are preserved. A decreasing transform reverses ranking. A non-strict transform can introduce ties. Floating rounding can also change ties. ROC-AUC near one does not guarantee low false alarms at a particular operational threshold.
+
+## Average precision is a recall-weighted step sum
+
+For each distinct descending threshold group k, let $R_k$ be recall and $P_k$ precision after including the entire group. Set R_0=0 for the no-alert state.
+
+**Step 1.** Only added positives increase recall.
+
+$$
+\Delta R_k=R_k-R_{k-1}=a_k/n_{pos}
+$$
+
+**Step 2.** Weight precision after each group by the new fraction of positives retrieved.
+
+$$
+\boxed{AP=\sum_k(R_k-R_{k-1})P_k}
+$$
+
+**Step 3.** Equivalent grouped formula, valid even when a tie contains multiple positives and negatives.
+
+$$
+AP=\frac1{n_{pos}}\sum_{k:\,a_k>0}a_kP_k
+$$
+
+**Step 4.** A different definition linearly interpolates between points using a declared endpoint convention.
+
+$$
+\mathrm{PR\ trapezoid}=\sum_k(R_k-R_{k-1})(P_{k-1}+P_k)/2
+$$
+
+For a no-alert plotting endpoint it is common to set recall=0 and precision=1 by convention, even though precision with no alerts is mathematically undefined. That endpoint has zero recall increment in AP. AP is not interchangeable with trapezoidal PR-AUC. Report the exact definition rather than a vague label. For tied scores never sum arbitrary within-group precisions; the tied cases enter together.
+
+## Worked example: four scores
+
+The original scores are (0.9,0.5,0.4,0.1) with labels (1,0,1,0). There are two positives and two negatives.
+
+**Step 1.** Separate positive and negative score lists.
+
+$$
+s_+=(.9,.4),\qquad s_-=(.5,.1)
+$$
+
+**Step 2.** Of the four cross-class pairs, three are wins and one is a loss.
+
+$$
+.9>.5,\quad .9>.1,\quad .4<.5,\quad .4>.1
+$$
+
+**Step 3.** There are no tied pairs.
+
+$$
+\mathrm{AUC}_{ROC}=3/(2\cdot2)=.75
+$$
+
+**Step 4.** At the first positive rank, precision is one and recall rises by .5.
+
+$$
+P_1=1/1=1,\quad R_1=1/2=.5
+$$
+
+**Step 5.** At the third rank, the second positive increases recall by .5.
+
+$$
+P_3=2/3,\quad R_3=2/2=1
+$$
+
+**Step 6.** Only positive retrieval steps contribute; the second and fourth rows add no recall.
+
+$$
+AP=.5(1)+.5(2/3)=5/6\approx.833333
+$$
+
+If all four scores become equal, the only nonempty alert set contains all four. Every positive-negative pair ties, so ROC-AUC=.5. The single recall jump is from 0 to 1 at precision 2/4, so AP=.5. Any arbitrary within-tie ordering would describe a different, unsupported tie-breaking rule.
+
+## Read each point of the original curve
+
+The table uses the inclusive threshold rule. The no-alert precision shown as 1 is a plotting convention, not a measured precision.
+
+| Threshold | TP | FP | Recall | FPR | Precision |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| above .9 | 0 | 0 | 0 | 0 | 1 (endpoint) |
+| .9 | 1 | 0 | .5 | 0 | 1 |
+| .5 | 1 | 1 | .5 | .5 | .5 |
+| .4 | 2 | 1 | 1 | .5 | 2/3 |
+| .1 | 2 | 2 | 1 | 1 | .5 |
+
+ROC horizontal area comes from the second threshold step (.5 width at .5 height=.25) and fourth step (.5 width at height 1=.5), total .75. The PR trapezoid area for this chosen endpoint is .5*(1+1)/2 + .5*(.5+2/3)/2 = .5+7/24 = 19/24, approximately .791667, rather than AP=5/6. Horizontal or vertical movements in one curve have different meanings in the other.
+
+## Native Python: pairwise AUC and grouped AP
+
+Compute all cross-class pair comparisons, then group tied scores for AP. Reject missing positive or negative support in this teaching routine.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+def rank_metrics(scores,y):
+    if len(scores)!=len(y) or any(t not in [0,1] for t in y):raise ValueError("paired binary labels required")
+    pos=[s for s,t in zip(scores,y) if t==1];neg=[s for s,t in zip(scores,y) if t==0]
+    if not pos or not neg:raise ValueError("both classes required")
+    auc=sum((a>b)+.5*(a==b) for a in pos for b in neg)/(len(pos)*len(neg))
+    tp=fp=0;ap=0.
+    for s in sorted(set(scores),reverse=True):
+        group=[t for v,t in zip(scores,y) if v==s]
+        a=sum(group);tp+=a;fp+=len(group)-a
+        ap+=(a/len(pos))*tp/(tp+fp)
+    return auc,ap
+
+y=[1,0,1,0]
+for s in [[.9,.5,.4,.1],[.5]*4]:
+    a,b=rank_metrics(s,y)
+    print(f"ROC-AUC={a:.6f}, AP={b:.6f}")
+```
+
+**Expected printed output (locally verified):**
+
+```text
+ROC-AUC=0.750000, AP=0.833333
+ROC-AUC=0.500000, AP=0.500000
+```
+
+**Code walkthrough.**
+
+- Lines 1–11: Pairwise comparisons implement ranking probability. For AP each distinct score creates one group, so ties are never split.
+- Lines 13–16: Verify the original ranking and the all-tied case.
+
+**Interpretation.** Both metrics have exact known toy values, and grouping produces the correct all-tied AP. The routine deliberately prioritizes clarity over scalability.
+
+**Common errors.** This native implementation scans scores repeatedly for groups and compares all cross-class pairs. For production use a sorted cumulative sweep. Reject nonfinite scores and do not use arbitrary tie order.
+
+**Try it.** Apply `s**3` to positive toy scores and verify both metrics are unchanged.
+
+## NumPy: build both curves and check area conventions
+
+Sort once and group equal-score boundaries; construct ROC and PR curves from cumulative counts. Compare pairwise, ROC trapezoid, AP and trapezoidal PR area, then draw the original points.
+
+**Runtime:** Python with `matplotlib`, `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+s=np.array([.9,.5,.4,.1]);y=np.array([1,0,1,0])
+order=np.argsort(-s,kind='stable');a=s[order];b=y[order]
+ends=np.r_[np.flatnonzero(a[1:]!=a[:-1])+1,len(a)]
+tp=np.r_[0,np.cumsum(b)[ends-1]];fp=np.r_[0,ends]-tp
+R=tp/y.sum();F=fp/(len(y)-y.sum());P=np.r_[1.,tp[1:]/(tp[1:]+fp[1:])]
+roc=np.trapezoid(R,F);ap=np.sum(np.diff(R)*P[1:]);pr=np.trapezoid(P,R)
+pos=s[y==1];neg=s[y==0]
+pair=np.mean((pos[:,None]>neg).astype(float)+.5*(pos[:,None]==neg))
+np.testing.assert_allclose(roc,pair)
+print(f"ROC area={roc:.6f}, AP={ap:.6f}, PR trapezoid={pr:.6f}")
+
+fig,axs=plt.subplots(1,2,figsize=(9,3.8))
+axs[0].plot(F,R,marker='o',label=f"ROC area={roc:.3f}")
+axs[0].plot([0,1],[0,1],linestyle=':',color='gray');axs[0].set(xlabel="False-positive rate",ylabel="True-positive rate")
+axs[1].plot(R,P,marker='o',label=f"PR trapezoid={pr:.3f}")
+axs[1].step(R,P,where="pre",linestyle='--',label=f"AP={ap:.3f}")
+axs[1].axhline(y.mean(),linestyle=':',color='gray',label="Prevalence")
+axs[1].set(xlabel="Recall",ylabel="Precision")
+for ax in axs:ax.set_xlim(-.02,1.02);ax.set_ylim(-.02,1.04);ax.legend(loc='lower right',fontsize=8)
+fig.tight_layout();plt.show()
+```
+
+**Expected printed output (locally verified):**
+
+```text
+ROC area=0.750000, AP=0.833333, PR trapezoid=0.791667
+```
+
+**Code walkthrough.**
+
+- Lines 1–12: Process group-end cumulative counts. Prepend a no-alert endpoint; use the correct x-axis variable for each area and compute AP as a distinct weighted step sum.
+- Lines 14–22: Show trapezoidal and recall-step PR conventions on the same coordinates. A tied score moves both coordinates simultaneously; the ROC straight segment gives half-credit tie area.
+
+**Interpretation.** The two PR areas differ because their interpolation conventions differ. The no-alert precision endpoint is assigned solely for curve display and trapezoid convention; it does not contribute to AP as a new observed positive.
+
+**Common errors.** Do not integrate precision against FPR or reverse recall direction without adjusting the integration. The `np.trapezoid` function requires recent NumPy.
+
+**Try it.** Set all scores to .5, rerun and confirm group ends contain only the full dataset.
+
+## Professional library: held-out ROC, AP and score transformation
+
+Use Iris versicolor versus others so the example is not a trivially separated class. Evaluate a frozen standardized logistic model on one stratified holdout. Compare sklearn metrics with the grouping definitions and show that a monotone logit shift changes probability loss while preserving ranking.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scikit-learn`, `scipy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.special import expit
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score,average_precision_score,roc_curve,precision_recall_curve,log_loss,auc
+X,y=load_iris(return_X_y=True);y=(y==1).astype(int)
+Xtr,Xva,ytr,yva=train_test_split(X,y,test_size=.3,stratify=y,random_state=7)
+m=make_pipeline(StandardScaler(),LogisticRegression(max_iter=1000)).fit(Xtr,ytr)
+z=m.decision_function(Xva);p=m.predict_proba(Xva)[:,list(m[-1].classes_).index(1)]
+roc=roc_auc_score(yva,p);ap=average_precision_score(yva,p)
+f,r,_=roc_curve(yva,p,drop_intermediate=False)
+P,R,_=precision_recall_curve(yva,p)
+np.testing.assert_allclose(roc,auc(f,r));np.testing.assert_allclose(ap,-np.sum(np.diff(R)*P[:-1]))
+print(f"Prevalence={yva.mean():.6f}, ROC-AUC={roc:.6f}, AP={ap:.6f}, PR trapezoid={auc(R,P):.6f}")
+
+q=expit(z+2.)
+np.testing.assert_allclose(roc_auc_score(yva,q),roc)
+np.testing.assert_allclose(average_precision_score(yva,q),ap)
+print(f"Original log loss={log_loss(yva,p):.6f}, shifted log loss={log_loss(yva,q):.6f}")
+fig,axs=plt.subplots(1,2,figsize=(9,3.8))
+axs[0].plot(f,r,marker='.',label=f"ROC={roc:.3f}");axs[0].plot([0,1],[0,1],':',color='gray');axs[0].set(xlabel="FPR",ylabel="TPR")
+axs[1].step(R,P,where='post',label=f"AP={ap:.3f}");axs[1].axhline(yva.mean(),linestyle=':',color='gray',label="Prevalence");axs[1].set(xlabel="Recall",ylabel="Precision")
+for ax in axs:ax.legend();ax.set_xlim(0,1.02);ax.set_ylim(0,1.03)
+fig.tight_layout();plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Prevalence=0.333333, ROC-AUC=0.773333, AP=0.598734, PR trapezoid=0.577223
+Original log loss=0.529874, shifted log loss=1.000637
+```
+
+**Code walkthrough.**
+
+- Lines 1–18: The sklearn PR function returns recall in decreasing order; use the negative difference and the associated precision to reproduce AP. The ROC score equals its trapezoidal area.
+- Lines 20–28: The shift is strictly increasing as a function of original logit. Compare rank metrics and probability scoring without fitting to or selecting on held-out outcomes.
+
+**Interpretation.** ROC-AUC and AP remain unchanged in this finite run under the monotone transform, while log loss changes because probability values change. PR baseline depends on the held-out prevalence. The curve is a finite-sample estimate, not a promise of future detection performance.
+
+**Common errors.** Do not calculate ROC-AUC from thresholded class labels when you intend a full ranking metric. Check that score direction corresponds to the selected positive class and that both classes exist.
+
+**Try it.** Use repeated development folds for uncertainty assessment, then report the frozen final test once; for rare outcomes inspect recall at a specified precision or false-alarm budget.
+
+### Interactive experiment: Sweep ranking thresholds
+
+Use the registered ROC-curve experiment to inspect threshold movement and the associated FPR/TPR. Compare it with the four-point example, noting that a single operating threshold is not determined by ROC area. This is the registered teaching model, not a measured deployment benchmark.
+
+### Interactive experiment: Compare alert quality over thresholds
+
+Use the registered precision-recall experiment to compare recall and precision at different settings. Use the code cell for exact AP versus trapezoidal PR integration and grouped tie handling. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+For discrimination evaluate ranking metrics on an untouched population with support, score direction and prevalence documented. Pairwise scratch computation is O(n_pos n_neg), whereas sorted grouping enables approximately O(n log n) production metrics. PR summaries are often useful for rare events, but neither AP nor ROC area encodes threshold costs, capacity or probability reliability. Report operational operating points chosen on development data, and add uncertainty intervals or stratified/grouped analysis where appropriate. Avoid comparing PR areas across very different prevalences without stating the reference populations and metric definition.
+
+## Assumptions to keep visible
+
+Both classes must be present for ordinary ROC-AUC. Scores must correspond to the declared positive class and tie handling must match the metric definition.
+
+## Practice: problems and hints
+
+### Exercise 1: Positive scores (3,2), negative scores (2,1). Calculate ROC-AUC.
+
+**Hint:** There are four cross-class pairs; award half for the one tie.
+
+### Exercise 2: Five labels in descending distinct-score order are (0,1,1,0,1). Calculate AP.
+
+**Hint:** Precision at positive ranks 2,3,5; every recall increment is one third.
+
+### Exercise 3: A model has high ROC-AUC but unacceptable alert precision in a very rare event population. Explain.
+
+**Hint:** Relate conditional rates to prevalence and decision threshold.
+
+### Exercise 4: Make all four toy scores equal.
+
+**Hint:** All cross-class pairs tie.
+
+### Exercise 5: Can a strictly increasing score transform change ROC-AUC?
+
+**Hint:** Compare pair ordering.
+
+## Complete worked solutions
+
+### Solution 1
+
+Wins: 3>2, 3>1, 2>1, three. Tie: 2=2, one half. AUC=(3+.5)/4=.875.
+
+### Solution 2
+
+$AP=(1/2+2/3+3/5)/3=(15+20+18)/90=53/90\approx.588889$.
+
+### Solution 3
+
+ROC uses class-conditional rates and pairwise order. At a fixed recall and FPR, precision is prevalence times recall divided by total alert probability. Even a low FPR may create many false alerts when negatives dominate. Inspect PR, threshold-specific costs and calibration; do not infer a threshold from area alone.
+
+### Solution 4
+
+ROC-AUC is 0.5. Compute AP with grouped tied thresholds; it equals positive prevalence here, not an arbitrary within-tie rank result.
+
+### Solution 5
+
+No in exact arithmetic; it preserves all wins and ties, though probability calibration and log loss can change.
+
+## Knowledge checks
+
+**What credit does a positive-negative tied pair receive in ordinary ROC-AUC?**
+
+- A. Zero
+- B. One half
+- C. One
+
+**Answer:** B. Trapezoidal ROC integration corresponds to half credit for score ties.
+
+**What does all-tied AP equal when positives exist?**
+
+- A. Positive prevalence
+- B. Always one
+- C. Always ROC-AUC
+
+**Answer:** A. The single recall increment to one occurs at precision equal to positive prevalence.
+
+**Can two strictly rank-equivalent score transforms have different probability log loss?**
+
+- A. No
+- B. Only with a changed positive label
+- C. Yes
+
+**Answer:** C. AUC and AP depend on ranking and ties, while log loss depends on probability values.
+
+## Interview preparation
+
+Why is ROC-AUC invariant under strictly increasing transforms? All wins and ties remain the same. Why group ties for AP? A score threshold cannot retrieve some tied cases while excluding others without an additional rule. Why can PR area and average precision differ? Trapezoidal interpolation and recall-weighted step sums are different definitions.
+
+## Revision notes
+
+Use continuous scores and correct class orientation, group ties, distinguish ROC area, AP and PR trapezoid, and choose real operating decisions separately.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/model_evaluation.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-roc-auc-and-pr-auc-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. For ROC, compare every positive-negative score pair, awarding one for a win and one half for a tie.
+
+2. Normalize by positive count times negative count, equivalent to threshold-sweep area under the corresponding empirical convention.
+
+3. For AP, sort scores descending and add precision when each positive increases recall.
+
+4. Distinguish that step-weighted sum from trapezoidal interpolation between precision-recall points.
+
+### Solved numerical example
+
+Scores (0.9,0.5,0.4,0.1) with labels (1,0,1,0) have three winning positive-negative pairs out of four, ROC-AUC 0.75. Positives occur at ranks 1 and 3, so AP is $(1+2/3)/2=5/6$, not the same as ROC-AUC.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+s = np.array([.9, .5, .4, .1])
+y = np.array([1, 0, 1, 0])
+pos, neg = s[y==1], s[y==0]
+auc = np.mean((pos[:,None] > neg).astype(float)+.5*(pos[:,None] == neg))
+assert auc == .75
+order = np.argsort(-s, kind='stable')
+truth = y[order]
+precision = np.cumsum(truth)/np.arange(1, len(y)+1)
+ap = np.sum(precision*truth)/truth.sum()
+np.testing.assert_allclose(ap, 5/6)
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.metrics import roc_auc_score, average_precision_score
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import train_test_split
+X, y = load_iris(return_X_y=True)
+y = (y==0).astype(int)
+tr, te = train_test_split(np.arange(len(y)), stratify=y, random_state=7)
+p = LogisticRegression(max_iter=1000).fit(X[tr], y[tr]).predict_proba(X[te])[:,1]
+assert 0 <= roc_auc_score(y[te], p) <= 1
+assert 0 <= average_precision_score(y[te], p) <= 1
+```

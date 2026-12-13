@@ -1,0 +1,414 @@
+---
+id: supervised-k-nearest-neighbors
+title: "K-Nearest Neighbors"
+status: published
+---
+
+Required lesson IDs: `unsupervised-distance-metrics`, `ml-foundations-supervised-learning`.
+
+# K-Nearest Neighbors
+
+## Why this matters
+
+When asked to estimate the price of a house, you might find several nearby, similar houses and average their sale prices. For a category, you might let the closest comparable examples vote. K-nearest neighbors (KNN) formalizes this intuition. Unlike a linear classifier, it stores training examples instead of fitting a fixed set of slopes. The important design decisions are what counts as nearby, how many neighbors to consider, and how to handle ties and duplicates.
+
+## Learning objectives
+
+- Calculate neighbor distances and both kinds of prediction.
+- Derive local constant regression and local voting from error minimization.
+- Choose K and distance geometry using leakage-safe validation.
+
+## Before you begin
+
+Know Euclidean distance, vector norms, averaging, categorical labels and development splits. Feature scale determines the relative influence of each dimension.
+
+## Distances define the neighborhood
+
+Let training data contain n pairs $(x_i,y_i)$ with $x_i\in\mathbb R^p$ and query $x\in\mathbb R^p$. For Euclidean distance, $d(x,x_i)=\sqrt{\sum_{j=1}^p(x_j-x_{ij})^2}$. Let $N_K(x)$ be the indices of the K closest eligible training rows, with $1\le K\le n$. The square root is monotone, so squared Euclidean distance gives the same ordering. Manhattan distance instead sums absolute coordinate differences; cosine similarity compares directions and requires special handling for zero vectors. Choose a metric meaningful for the application, not just a convenient default.
+
+A salary difference of 1000 can numerically dominate a difference of 5 years if features are fed directly into Euclidean distance. Training standardization changes each coordinate by subtracting its training mean and dividing by its training scale. It makes differences relative to scale, not necessarily relative to true predictive importance. Missing values require an explicit imputation or metric policy. Distance comparisons must use the same fitted feature transformation for training and queries.
+
+Classification votes among labels; regression averages numeric targets. Uniform local averaging minimizes squared deviation to the selected target values. Distance weighting changes the estimator and needs zero-distance handling. Large K smooths more; small K can memorize noise. Training-set prediction may include the query itself and is not an honest quality estimate.
+
+## Regression: why the local mean minimizes squared loss
+
+After fixing a neighborhood, predict a constant a for its K numeric target values. This is local estimation, not fitting one global line.
+
+**Step 1.** Write squared errors on the selected targets.
+
+$$
+J(a)=\sum_{i\in N_K(x)}(a-y_i)^2
+$$
+
+**Step 2.** Differentiate term by term; a is the same for all K rows.
+
+$$
+J\prime(a)=2\sum_{i\in N_K(x)}(a-y_i)=2Ka-2\sum_{i\in N_K(x)}y_i
+$$
+
+**Step 3.** Set the derivative to zero and solve.
+
+$$
+J\prime(a)=0\iff\boxed{a=\frac1K\sum_{i\in N_K(x)}y_i}
+$$
+
+**Step 4.** The strictly positive second derivative establishes a unique minimum.
+
+$$
+J\prime\prime(a)=2K>0
+$$
+
+For nonnegative weights $v_i$ with positive sum, the same calculation gives $a=\sum_i v_i y_i/\sum_i v_i$. Inverse-distance weights often give closer rows more influence; at exact zero distance, use the zero-distance neighbors alone with a stated duplicate policy rather than divide by zero. Weighted local mean still cannot extrapolate beyond the selected target range.
+
+## Classification: voting minimizes local zero-one loss
+
+For candidate category c, let $n_c=\sum_{i\in N_K(x)}\mathbf1[y_i=c]$ count its votes.
+
+**Step 1.** The local empirical class fraction is between zero and one.
+
+$$
+\hat p_c=\frac{n_c}{K}
+$$
+
+**Step 2.** A mismatch costs one, a correct local label costs zero.
+
+$$
+J(c)=\sum_{i\in N_K(x)}\mathbf1[y_i\ne c]=K-n_c
+$$
+
+**Step 3.** Minimizing local mismatches is equivalent to maximizing votes.
+
+$$
+\boxed{\hat c\in\operatorname*{argmax}_c n_c}
+$$
+
+An argmax can contain several tied labels; declare a deterministic tie rule (such as smallest sorted label), or a domain-specific cost rule. Vote fractions sum to one but are not necessarily calibrated probabilities, especially for small K or shifted populations.
+
+## Worked example: query at three
+
+Training inputs x=(0,2,9), categories (0,0,1), numeric targets (0,4,18). Query is 3, K=2.
+
+**Step 1.** Calculate all distances in the same units.
+
+$$
+d=(|3-0|,|3-2|,|3-9|)=(3,1,6)
+$$
+
+**Step 2.** Using zero-based row indices, select input 2 then 0.
+
+$$
+N_2=(1,0)
+$$
+
+**Step 3.** Both selected labels are zero.
+
+$$
+(n_0,n_1)=(2,0),\quad (\hat p_0,\hat p_1)=(1,0)
+$$
+
+**Step 4.** The same neighbor indices select numeric targets.
+
+$$
+\hat y_{reg}=(4+0)/2=2
+$$
+
+**Step 5.** Increasing K includes the distant row and changes the regression prediction.
+
+$$
+K=3:\quad\hat p=(2/3,1/3),\quad\hat y_{reg}=(0+4+18)/3=22/3
+$$
+
+The class remains zero for K=3, but its vote fraction falls. K is a hyperparameter to choose on development data, not a value fitted by gradient descent.
+
+## Geometry of the original toy
+
+```text
+label 0   label 0                         label 1
+  x=0       x=2    query=3                   x=9
+   |---------|------*-------------------------|
+   distance 3       |                 distance 6
+             dist 1
+Two nearest: x=2, x=0. Third neighbor: x=9.
+```
+
+The diagram shows distances conceptually; use numerical distances for sorting. In higher dimensions the chosen metric replaces absolute distance.
+
+## Native Python: search, vote and average
+
+Implement a deterministic brute-force neighbor search with explicit valid-K checks. Use stable tie order by original row index and lexicographic class tie order.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+from collections import Counter
+from math import dist
+X=[[0.],[2.],[9.]];labels=[0,0,1];values=[0.,4.,18.]
+def neighbors(X,q,k):
+    if not 1<=k<=len(X):raise ValueError("invalid k")
+    return sorted(range(len(X)),key=lambda i:(dist(X[i],q),i))[:k]
+def vote(ids,labels):
+    counts=Counter(labels[i] for i in ids)
+    return min(counts,key=lambda c:(-counts[c],c))
+
+for k in [2,3]:
+    ids=neighbors(X,[3.],k)
+    print(f"K={k}: ids={ids}, class={vote(ids,labels)}, mean={sum(values[i] for i in ids)/k:.6f}")
+```
+
+**Expected printed output (locally verified):**
+
+```text
+K=2: ids=[1, 0], class=0, mean=2.000000
+K=3: ids=[1, 0, 2], class=0, mean=7.333333
+```
+
+**Code walkthrough.**
+
+- Lines 1–9: Sort indices by distance and row index. For votes, use negative count so the minimum key chooses highest count, then smallest label.
+- Lines 11–13: Reuse indices for both tasks; never average category codes as if they were targets.
+
+**Interpretation.** The exact indices, vote and means match the hand calculation. Category labels need a consistent comparable type for this tie rule.
+
+**Common errors.** K cannot exceed the number of eligible rows. The `dist` inputs must have matching dimensions. The class tie policy is independent of the distance tie policy.
+
+**Try it.** Query at x=1 with K=1, where two points are tied; reverse the row order and inspect the chosen index.
+
+## NumPy: distances, duplicates and weighted regression
+
+Use a vectorized distance computation and explicit exact-match rule for inverse-distance weights. Show how a duplicated measurement with conflicting target values is resolved locally.
+
+**Runtime:** Python with `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+X=np.array([[0.,0.],[0.,0.],[1.,2.],[3.,2.]])
+y=np.array([2.,4.,9.,15.])
+def predict(q,k):
+    d=np.linalg.norm(X-q,axis=1)
+    ids=np.argsort(d,kind="stable")[:k]
+    v=d[ids];t=y[ids]
+    zero=v==0
+    if zero.any():return t[zero].mean()
+    a=1/v
+    return np.dot(a,t)/a.sum()
+
+print("Duplicate query:",predict(np.array([0.,0.]),3))
+print("Single exact match:",predict(np.array([1.,2.]),3))
+print("Weighted mean bounded:",bool(2<=predict(np.array([.5,.5]),3)<=9))
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Duplicate query: 3.0
+Single exact match: 9.0
+Weighted mean bounded: True
+```
+
+**Code walkthrough.**
+
+- Lines 1–11: Broadcast the query over rows, calculate norms over the feature axis, and avoid zero division by averaging selected exact matches.
+- Lines 13–15: Compare duplicate and single zero-distance cases. Positive weights yield a convex combination of selected targets.
+
+**Interpretation.** A duplicate query does not guarantee a unique target. This policy averages selected exact matches, and if there are more duplicates than K, their selection depends on tie policy. An application may instead aggregate duplicates before fitting.
+
+**Common errors.** Avoid `1/d` on the whole array before checking zeros. Production code should validate shapes and K.
+
+**Try it.** Change K=1 for the duplicate query and compare row-order sensitivity.
+
+## Professional library: visualize development-only K selection
+
+Use two measured Iris features to visualize boundaries. Make a stratified final holdout, choose K on stratified cross-validation of training rows only, refit and evaluate once. Pipeline scales each fold independently.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split,GridSearchCV,StratifiedKFold
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.neighbors import KNeighborsClassifier
+D,y=load_iris(return_X_y=True);X=D[:,2:]
+tr,te=train_test_split(np.arange(len(y)),test_size=.25,stratify=y,random_state=7)
+pipe=make_pipeline(StandardScaler(),KNeighborsClassifier())
+cv=StratifiedKFold(5,shuffle=True,random_state=7)
+search=GridSearchCV(pipe,{"kneighborsclassifier__n_neighbors":[1,3,5,11,21]},cv=cv).fit(X[tr],y[tr])
+m=search.best_estimator_;P=m.predict_proba(X[te]);np.testing.assert_allclose(P.sum(axis=1),1.)
+print("Selected K:",search.best_params_["kneighborsclassifier__n_neighbors"])
+print(f"Holdout accuracy: {m.score(X[te],y[te]):.6f}")
+
+a,b=np.meshgrid(np.linspace(.5,7.3,180),np.linspace(0,2.8,180))
+grid=np.column_stack([a.ravel(),b.ravel()])
+fig,axs=plt.subplots(1,2,figsize=(9,3.8))
+for ax,k in zip(axs,[1,21]):
+    f=make_pipeline(StandardScaler(),KNeighborsClassifier(n_neighbors=k)).fit(X[tr],y[tr])
+    Z=f.predict(grid).reshape(a.shape)
+    ax.contourf(a,b,Z,levels=[-.5,.5,1.5,2.5],cmap="viridis",alpha=.5)
+    ax.scatter(X[tr,0],X[tr,1],c=y[tr],cmap="viridis",edgecolors='black',s=14)
+    ax.set_title(f"Training geometry, K={k}");ax.set_xlabel("Petal length (cm)");ax.set_ylabel("Petal width (cm)")
+fig.tight_layout();plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Selected K: 1
+Holdout accuracy: 0.973684
+```
+
+**Code walkthrough.**
+
+- Lines 1–15: The outer holdout is not used in the grid search. StandardScaler lives inside the pipeline to avoid fold leakage.
+- Lines 17–26: Compare two predefined training boundaries, not the final holdout scores for alternative K values. Both panels use the same coordinate ranges.
+
+**Interpretation.** Small K can make jagged local regions; larger K smooths them but may erase small genuine subgroups. One held-out score on Iris is illustrative, not a universal claim.
+
+**Common errors.** Querying the training examples often includes each row itself and produces overly optimistic K=1 training accuracy. Distance scaling must be frozen.
+
+**Try it.** Compare Manhattan and Euclidean metrics inside the same training-only grid and use a new final evaluation protocol if changing the selection process.
+
+### Interactive experiment: Change the neighborhood size
+
+Use the registered KNN experiment and vary K. Inspect which training points vote for the query and how its class can change. Compare local boundary smoothing against the Iris plots. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+KNN is attractive for small datasets with locally meaningful similarity and irregular boundaries. It is simple to update the stored reference set, but latency, storage, distribution changes, sensitive attributes and distance concentration may matter. In an engineering evaluation, record preprocessing, distance metric, K, voting and duplicate policy, time and memory per query, and the exact eligibility rule for reference rows. Compare a linear baseline or tree-based model when dimension or extrapolation make local averaging unsuitable.
+
+## Assumptions to keep visible
+
+The chosen geometry must connect observations with relevant target similarity. Require K no larger than eligible training count and define behavior for missing coordinates and exact duplicates.
+
+## Practice: problems and hints
+
+### Exercise 1: Two features differ by (100,2); training standard deviations are (100,1). Compare raw and standardized squared distance.
+
+**Hint:** Divide coordinate differences by their training scale.
+
+### Exercise 2: Selected labels are [red, blue, red, blue]. What does the vote imply?
+
+**Hint:** Count both categories and distinguish score from action.
+
+### Exercise 3: Why can KNN be slow in a high-dimensional serving system?
+
+**Hint:** Count distances and storage.
+
+### Exercise 4: Use K=3 for the toy classification query.
+
+**Hint:** All labels participate.
+
+### Exercise 5: Why is the neighbor average optimal for squared local loss?
+
+**Hint:** Differentiate a sum of K squared residuals.
+
+## Complete worked solutions
+
+### Solution 1
+
+Raw squared distance is $100^2+2^2=10004$. Standardized differences are (1,2), so squared distance is 5. Feature scale can reverse the neighbor ordering.
+
+### Solution 2
+
+Each vote fraction is .5. The class is ambiguous under uniform voting, so choose the declared tie rule or use costs. A .5 vote fraction is not proof of calibrated 50% risk.
+
+### Solution 3
+
+Brute force scans n training vectors of p coordinates: O(np) distance work per query and O(np) data storage. Full sort adds O(n log n); top-K selection can reduce sorting cost. Tree or approximate indexes may help, but distance concentration and retrieval recall must be evaluated.
+
+### Solution 4
+
+Vote fractions become (2/3,1/3), still choosing zero; regression mean becomes 22/3.
+
+### Solution 5
+
+Derivative is twice K times the candidate minus twice neighbor target sum, so the minimizer is their mean.
+
+## Knowledge checks
+
+**What is fitted in a basic uniform KNN classifier?**
+
+- A. A global polynomial
+- B. Training examples and any preprocessing state
+- C. A gradient-trained coefficient for each class
+
+**Answer:** B. The estimator stores a reference set; the neighborhood is constructed at query time.
+
+**Why not average integer class IDs?**
+
+- A. IDs are arbitrary category names
+- B. Means never exist
+- C. Every K must be odd
+
+**Answer:** A. Averaging arbitrary labels does not minimize categorical mismatches.
+
+**How should K be selected?**
+
+- A. Highest training score including self
+- B. Highest final test score among all K
+- C. Development cross-validation with preprocessing inside folds
+
+**Answer:** C. Keep final evaluation separate and avoid leakage from the geometry.
+
+## Interview preparation
+
+Why does KNN have low apparent training error at K=1? A training query may find itself. What happens as K grows? Local estimates smooth more and may increase bias while reducing sensitivity to individual noise. How handle exact duplicates? Decide whether to aggregate all matching rows, use selected zero-distance neighbors, or report conflicting labels.
+
+## Revision notes
+
+Freeze the geometry, sort eligible rows, vote or average with explicit ties, and choose K without touching final evaluation.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/neighbors.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-k-nearest-neighbors-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Compute distances using a frozen representation fitted on training rows.
+
+2. Order eligible training rows and apply a deterministic tie rule.
+
+3. For regression, differentiate the sum of squared deviations from a constant and obtain the neighbor mean.
+
+4. For classification, count categories; argmax minimizes local zero-one error, while vote proportions are not automatically calibrated probabilities.
+
+### Solved numerical example
+
+Training inputs (0,2,9), labels (0,0,1), query 3 and K=2 choose inputs 2 and 0 at distances 1 and 3. Both labels are zero. If numeric targets are (0,4,18), the same neighborhood predicts 2.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x, query = np.array([0., 2., 9.]), 3.
+labels = np.array([0, 0, 1])
+numeric = np.array([0., 4., 18.])
+neighbors = np.argsort(np.abs(x-query), kind='stable')[:2]
+np.testing.assert_array_equal(neighbors, [1, 0])
+assert np.bincount(labels[neighbors], minlength=2).argmax() == 0
+assert numeric[neighbors].mean() == 2.
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.model_selection import train_test_split
+X, y = load_iris(return_X_y=True)
+tr, te = train_test_split(np.arange(len(y)), stratify=y, random_state=7)
+model = make_pipeline(StandardScaler(), KNeighborsClassifier(n_neighbors=5)).fit(X[tr], y[tr])
+np.testing.assert_allclose(model.predict_proba(X[te]).sum(axis=1), 1.)
+```

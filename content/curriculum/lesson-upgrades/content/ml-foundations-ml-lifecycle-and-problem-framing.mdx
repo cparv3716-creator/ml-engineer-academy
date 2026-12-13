@@ -4,47 +4,309 @@ title: "ML lifecycle and problem framing"
 status: published
 ---
 
-# ML lifecycle and problem framing
-
-## Introduction
-An ML lifecycle connects a decision problem to data, estimation, evaluation, deployment and monitoring. Problem framing determines whether a prediction is useful before any algorithm is chosen.
-
-## Learning objectives
-- `ml-foundations-ml-lifecycle-and-problem-framing-apply`: derive a cost-sensitive decision threshold and specify an auditable learning lifecycle
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `ml-foundations-training-validation-and-testing`, `eda-data-leakage`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# ML lifecycle and problem framing
 
-## Why the concept exists
-Optimizing a convenient metric can improve a model while harming the actual decision. A task must identify who acts, when information is available and which errors matter.
+## 1. Start with a decision, not a model
 
-## Real-world motivation
-A screening alert trades the cost of a false alarm against the cost of a missed event. Even accurate probabilities require a decision rule and an operational response.
+Imagine a support team receiving thousands of tickets. The team wants to identify tickets likely to need urgent human review. A model that predicts urgency accurately may help, but only if the required inputs arrive before the review deadline, the team has sufficient capacity, the model's mistakes are acceptable, and its performance stays reliable after deployment. Machine learning engineering includes the entire path from defining that decision to maintaining a system that produces useful and safe outputs.
 
-## Intuitive explanation
-A model produces information; a policy decides what to do with it. The cost of action changes the sensible threshold, even when the underlying probability estimate is unchanged.
+**Learning objectives:** translate a product need into a measurable ML task; define inputs, labels, prediction timing and evaluation; derive a cost-sensitive classification rule; distinguish a model score from a decision policy; design a reproducible lifecycle and monitoring strategy with fallback behavior.
 
-### Guided teaching lab
+## 2. Write a task specification before collecting features
 
-A useful prediction must support an action. Define who is predicted, when the prediction is made, what information exists then, and what each error costs.
+A problem statement like "use AI to improve support" does not define what to train. Establish a task card. In this illustrative ticket example:
 
-## Detailed theory
-A useful specification defines prediction time, population, target horizon, allowed features, action, error costs and constraints. Data collection and labels must match that specification. Development includes baselines, splitting, training, selection and independent evaluation. Deployment adds versioning, fallback behavior and monitoring of outcomes as labels become available. Monitoring feature drift alone does not measure predictive degradation.
+| Question | Example specification |
+| --- | --- |
+| Unit of prediction | One newly submitted support ticket |
+| Prediction time | At intake, before an agent reviews it |
+| Target | Whether a predefined urgent-resolution criterion occurs within the next 24 hours |
+| Permitted features | Ticket text and account information available at intake |
+| Prohibited features | Final agent status, later conversation or future outcomes |
+| Action | Place a ticket in a human-review queue; do not automatically deny support |
+| Baseline | Existing priority rule or constant probability |
+| Primary evaluation | Recall and review workload under a fixed queue capacity; cost-sensitive loss |
+| Constraints | Latency, privacy, subgroup performance and review capacity |
+| Failure response | Fall back to existing queue policy; notify the responsible team |
 
-### Guided teaching lab
+The label definition is operational, not simply whatever column happens to exist. A human agent's priority label might reflect inconsistency or previous policy, rather than genuine urgency. Defining a target with a 24-hour window means that the latest tickets cannot be treated as negatives until that window closes. Historical interventions may change observed outcomes: urgent tickets that receive quick help may never produce the event used as a label. A model trained on observed outcomes estimates relationships under the historical policy; this does not by itself estimate the causal effect of changing the policy.
 
-The cost calculation assumes an event probability suitable for the target population and zero cost for correct decisions in this simplified matrix. Alerting risks a false-positive cost when the event is absent; not alerting risks a false-negative cost when present. Deployment adds costs, constraints and monitoring beyond choosing a model.
+If a simple deterministic rule reliably solves the problem, an ML model may be unnecessary. Use baseline measurements to decide whether extra model complexity is worth the operational cost.
 
-## Mathematical formulation
-If q is event probability, expected cost of alerting is $(1-q)C_{FP}$ and not alerting is $qC_{FN}$. Alert when $q>C_{FP}/(C_{FP}+C_{FN})$, assuming zero cost for correct decisions and positive error costs.
+## 3. The lifecycle is a feedback loop
 
-## Explanation of every symbol
-$q=P(Y=1\mid X=x)$ is an event probability, $C_{FP}$ false-positive cost, $C_{FN}$ false-negative cost, Y binary outcome and x information available at the decision time. The threshold rule assumes those are the complete relevant costs.
+```text
+   Define decision, scope and acceptance criteria
+                      |
+                      v
+   Collect -> audit -> label -> split -> transform
+                      |
+                      v
+   Baseline -> fit -> validate -> select -> freeze
+                      |
+                      v
+        Independent test and risk review
+                      |
+                      v
+   Package model + preprocessing + decision policy
+                      |
+                      v
+      Shadow/canary evaluation -> deployment
+                      |
+                      v
+   Monitor inputs, predictions, outcomes and service
+                      |
+                      +------> investigate, rollback,
+                               or revise the task/data/model
+```
 
-## Step-by-step derivation
+The sequence is iterative during development, but the final test cannot be reused repeatedly for selection. A change to the feature definition, decision policy or target population may require a new independent evaluation.
+
+### Data acquisition and validation
+
+Record collection timestamps, dataset versions, provenance, label policy, units, missingness, duplicate keys and data-use permissions. Check train-serving feature parity: the same feature logic, column ordering, units and missing-value conventions should apply both during training and inference. Store the prediction timestamp and use as-of joins so historical rows cannot see future information. Split by time, entity or independent observation according to the deployment target. Fit transformations only on the training part of each development split.
+
+### Training, selection and reproducibility
+
+Implement a baseline, then select a family of models and a primary evaluation metric. Store data and code versions, dependency versions, random seeds, hyperparameters, preprocessing state, training objective, metric uncertainty, and the reasons for selection. Seeds make a run easier to reproduce but are not enough to reproduce it if the data or package versions changed. A notebook that fits a model is not a deployment artifact; bundle the exact fitted preprocessing and estimator, input/output schema, decision-policy version and compatibility metadata. Only deserialize artifacts from trusted sources.
+
+## 4. Convert a predicted probability into an action
+
+A binary probabilistic classifier gives a score $p(x)$ intended to estimate the conditional probability $P(Y=1\mid X=x)$. A policy chooses an action $a\in\{0,1\}$, where 1 means review. Let $C_{FP}>0$ be the cost of an unnecessary review (false positive), and $C_{FN}>0$ the cost of missing a truly urgent ticket (false negative). Assume both correct decisions have zero incremental cost, costs are constant per example, probabilities are accurate for the deployment population, and no binding resource constraints or intervention effects alter the costs.
+
+At a fixed $x$ let $p=p(x)$. Conditional expected cost of review is
+
+$$R(1\mid x)=C_{FP}P(Y=0\mid X=x)=C_{FP}(1-p).$$
+
+Conditional expected cost of not reviewing is
+
+$$R(0\mid x)=C_{FN}P(Y=1\mid X=x)=C_{FN}p.$$
+
+Choose review when its conditional expected cost is no greater:
+
+$$C_{FP}(1-p)\leq C_{FN}p.$$
+
+Move terms containing $p$ to the right:
+
+$$C_{FP}\leq(C_{FP}+C_{FN})p.$$
+
+The sum of positive costs is positive, so dividing preserves the inequality. The threshold is
+
+$$\boxed{p\geq\frac{C_{FP}}{C_{FP}+C_{FN}}.}$$
+
+For $C_{FP}=1$ and $C_{FN}=5$, the threshold is $1/6\approx0.1667$. A ticket with $p=0.2$ has expected review cost $1(0.8)=0.8$ and no-review cost $5(0.2)=1$. Review saves 0.2 expected cost units. At $p=0.1$, review costs 0.9 and not reviewing costs 0.5, so do not review. Equal costs produce threshold 0.5. If the costs are reversed, threshold $5/6\approx0.8333$ is appropriate under these same assumptions.
+
+**Purpose and requirements.** Native Python; compare the two expected costs and use a deterministic tie rule.
+
+```python
+def decide(p, c_fp, c_fn):
+    if not 0 <= p <= 1 or c_fp <= 0 or c_fn <= 0:
+        raise ValueError('Invalid probability or cost')
+    review = c_fp*(1-p)
+    skip = c_fn*p
+    return int(review <= skip), review, skip
+
+for p in [.1, .2, .8]:
+    action, review, skip = decide(p, 1, 5)
+    print(f'{p:.1f}: action={action}, review={review:.1f}, skip={skip:.1f}')
+print(f'threshold={1/(1+5):.4f}')
+```
+
+**Expected printed output**
+
+```text
+0.1: action=0, review=0.9, skip=0.5
+0.2: action=1, review=0.8, skip=1.0
+0.8: action=1, review=0.2, skip=4.0
+threshold=0.1667
+```
+
+`decide` validates probability and cost inputs, calculates both conditional risks, and returns action 1 when reviewing is no more expensive. The output shows how a smaller probability can still justify review when missed positives are expensive. Try reversing costs; threshold becomes 0.8333.
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; plot conditional risk for two possible actions.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+p = np.linspace(0, 1, 301)
+review, skip = 1-p, 5*p
+threshold = 1/6
+plt.figure(figsize=(7, 4))
+plt.plot(p, review, label='Review: 1-p')
+plt.plot(p, skip, label='No review: 5p')
+plt.plot(p, np.minimum(review, skip), '--', label='Minimum expected cost')
+plt.axvline(threshold, linestyle=':', color='gray', label='Threshold 1/6')
+plt.xlabel('Predicted probability of positive')
+plt.ylabel('Conditional expected cost')
+plt.legend()
+plt.tight_layout()
+print(f'Crossing: p={threshold:.4f}, cost={1-threshold:.4f}')
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Crossing: p=0.1667, cost=0.8333
+```
+
+`np.minimum` takes the lower risk pointwise, not the minimum over all possible probabilities. The vertical marker is where the optimal action changes. Replace both cost multipliers consistently to explore other cases.
+
+Where the lines cross, both actions have equal expected cost. The policy chooses the lower line. With a hard queue capacity, the independent threshold can overload the team: rank feasible candidates by their expected incremental benefit $C_{FN}p-C_{FP}(1-p)$ and review at most the allowed number with positive benefit if review costs are uniform. More complex constraints, differing review times, causal effects or fairness requirements need an explicitly designed decision policy. A model threshold must not be presented as inherently optimal outside its assumptions.
+
+## 5. Calibration and observed cost are different from accuracy
+
+A calibrated probability of 0.2 means that, among comparable predictions near 0.2, approximately 20 percent should be positive over enough observations. Classification accuracy alone does not establish calibration. One metric for probability quality is the binary Brier score:
+
+$$B=\frac1n\sum_{i=1}^n(p_i-y_i)^2,$$
+
+where $n$ is the evaluation count, $p_i$ is the estimated probability, and $y_i$ is the observed binary label. For two cases with probabilities $(0.8,0.2)$ and labels $(1,0)$, $B=((0.8-1)^2+(0.2-0)^2)/2=0.04$. Smaller is better. Brier score includes both calibration and resolution effects; inspect reliability diagrams and subgroup coverage when sufficient labels exist rather than interpreting a single Brier value as proof of calibration.
+
+### Professional estimator and frozen decision rule
+
+**Purpose and requirements.** Optional scikit-learn and NumPy; fit a binary probability estimator on training rows and evaluate two prespecified policies on a held-out set.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import brier_score_loss, confusion_matrix
+X, labels = load_iris(return_X_y=True)
+y = (labels == 2).astype(int)
+xt, xh, yt, yh = train_test_split(X, y, test_size=.4, random_state=21, stratify=y)
+model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+model.fit(xt, yt)
+p = model.predict_proba(xh)[:, 1]
+print(f'Brier score: {brier_score_loss(yh, p):.3f}')
+for threshold in [.5, 1/6]:
+    decisions = (p >= threshold).astype(int)
+    tn, fp, fn, tp = confusion_matrix(yh, decisions, labels=[0, 1]).ravel()
+    cost = (fp + 5*fn)/len(yh)
+    print(f'{threshold:.3f}: FP={fp}, FN={fn}, reviews={fp+tp}, cost={cost:.3f}')
+```
+
+**Expected printed output**
+
+```text
+Brier score: 0.037
+0.500: FP=1, FN=0, reviews=21, cost=0.017
+0.167: FP=12, FN=0, reviews=32, cost=0.200
+```
+
+The target is one species versus all others. `stratify` preserves class proportions approximately. A pipeline fits the scaler on training data only. Column 1 corresponds to class 1 because the binary labels are 0 and 1. The confusion matrix specifies both labels to preserve its layout; cost divides by all evaluated cases, not only positives. No threshold is fitted to held-out outcomes.
+
+This example uses measured Iris data to demonstrate the mechanics, not a real support workflow. Classifying one species as positive is a deliberately simple binary problem. The hypothetical costs are fixed in advance, both policies are defined before examining the held-out labels, and the outputs are a descriptive comparison of this split. In this split the lower threshold increases false positives from 1 to 12 without reducing false negatives (already zero); its realized cost is higher. The theoretical threshold minimizes expected cost only for accurate conditional probabilities and the assumed costs, not necessarily a finite test sample. Logistic probabilities may be imperfectly calibrated. A real team would estimate costs with stakeholders and use development data or cross-fitted calibration predictions to choose a policy; the final held-out data would not drive threshold selection. A deployment decision also needs uncertainty, appropriate subgroup/temporal tests and operational risk review.
+
+## 6. Deployment and validation beyond a model metric
+
+A batch system might score new tickets each hour; an online system may need a prediction in milliseconds. Specify timeouts, input validation, probability range checks, stale feature detection and failure responses. A missing required input should not silently become a meaningful zero unless that is the explicitly trained convention. Keep model and policy versions together so a rollback can restore the complete previous behavior.
+
+Shadow testing runs the model beside the existing policy without changing user outcomes, checking latency and output sanity. A canary release sends a controlled fraction of suitable traffic through a new system with a predefined stop condition. Neither automatically proves causal benefit. A controlled randomized comparison may be appropriate for low-risk interventions with sound design; higher-impact use requires additional approvals, human oversight and safeguards. A human-in-the-loop arrangement does not eliminate errors if reviewers are overloaded or cannot override the model.
+
+## 7. Monitoring when outcomes arrive late
+
+Measure separate signals:
+
+| Layer | Example checks | Interpretation |
+| --- | --- | --- |
+| Data | Missing fields, schema changes, units, category frequencies | Input quality or distribution changed |
+| Model | Score distribution, confidence, calibration on mature labels | Possible shift or degraded probability estimates |
+| Decisions | Queue length, review rates, overrides, subgroup workload | Policy and human capacity |
+| Outcome | Cost, missed urgent cases, recall on mature labels | Actual performance for observable labels |
+| Service | Error rate, latency percentiles, throughput | System availability |
+
+Covariate drift does not prove performance has declined; a changed input distribution can leave the conditional relation stable. Conversely, unchanged inputs can hide concept drift. Label delay and selective labeling are important: reviewed tickets may have more complete labels than unreviewed tickets, so metrics on the labeled subset may be biased. Audit coverage and collect representative outcomes where legitimate. A monitor must state its population, window, denominators, reference version and alert thresholds.
+
+**Purpose and requirements.** Native Python; demonstrate monitoring with missing or delayed labels using six synthetic cases.
+
+```python
+scores = [.8, .2, .6, .1, .3, .7]
+labels = [1, None, 0, 0, None, None]
+review = [int(p >= .5) for p in scores]
+known = [i for i, y in enumerate(labels) if y is not None]
+print(f'review rate: {sum(review)/len(review):.2f}')
+print(f'label coverage: {len(known)/len(labels):.2f}')
+if known:
+    correct = sum(review[i] == labels[i] for i in known)
+    print(f'accuracy on known labels: {correct/len(known):.2f}')
+else:
+    print('accuracy unavailable')
+```
+
+**Expected printed output**
+
+```text
+review rate: 0.50
+label coverage: 0.50
+accuracy on known labels: 0.67
+```
+
+`None` represents unknown outcome rather than class 0. The review denominator includes all cases; the accuracy denominator includes only known outcomes. If every label is `None`, the metric is explicitly unavailable rather than zero or NaN. Replace a missing label when it matures and recompute coverage and accuracy.
+
+A synthetic monitoring window separates missing/unmatured labels from observed negatives. The review rate can be calculated for all decisions, whereas observed accuracy is computed only for mature known labels. The reported accuracy may not represent all tickets; low coverage prevents confident conclusions. The score shift itself is only an alert for investigation, not sufficient grounds for automatic retraining. If alert conditions persist, investigate feature pipelines, changed policies, label availability and affected cohorts. Retrain only after identifying a valid updated target and split strategy, then revalidate and deploy safely. Rollback or route to the baseline when predefined service or safety limits are exceeded.
+
+## 8. Practice and complete solutions
+
+### Exercise A — Derive a policy under unequal costs
+
+**Task.** Missing a positive costs 8, unnecessary review costs 2, correct actions cost zero. For $p=0.25$, choose the action.
+
+**Hint.** Compare both conditional expected costs, not the probability alone.
+
+**Solution.** Threshold $2/(2+8)=0.2$. Reviewing costs $2(1-0.25)=1.5$ and not reviewing costs $8(0.25)=2$. Review has lower expected cost by 0.5 units under the stated assumptions.
+
+### Exercise B — Data leakage and target definition
+
+**Task.** Predict 30-day subscription cancellation at renewal time. A feature table includes cancellation timestamp and total charges during the following month. Why are these problematic, and how should data be split?
+
+**Solution.** Both features include information unavailable at renewal and may directly reveal the label. Define a prediction timestamp at renewal, join only data timestamped no later than that point, define cancellation within the following 30 days and include only rows with a mature label. Use chronological development and test windows; if deployment concerns unseen accounts, respect group boundaries as well. Ensure validation windows do not leak future target windows into training.
+
+### Exercise C — Coding, capacity and policy debugging
+
+**Task.** Three cases have probabilities 0.6, 0.4, 0.2, costs 1 and 5, and capacity for only two reviews. Apply the capacity policy. Write a native-Python sorting expression.
+
+**Hint.** Benefit of reviewing equals avoided cost minus review cost, $6p-1$.
+
+**Solution.** Benefits are $2.6,1.4,0.2$. All are positive but capacity permits two: select cases 0 and 1. The expression `sorted(range(3), key=lambda i: 6*[.6,.4,.2][i]-1, reverse=True)[:2]` returns `[0, 1]`. With arbitrary probabilities, first filter indices with positive benefit, then sort and take the capacity. This derivation assumes independent additive costs and equal review effort; don't blindly use it for time-varying service requirements.
+
+### Exercise D — Diagnose an operational alert
+
+**Task.** Median predicted urgency rises from 0.1 to 0.4 after a new ticket form launches. True urgency labels mature after 24 hours. Should the team retrain immediately?
+
+**Solution.** No conclusion about actual error is justified yet. Compare feature schemas, text lengths, category and missingness frequencies, score changes by form version, and train-serving parity. Check workload and safe fallback limits immediately. Once mature labels arrive, evaluate probability quality and cost on representative cohorts, with coverage estimates. If the form produces invalid inputs or workload exceeds safe limits, use the predefined rollback/fallback policy; if the relationship has changed, design and independently evaluate an update. Document the investigation rather than assuming every drift alert implies retraining.
+
+## 9. Interview and revision
+
+- What makes an ML problem well framed? Prediction unit, timing, target, admissible features, decisions, baseline, evaluation population and costs must be explicit.
+- Why bundle the preprocessing? A changed feature transform changes the model's effective function even if its coefficients are unchanged.
+- Why monitor both drift and outcomes? Drift is a proxy signal; outcome metrics directly measure observed performance but may arrive late or selectively.
+- What is the difference between a probability score and a policy? The score estimates uncertainty; the policy maps it to action using costs, capacity and constraints.
+- What makes retraining unsafe? Unreviewed targets, leakage, feedback loops, changed populations, lack of independent validation, or no rollback.
+
+**Revision:** define the decision first, then data and evaluation. A trained model is one lifecycle component. The engineering goal is a reliable, reproducible, monitored decision system with documented assumptions and fallbacks.
+
+## Further reading
+
+- [Google: Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
+- [scikit-learn: Probability calibration](https://scikit-learn.org/stable/modules/calibration.html)
+- [scikit-learn: Decision threshold tuning](https://scikit-learn.org/stable/modules/classification_threshold.html)
+- [NIST AI Risk Management Framework](https://www.nist.gov/itl/ai-risk-management-framework) — broader risk governance.
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `ml-foundations-ml-lifecycle-and-problem-framing-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Compare the two conditional expected costs. Alerting is preferable when false-positive cost times one minus q is less than missed-event cost times q. Expand and collect the q terms to obtain false-positive cost less than q times the sum of costs. Divide by the positive sum to obtain the threshold. This is a decision-theoretic derivation, not a fitted threshold guarantee when q is miscalibrated or capacity is constrained.
 
 ### Guided mathematical steps
@@ -65,15 +327,21 @@ $$q>c_{\mathrm{FP}}/(c_{\mathrm{FP}}+c_{\mathrm{FN}})=1/6$$
 
 $$q=0.2\Longrightarrow C_{\mathrm{alert}}=0.8<1=C_{\mathrm{quiet}}$$
 
-## Solved numerical example
+### Solved numerical example
+
 If a false alert costs 1 and a missed event costs 5, threshold is $1/6$. At event probability 0.2, alert cost is 0.8 and no-alert cost is 1, so alerting has lower expected cost. A default threshold of 0.5 would choose differently and is not justified by these costs.
 
 ### Guided teaching lab
 
 False alert cost one and missed event cost five give probability threshold one-sixth. At probability 0.2, expected alert cost 0.8 is below no-alert cost one, so alert. At probabilities [0.1,0.2,0.8], the decisions are [False,True,True]. A default 0.5 threshold disagrees at 0.2.
 
-## Python implementation from scratch
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+### Assumptions
+
+The threshold derivation assumes calibrated conditional probabilities, constant error costs, zero correct-decision costs and unconstrained independent decisions. Capacity or fairness constraints can change the optimization problem.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -88,29 +356,6 @@ np.testing.assert_array_equal(alert, alert_cost < no_alert_cost)
 np.testing.assert_allclose([alert_cost[1], no_alert_cost[1]], [.8, 1.])
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `q`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `(false_positive, false_negative)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `threshold`. This expression uses `divide` on `false_positive` and `false_positive + false_negative`; grouping and shapes determine the mathematical operation.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `alert`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 6: Require the stated exact elementwise values and shape; this is a behavioral check.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `alert_cost`. This expression uses `multiply` on `1 - q` and `false_positive`; grouping and shapes determine the mathematical operation.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `no_alert_cost`. This expression uses `multiply` on `q` and `false_negative`; grouping and shapes determine the mathematical operation.
-- Line 9: Require the stated exact elementwise values and shape; this is a behavioral check.
-- Line 10: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The NumPy scratch block makes the objective or update explicit. Check shapes before reducing across observations, preserve a separate feature axis, and compare a small hand-computed result before using a larger dataset. Vectorization is an implementation technique, not a different learning principle.
-
-## Professional library implementation
-The professional example uses the bundled, measured Iris dataset with fixed choices and no network download. It checks an implementation property rather than promising a predictive score. Dataset availability and deterministic computation do not establish representativeness or causal validity.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -124,80 +369,3 @@ actions = q > 1/6
 assert actions.shape == (len(te),)
 assert np.all((q >= 0) & (q <= 1))
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.datasets import load_iris` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from sklearn.linear_model import LogisticRegression` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Execute `from sklearn.model_selection import train_test_split` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `(X, y)`. Call `load_iris` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `(tr, te)`. Call `train_test_split` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `model`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `q`. Select the indicated key/index/slice; label, position and view/copy semantics follow the source object's API.
-- Line 9: Evaluate the right-hand side and assign it to the shown name(s) `actions`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 10: Check the independently stated condition `actions.shape == (len(te),)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 11: Check the independently stated condition `np.all((q >= 0) & (q <= 1))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The toy costs are explicitly hypothetical and produce the stated actions. The library demonstrates applying that rule to real fitted probabilities, but does not certify calibration or the relevance of those hypothetical costs to flowers.
-
-## Visualization
-Draw a lifecycle loop: decision specification → data audit → development → frozen evaluation → deployment → outcome monitoring → reviewed update. Draw a separate arrow from probabilities to actions with costs written on the arrow.
-
-## Practical implications
-Record a task card before training: target, timestamps, unit of analysis, evaluation population and action costs. Version the data and artifact; define rollback and review thresholds. A retraining trigger should initiate evaluation, not bypass it.
-
-## Assumptions
-The threshold derivation assumes calibrated conditional probabilities, constant error costs, zero correct-decision costs and unconstrained independent decisions. Capacity or fairness constraints can change the optimization problem.
-
-## Advantages
-Framing exposes metric-action mismatch before expensive training. Applying a threshold costs $O(n)$ for n predictions; the important complexity is governance and reliable information flow across the lifecycle.
-
-## Limitations
-Costs can be uncertain or unequal across people and time. Logged outcomes can be changed by prior actions, complicating evaluation. A monitoring dashboard cannot by itself establish causal benefit.
-
-## Common mistakes
-Do not choose the target merely because a label column is available. Do not use information arriving after the decision. Do not call drift detection proof of performance loss or automatic retraining proof of recovery.
-
-### Guided teaching lab
-
-An uncalibrated score is not automatically a probability for expected-cost decisions. Feature drift alone does not measure outcome degradation. Costs and deployment population must match the actual action.
-
-## Comparison with alternatives
-Model selection chooses a predictor; policy selection chooses an action rule; a randomized impact study can evaluate consequences of using that rule. These are related but distinct evaluations.
-
-## Coding exercises
-Reverse the two error costs. Answer: threshold becomes $5/6$, favoring fewer alerts. Verify the expected-cost comparison at probability 0.8.
-
-### Guided teaching lab
-
-Reverse the costs. Hint 1: false positive becomes five and false negative one. Hint 2: compare costs at q=0.8. Worked solution: threshold five-sixths; alert cost (1-0.8)*5=1, no-alert cost 0.8, so do not alert. At exact equality state the tie policy; the example’s strict comparison chooses no alert.
-
-## Mathematical exercises
-If both error costs are equal and correct decisions have zero cost, derive the threshold. Answer: one half. This familiar default is a special case, not a universal probability cutoff.
-
-## Quiz with answer explanations
-Does a lower training loss automatically imply a better operational policy?
-
-A: Yes
-
-B: No
-
-Answer: B. Actions, calibration, costs, constraints and deployment population also determine usefulness.
-
-## Real-world mini-project
-Write a complete task card for an Iris species alert as a teaching example, marking the costs as hypothetical. Specify independent evaluation, probability calibration checks and criteria for reviewing a model update.
-
-## Interview questions
-Why state prediction time? Answer: it determines valid feature availability and target horizon. Why separate drift and performance monitoring? Answer: distribution changes can be harmless, while label relationships can change without obvious input drift.
-
-## Revision summary
-Frame the decision first, derive a metric and action rule from it, preserve evaluation boundaries and treat deployment as a monitored learning process.
-
-## Further reading
-- [Scikit-learn user guide](https://scikit-learn.org/stable/user_guide.html)

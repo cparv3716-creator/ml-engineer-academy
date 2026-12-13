@@ -23,6 +23,10 @@ def build(root=ROOT, browser_path=None):
     staged = {r['lessonId']:r for r in load(staged_path)['lessons']} if staged_path.exists() else {}
     staged_runs_path = root / 'references/four-author-execution.json'
     staged_runs = {r['lessonId']:r for r in load(staged_runs_path)['lessons']} if staged_runs_path.exists() else {}
+    final_rows = root/'references/chatgpt3-acceptance.json'
+    if final_rows.exists():
+        staged.update({r['lessonId']:r for r in load(final_rows)['lessons']})
+        staged_runs.update({r['lessonId']:r for r in load(root/'references/chatgpt3-execution.json')['lessons']})
     evidence_file = root / 'quality-review-evidence.json'
     evidence = load(evidence_file) if evidence_file.exists() else {'reviews': []}
     reviews = evidence['reviews']

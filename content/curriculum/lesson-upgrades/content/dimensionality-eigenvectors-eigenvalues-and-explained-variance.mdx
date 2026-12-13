@@ -1,0 +1,382 @@
+---
+id: dimensionality-eigenvectors-eigenvalues-and-explained-variance
+title: "Eigenvectors, eigenvalues and explained variance"
+status: published
+---
+
+Required lesson IDs: `dimensionality-pca-covariance-matrix-and-principal-components`.
+
+# Eigenvectors, eigenvalues and explained variance
+
+## Why this matters
+
+PCA produces a list of component directions and associated variances. An engineer often needs to choose how many to keep and whether to whiten them. A 90% cumulative variance number is a geometric summary, not a confidence statement or accuracy score. Here we calculate the ratio, derive why it sums to one and inspect what whitening does to distances and numerical stability.
+
+## Learning objectives
+
+- Relate covariance eigenvalues to score variances and total variance.
+- Select component counts from cumulative training explained variance.
+- Derive whitening and its distance implications; handle zero and repeated eigenvalues.
+
+## Before you begin
+
+Know centered covariance PCA and orthonormal eigenvectors. Sample variance below uses denominator n-1 unless explicitly noted.
+
+## Directions, scores and variance budgets
+
+Let $Z$ be centered n-by-d training data, $C=Z^TZ/(n-1)$, and $Cw_j=\lambda_jw_j$ for unit eigenvectors $w_j$. Sort eigenvalues nonincreasingly. The score column $t_j=Zw_j$ has mean zero. An eigenvalue measures variance in that direction, in squared units of the representation. Negative values of non-negligible size in a purported covariance indicate a calculation or numerical problem; tiny negative values can arise by roundoff and require a documented tolerance.
+
+A cumulative curve answers how much training variance the first k components retain. A threshold such as 95% selects the smallest k whose cumulative fraction reaches it, if total variance is positive. That threshold is a modeling choice and can erase a low-variance target direction.
+
+For symmetric covariance, components are orthonormal and eigenvalues nonnegative up to numerical tolerance. Repeated eigenvalues allow different bases for the same subspace. Whitening rescales retained scores to unit training variance and changes their metric, amplifying small-variance directions.
+
+## Variance of scores and explained variance ratio
+
+Let $V=[w_1,\dots,w_d]$ be orthonormal, so $V^TV=I$. $\operatorname{tr}(C)$ is the sum of diagonal entries, the total sample feature variance.
+
+**Step 1.** Use the zero score mean and covariance definition.
+
+$$
+\operatorname{Var}(t_j)=\frac{(Zw_j)^T(Zw_j)}{n-1}=w_j^TCw_j
+$$
+
+**Step 2.** Use the eigen-equation and unit norm.
+
+$$
+w_j^TCw_j=w_j^T(\lambda_jw_j)=\lambda_j
+$$
+
+**Step 3.** Trace is invariant under orthogonal change of basis by the cyclic trace identity.
+
+$$
+C=V\operatorname{diag}(\lambda)V^T,\quad \operatorname{tr}(C)=\sum_{j=1}^d\lambda_j
+$$
+
+**Step 4.** Divide by total positive variance; R_k is cumulative.
+
+$$
+r_j=\frac{\lambda_j}{\sum_{a=1}^d\lambda_a},\qquad R_k=\sum_{j=1}^kr_j
+$$
+
+**Step 5.** The original diagonal example has eigenvectors along coordinate axes and variances 9 and 1.
+
+$$
+C=\begin{bmatrix}9&0\\0&1\end{bmatrix}\Longrightarrow r_1=9/10,\quad r_2=1/10
+$$
+
+At 90% exactly, k=1 is enough in this example; at 95%, k=2. Use the sum of all original variances, not the sum of retained eigenvalues, as denominator. If every training feature is constant, total variance is zero and fractions are mathematically undefined.
+
+## Whitening changes the geometry
+
+Let $T_k=ZW_k$ have score covariance $\Lambda_k=\operatorname{diag}(\lambda_1,\dots,\lambda_k)$, with all retained eigenvalues strictly positive. Define whitened scores $U=T_k\Lambda_k^{-1/2}$.
+
+**Step 1.** Orthogonal eigenvectors diagonalize covariance.
+
+$$
+\frac{T_k^TT_k}{n-1}=W_k^TCW_k=\Lambda_k
+$$
+
+**Step 2.** Rescale each score by its standard deviation; off-diagonal covariances remain zero.
+
+$$
+\frac{U^TU}{n-1}=\Lambda_k^{-1/2}\Lambda_k\Lambda_k^{-1/2}=I_k
+$$
+
+**Step 3.** Whitening changes Euclidean distances by weighting score differences inversely by variance.
+
+$$
+\lVert u_i-u_j\rVert^2=\sum_{a=1}^k\frac{(t_{ia}-t_{ja})^2}{\lambda_a}
+$$
+
+**Step 4.** With eigenvalues 9 and 1, the first score is divided by 3 and the second by 1.
+
+$$
+(3,1)\mapsto(3/3,1/1)=(1,1)
+$$
+
+Whitening is not independence except for special distributions such as multivariate Gaussian. Tiny retained eigenvalues can amplify measurement noise. Use a training-only truncation or an explicitly stated regularized whitening, and do not promise exact unit variance after regularization.
+
+## Native Python: variance budget and threshold selection
+
+Calculate component ratios using ordinary Python. Handle zero total variance with an explicit error.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+def budget(values,threshold):
+    if not 0 < threshold <= 1 or not values or any(v<0 for v in values) or sum(values)<=0:
+        raise ValueError("positive total variance and valid threshold required")
+    total=sum(values)
+    ordered=sorted(values,reverse=True)
+    ratios=[v/total for v in ordered]
+    running=0
+    for k,r in enumerate(ratios,1):
+        running+=r
+        if running >= threshold-1e-12:
+            return ratios,k
+    return ratios,len(values)
+
+for t in [.9,.95]:
+    ratios,k=budget([9,1],t)
+    print(f"threshold={t}: ratios={ratios}, k={k}")
+try:
+    budget([0,0],.95)
+except ValueError as e:
+    print(e)
+```
+
+**Expected printed output (locally verified):**
+
+```text
+threshold=0.9: ratios=[0.9, 0.1], k=1
+threshold=0.95: ratios=[0.9, 0.1], k=2
+positive total variance and valid threshold required
+```
+
+**Code walkthrough.**
+
+- Lines 1–12: Check the premise, sort variances, divide by total, and find the first cumulative value at or above the threshold. A small tolerance accounts for rounding near a boundary.
+- Lines 14–20: Use the diagonal example and demonstrate the mathematically undefined all-constant case.
+
+**Interpretation.** The component count increases only when the threshold crosses a cumulative boundary. The error prevents dividing by zero.
+
+**Common errors.** Do not renormalize retained eigenvalues and call them original explained variance. Near-zero negative eigensolver artifacts need a separate justified tolerance rather than silently accepting any negative variance.
+
+**Try it.** Add eigenvalue 10 and recalculate the ratio of the original eigenvalue 9.
+
+## NumPy: whiten and compare pairwise distance
+
+Construct a centered four-row matrix with diagonal sample covariance 9,1; calculate its whitened sample covariance and a distance change.
+
+**Runtime:** Python with `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+X=np.array([[3.,1.],[3.,-1.],[-3.,1.],[-3.,-1.]])*np.sqrt(3/4)
+C=X.T@X/(len(X)-1)
+values,V=np.linalg.eigh(C)
+order=np.argsort(values)[::-1]
+values,V=values[order],V[:,order]
+T=X@V
+U=T/np.sqrt(values)
+print("Covariance:",C.round(6).tolist())
+print("Whitened covariance:",np.cov(U,rowvar=False).round(6).tolist())
+
+d0=np.linalg.norm(T[0]-T[2])
+d1=np.linalg.norm(U[0]-U[2])
+print(f"Pair distance before: {d0:.6f}, after: {d1:.6f}")
+np.testing.assert_allclose(np.cov(U,rowvar=False),np.eye(2),atol=1e-12)
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Covariance: [[9.0, -0.0], [-0.0, 1.0]]
+Whitened covariance: [[1.0, -0.0], [-0.0, 1.0]]
+Pair distance before: 5.196152, after: 1.732051
+```
+
+**Code walkthrough.**
+
+- Lines 1–10: Scale the symmetric four points to make sample variances exactly 9 and 1. Eigh orders eigenvalues; reorder descending, project and divide by their square roots.
+- Lines 12–15: Measure the same pair in raw and whitened score space; test the identity with a tolerance.
+
+**Interpretation.** Whitening gives covariance identity and reduces the distance along the high-variance direction by a factor of three. Orientation sign changes do not affect distances or covariance magnitudes.
+
+**Common errors.** Do not divide by zero when a direction has zero variance. The covariance calculation must use ddof=1 to match the eigenvalues used here.
+
+**Try it.** Shrink the second coordinate toward zero and inspect amplification; choose a truncation threshold rather than dividing by an arbitrarily small variance.
+
+## Professional library: cumulative training variance and held-out reconstruction
+
+Fit full PCA and whitened two-component PCA on training Iris rows. Draw cumulative variance and held-out reconstruction in original units for each component count.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.decomposition import PCA
+from sklearn.model_selection import train_test_split
+X,y=load_iris(return_X_y=True)
+tr,va=train_test_split(np.arange(len(y)),stratify=y,random_state=7,test_size=.3)
+A,B=X[tr],X[va]
+model=PCA().fit(A)
+ratios=model.explained_variance_ratio_
+errors=[]
+for k in range(1,A.shape[1]+1):
+    p=PCA(n_components=k).fit(A)
+    R=p.inverse_transform(p.transform(B))
+    errors.append(np.mean((R-B)**2))
+wh=PCA(n_components=2,whiten=True).fit(A)
+print("Whitened train variances:",wh.transform(A).var(axis=0,ddof=1).round(6).tolist())
+print("Cumulative variance:",np.cumsum(ratios).round(4).tolist())
+np.testing.assert_allclose(wh.transform(A).var(axis=0,ddof=1),[1.,1.],atol=1e-10)
+
+k=np.arange(1,len(ratios)+1)
+fig,axs=plt.subplots(1,2,figsize=(9,3.7))
+axs[0].plot(k,np.cumsum(ratios),"o-")
+axs[0].axhline(.95,linestyle="--",color="gray")
+axs[0].set(xlabel="Components",ylabel="Cumulative fraction",xticks=k,ylim=(0,1.05))
+axs[1].plot(k,errors,"o-")
+axs[1].set(xlabel="Components",ylabel="Development MSE (cm²)",xticks=k)
+fig.suptitle("Training variance versus held-out reconstruction")
+fig.tight_layout()
+plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Whitened train variances: [1.0, 1.0]
+Cumulative variance: [0.9279, 0.9771, 0.9949, 1.0]
+```
+
+**Code walkthrough.**
+
+- Lines 1–19: Use fixed training rows, fit the full PCA for ratios, fit each candidate on training, and evaluate reconstruction on development rows. Whitened training variance is checked, not asserted on held-out scores.
+- Lines 21–30: Separate dimensionless training fractions from development error measured in original squared centimeters; do not compare vertical scales directly.
+
+**Interpretation.** The curve approaches one by four components. Full reconstruction is exact up to numerical error, whereas fewer components discard information. Whitening is assessed on the same data used to fit the scale, so held-out variances need not equal one.
+
+**Common errors.** Do not interpret a variance threshold as proof of generalization. Do not whiten a degenerate direction.
+
+**Try it.** Repeat on training-standardized features and invert the scaler for original-unit reconstruction; compare the retained fractions.
+
+## Engineering application and model limitations
+
+An ML engineer may choose PCA dimensions by a development resource/accuracy trade-off rather than a fixed variance threshold alone. Whitening can improve conditioning for some solvers but can amplify tiny directions; inspect eigenvalue scale and held-out behavior. For a mini-project compare raw and whitened PCA inside the same downstream classifier folds; report variance fractions, held-out reconstruction, class metrics and nearest-neighbor changes. Repeated-eigenvalue cases call for comparing subspaces rather than signs or individual loadings.
+
+## Assumptions to keep visible
+
+Covariance must be symmetric and total variance positive for fractions. Whitening requires retained nonzero eigenvalues.
+
+## Practice: problems and hints
+
+### Exercise 1: Eigenvalues are (5,3,2,0). How many components achieve at least 85%?
+
+**Hint:** Compute cumulative fractions in descending order.
+
+### Exercise 2: Two equal eigenvalues are both 4. Two implementations report different first eigenvectors. Is one necessarily wrong?
+
+**Hint:** Consider a rotation within the repeated eigenspace.
+
+### Exercise 3: A score difference is (2,1) with eigenvalues (4,0.01). Compare squared distances before and after whitening.
+
+**Hint:** Use the inverse-variance weights.
+
+### Exercise 4: Add a third eigenvalue equal to 10.
+
+**Hint:** Recompute the denominator.
+
+### Exercise 5: Are individual eigenvectors unique under a repeated eigenvalue?
+
+**Hint:** Rotate inside its eigenspace.
+
+## Complete worked solutions
+
+### Solution 1
+
+Total is 10; cumulative values are 0.5, 0.8, 1.0, 1.0. Three components are required; the zero direction adds no variance and must not be whitened.
+
+### Solution 2
+
+No. Every unit vector in that eigenspace has variance 4. Compare projectors onto the whole repeated eigenspace or reconstruction, not individual directions. If you retain only part of a repeated eigenspace, the chosen subspace itself may differ.
+
+### Solution 3
+
+Raw squared distance is $2^2+1^2=5$. Whitened squared distance is $2^2/4+1^2/0.01=1+100=101$. The small-variance coordinate dominates afterward; if it is measurement noise, whitening can hurt neighbor geometry.
+
+### Solution 4
+
+The original 9 now explains 9/20 rather than 9/10; fractions are relative to the complete feature representation.
+
+### Solution 5
+
+No; an orthonormal basis may change while the invariant subspace and its total variance remain the same.
+
+## Knowledge checks
+
+**What is the denominator in an explained variance ratio?**
+
+- A. Variance of retained components only
+- B. Sum of all covariance eigenvalues
+- C. Number of rows
+
+**Answer:** B. The denominator is total original training variance, not just the truncated budget.
+
+**Does whitening imply independent coordinates for any distribution?**
+
+- A. Yes
+- B. No; it guarantees zero covariance under its assumptions
+- C. Only if there are exactly two components
+
+**Answer:** B. Uncorrelated variables may remain nonlinearly dependent.
+
+**What happens if all covariance eigenvalues are zero?**
+
+- A. Ratios are all one
+- B. The fraction is undefined
+- C. Whitening makes them one without issue
+
+**Answer:** B. Zero total variance makes ratio division undefined, and whitening cannot divide by zero eigenvalues.
+
+## Interview preparation
+
+**Interview:** Why do eigenvalues sum to total variance? Trace invariance. Why does whitening divide by sqrt(lambda) rather than lambda? Variance scales by the square of the multiplier. Why can high explained variance be misleading? It is a geometric criterion and ignores labels.
+
+## Revision notes
+
+Sort eigenvalues; normalize by total; select k on allowed data; whiten only positive, trustworthy directions. Distinguish training statistics from held-out ones.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/decomposition.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `dimensionality-eigenvectors-eigenvalues-and-explained-variance-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Use $Cw_j=\lambda_jw_j$ and unit norm to get $w_j^TCw_j=\lambda_j$.
+
+2. Trace invariance gives total variance equal to the eigenvalue sum.
+
+3. Divide each eigenvalue by that total to obtain fractions summing to one when total variance is positive.
+
+4. Dividing scores by square root lambda gives variance one; zero or tiny eigenvalues require an explicit discard or stabilization policy.
+
+### Solved numerical example
+
+Covariance diag(9,1) gives component variances 9 and 1, fractions 0.9 and 0.1. Whitening divides the first score by 3 and the second by 1. A 90 percent fraction is not 90 percent correct predictions.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+C = np.diag([9.,1.])
+values = np.linalg.eigvalsh(C)[::-1]
+ratio = values/values.sum()
+np.testing.assert_allclose(ratio, [.9,.1])
+np.testing.assert_allclose(values.sum(), np.trace(C))
+np.testing.assert_allclose(np.sqrt(values), [3.,1.])
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.decomposition import PCA
+X = load_iris().data
+model = PCA(n_components=2, whiten=True).fit(X[:100])
+scores = model.transform(X[:100])
+np.testing.assert_allclose(scores.var(axis=0, ddof=1), np.ones(2), atol=1e-10)
+assert model.explained_variance_ratio_.sum() <= 1+1e-12
+```

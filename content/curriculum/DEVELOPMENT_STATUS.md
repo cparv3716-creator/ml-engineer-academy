@@ -331,3 +331,39 @@ The browser regression tests were updated to use actual sidecar titles/ranges, a
 The all-285 tracker distinguishes 259 source/code/sidecar-verified lessons, 222 specialist integrations and seven browser-tested lessons from independent review: independent teaching/mathematical approval remains pending. Optional native/GPU/service examples are not certified; a monitoring-specific experiment is still a frontend capability gap. ChatGPT 3's 63 sources and all backend infrastructure remain untouched. No push, merge or deployment.
 
 The opt-in generic importer isolation fixture also passed separately against the explicit local RepoDigest (one additional test); the original digest guard was preserved. Whitespace review retained 47 warnings from exact original code/output spacing and raw command logs, with zero unexpected prose issues. All seven final production regression tests pass.
+
+
+## Final ChatGPT 3 integration milestone 1 — 2026-12-10
+
+Located and hash-verified the final 63-lesson ZIP in Downloads, preserving a byte-identical inbox copy. Exact ownership is 23 Mathematics / 13 ML Foundations / 8 Dimensionality / 19 Supervised lessons; all 63 IDs, canonical paths and matching sidecars were checked. The accepted 222 lesson sources and their ledgers remain untouched. Commit 69fc6e4 remains the branch ancestor; 0d95597 remains preserved on the separate DSA frontend branch, which is not merged or modified here.
+
+Prepared external candidates retaining earlier worked reasoning, objectives and regression programs. Added a strict adapter for the author's snake_case execution evidence, preserving expected and actual values separately. Repaired one malformed MAE cases-row delimiter without changing its subgradient interval. All 63 candidates now pass static MDX/display-mode KaTeX and the actual frontend sidecar contract. The isolated 347-check core replay is in progress; four explicitly qualified optional examples remain outside that core at this checkpoint.
+
+In progress: source-bound final-author receipt migration, publication of only the remaining 26 entries after execution acceptance, full tests/build and fresh browser evidence. The historical four-author snapshots will remain immutable; final-author authorization is recorded separately. No frontend/backend source or root configuration changes.
+
+
+## Final ChatGPT 3 integration milestone 2 — 2026-12-10
+
+Applied the reviewed 206-file final-author transaction. Exactly 26 statuses changed; all 285 entries are now published with zero planned/draft entries. The existing 222 author lesson/sidecar bytes and historical receipt records are preserved. Canonical validation passes: 18 tracks / 54 modules / 285 unique IDs; 592 exercises, 301 quiz questions, and 1,582 registered core blocks. Strict compilation passes all 285 MDX lessons and 1,649 sidecar math steps. No lesson source is missing.
+
+Final author CPU replay: 348 exact-output core checks across all 63 lessons, including 127 retained regression fixtures. The dynamic math import was replaced by explicit expm1 and replayed; the MAE interval delimiters were repaired in source and sidecar. Three optional examples remain qualified: two UMAP framework demonstrations and one retained CLT demonstration without a registered exact-output baseline. None is claimed as independently executed. Historical four-author optional/runtime boundaries remain unchanged.
+
+In progress: complete curriculum suite with pinned Docker fixture, frontend checks/unit tests, production build and representative browser acceptance. No frontend/backend/root configuration changes. The final report will be committed separately after acceptance.
+
+
+## Final ChatGPT 3 integration milestone 3 — final acceptance checks
+
+All 166 curriculum tests pass, including the pinned Docker fixture; 444 frontend unit/component tests pass with one optional HTTP-simulation skip. Typecheck/lint and production build pass; 322 pages are generated. Both test suites contained an old assumption that the live catalog always has a planned lesson. That coverage now uses isolated catalog/filesystem fixtures, preserving rejection/path/publication checks while the live catalog correctly has zero planned entries. Original failed attempts are retained in logs.
+
+A production mobile preflight across every new author-03 lesson found three wide tables: distribution families, regression/classification/clustering comparisons and self-supervised objectives. Only those tables were rearranged vertically; their full original header/cell matrices are retained in provenance. Code bytes/fence order remain unchanged. All 18 affected core checks were replayed, source-bound receipts refreshed, and an external amendment journal recorded the change. The fresh preflight passes all 63 lessons at 390px with no page overflow.
+
+All seven production interaction regression tests pass, including real Python editing/reset/isolation/sharing/stdin/stop, package outputs, DuckDB SQL, native-code rejection, supported teaching controls, theme/layout and authored assessments. Representative viewport/theme acceptance is completing in independent browser contexts; completed identical-source sessions are reused explicitly, never inferred. Final report and report-only commit remain pending that last check.
+
+
+## Final ChatGPT 3 integration milestone 4 — 2026-12-13
+
+Acceptance complete: 285 published lessons, zero planned/draft/missing files, no duplicate IDs or broken prerequisites. All 44 source-bound representative sessions pass across 11 lessons in desktop/mobile and light/dark themes, with zero captured console errors. Dark desktop/mobile walkthrough screenshots were visually inspected; full independent teaching approval remains pending. Initial parallel Python package-load failures were retained and cleared by serial retries. All 63 imported lessons separately pass production mobile layout checks at 390px.
+
+Completed tests: 166 curriculum tests, 444 frontend tests (one optional HTTP-simulation skip), TypeScript, ESLint, production build (322 pages), strict MDX (285 lessons), strict sidecar KaTeX (1,649 steps), seven production interaction regression tests. Fresh Docker replay passed 348 final-author core examples; 1,234 earlier core receipts remain source-bound and unchanged. Three final-author optional examples remain uncertified. No frontend/backend infrastructure changes, push, main merge or deployment.
+
+Integration requirements: coordinator review and release approval remain external. Recovery journals support amendment-first, initial-transaction-second rollback. All 285 lesson IDs are tracked separately from optional examples, project/assessment publication and independent peer review. The final report is committed separately from the tested content.

@@ -4,15 +4,15 @@ from staged_content_guard import verify
 from lesson_upgrade_tools import fences
 
 
-def validate(root=ROOT):
-    if not (root/'references/four-author-staging.json').exists(): return None
+def validate(root=ROOT, *, prefix="four-author", expected_count=222):
+    if not (root/f'references/{prefix}-staging.json').exists(): return None
     verify(root)
-    acceptance=load(root/'references/four-author-acceptance.json')['lessons']
-    receipts=load(root/'references/four-author-execution.json')
+    acceptance=load(root/f'references/{prefix}-acceptance.json')['lessons']
+    receipts=load(root/f'references/{prefix}-execution.json')
     runs={r['lessonId']:r for r in receipts['lessons']}
-    bank=load(root/'quizzes/four-author-examples.json')
-    website={r['lessonId']:r for r in load(root/'references/four-author-website-contract.json')}
-    require(len(acceptance)==len(runs)==len(website)==222,'isolated receipt coverage')
+    bank=load(root/f'quizzes/{prefix}-examples.json')
+    website={r['lessonId']:r for r in load(root/f'references/{prefix}-website-contract.json')}
+    require(len(acceptance)==len(runs)==len(website)==expected_count,'isolated receipt coverage')
     checked=0
     for row in acceptance:
         lid=row['lessonId'];run=runs[lid];front=website[lid]
@@ -33,6 +33,6 @@ def validate(root=ROOT):
         require({i for i,(lang,code) in enumerate(parsed) if lang.startswith('python ')}=={e['fenceIndex'] for e in optional},'optional execution boundary drift')
         for e in optional:
             require(e['independentlyExecuted'] is False and digest(parsed[e['fenceIndex']][1].encode())==e['codeSha256'],'optional code qualification drift')
-    return {'lessons':222,'isolatedCoreExamples':checked,'optionalExecutionClaimed':False}
+    return {'lessons':expected_count,'isolatedCoreExamples':checked,'optionalExecutionClaimed':False}
 
 if __name__=='__main__':print(validate())

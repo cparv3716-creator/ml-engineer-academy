@@ -1,63 +1,911 @@
 ---
 id: supervised-simple-linear-regression
-title: "Simple linear regression: derive, fit and diagnose"
+title: "Simple Linear Regression"
 status: published
 ---
 
-# Simple linear regression: derive, fit and diagnose
-
-## Introduction
-Linear regression fits a straight-line relationship between one numeric feature and a numeric target. We derive least squares, solve a tiny example by hand and compare closed-form fitting with gradient descent. A perfect fit on three teaching points is a calculation check, not evidence of predictive quality.
-
-## Learning objectives
-- `linear-regression-apply`: derive intercept and slope, compute both gradients, and verify equivalent fitted predictions across implementations.
-- State the assumptions needed for fitting versus statistical inference and evaluate on held-out data.
-
-## Prerequisites
 Required lesson IDs: `mathematics-partial-derivatives-and-chain-rule`, `mathematics-dot-products-and-matrix-multiplication`, `eda-data-leakage`.
 
-Functions, arithmetic means, NumPy arrays and derivatives. Read `mathematics-limits-and-derivatives`. The matrix formulation is explained here; later linear-algebra lessons deepen numerical rank and SVD.
+# Simple Linear Regression
 
-## Why the concept exists
-Rules such as “every extra unit adds the same expected amount” provide a simple baseline. Fitting their coefficients from data gives an interpretable starting point before more flexible models. A baseline reveals whether complexity is helping.
+## 1. Why fit a straight line?
 
-## Real-world motivation
-Predicting energy usage from a temperature measurement can guide planning, but weather, building size and season can confound a one-feature model. Start with a transparent relationship, inspect residuals and expand the model only when justified.
+Suppose a building operator wants to estimate tomorrow's electricity usage from forecast outdoor temperature. A simple rule might say that an extra degree of temperature increases predicted usage by a fixed amount. But how much? Where should the prediction start? And how can we tell whether the rule works on future days?
 
-## Intuitive explanation
-A slope tilts the line; an intercept moves it vertically. Each point leaves a vertical residual between its observed value and the line. Least squares chooses the line whose squared vertical gaps have the smallest average.
+Simple linear regression learns two numbers from historical pairs of observations: a slope and an intercept. It is often the first numerical prediction model worth trying. It is transparent enough to inspect by hand, fast to fit, and introduces the objective functions, gradients, matrix operations, numerical stability and evaluation practices used by much more sophisticated ML systems.
 
-### Guided teaching lab
+A building's usage might actually depend on occupancy, heating and cooling systems, time of year and other factors. A one-feature model deliberately ignores much of that complexity. It is a baseline, not a claim that temperature causes a fixed change in every building. We will separate three questions: did we solve the optimization problem correctly, does the fitted model predict well on new data, and what scientific interpretation (if any) is warranted?
 
-A line has a tilt and a vertical shift. Each observed point contributes a vertical error. Squaring makes signs unable to cancel; averaging gives the stated MSE scale. Three perfectly aligned points test arithmetic, not real forecasting skill.
+### Learning objectives
 
-## Detailed theory
-Squaring makes positive and negative residuals contribute positively and penalizes large errors strongly. It yields a smooth convex objective for a linear model. It is not universally optimal: absolute error is less sensitive to extreme residuals. Under independent zero-mean Gaussian errors with constant variance, minimizing squared error is also maximum likelihood for the regression coefficients.
+After this lesson, you should be able to:
 
-Ordinary least squares can be fit without assuming Gaussian errors. Normality becomes relevant to particular finite-sample inferential statements. Reliable uncertainty statements also require attention to dependence, heteroscedasticity, sampling and model specification. Prediction alone still requires representative validation.
+- Interpret slope, intercept, predictions and residuals with their units.
+- Calculate mean squared error and derive the two least-squares coefficients and gradients.
+- Explain why the objective is convex, when a unique optimum exists and what a rank-deficient design means.
+- Fit the same model using native Python, NumPy least squares and scikit-learn; compare closed form and iterative optimization.
+- Check a gradient using finite differences, diagnose residual patterns and evaluate a baseline without leakage.
+- Explain limitations involving outliers, extrapolation, causality and uncertainty.
 
-### Guided teaching lab
+**Prerequisites.** Arithmetic means, basic functions, partial derivatives, the chain rule, dot products and matrix multiplication. You should also understand the need to hold out data that was not used in model fitting. We will review the specific mathematics as it is needed.
 
-Set both partial derivatives to zero. The intercept equation forces the fitted line through the pair of sample means. Substituting that intercept into the slope equation leaves a centered cross-product divided by centered feature energy. A constant feature has zero centered energy, so the separate slope is not identified.
+## 2. Anatomy of a prediction
 
-## Mathematical formulation
-For observations $(x_i,y_i)$, predict $\hat y_i=wx_i+b$. Minimize
+Let $n$ be the number of paired observations. For $i=1,\ldots,n$, $x_i$ is one numerical feature, $y_i$ is its observed numerical target, and $\hat y_i$ is the fitted prediction. A hat marks an estimate rather than an observed quantity. The model is
 
-$$J(w,b)=\frac1n\sum_{i=1}^{n}(y_i-wx_i-b)^2.$$
+$$
+\hat y_i=wx_i+b.
+$$
 
-Its gradients are
+Here $w$ is the slope and $b$ is the intercept. If $x$ is measured in degrees and $y$ in kWh, $w$ is measured in kWh per degree and $b$ in kWh. The same $w$ and $b$ are used for every row. The slope determines the change in prediction per unit of feature; the intercept is the predicted value at zero, which may be outside the useful input range. Although this is called linear regression, a line with a nonzero intercept is technically an affine function of $x$. It is linear in the two unknown coefficients when the intercept is represented as a coefficient on a constant input of one.
 
-$$\frac{\partial J}{\partial w}=\frac2n\sum_i(wx_i+b-y_i)x_i,\qquad
-\frac{\partial J}{\partial b}=\frac2n\sum_i(wx_i+b-y_i).$$
+For example, if $w=3$ and $b=20$, then
 
-When feature variance is positive, the solution is
+$$
+\hat y(10)=3(10)+20=50.
+$$
 
-$$w=\frac{\sum_i(x_i-\bar x)(y_i-\bar y)}{\sum_i(x_i-\bar x)^2},\qquad b=\bar y-w\bar x.$$
+$$
+\hat y(11)=3(11)+20=53.
+$$
 
-## Explanation of every symbol
-$n>0$ is the observation count; $i$ indexes observations; $x_i$ is the feature; $y_i$ is the observed target; $\hat y_i$ is its prediction. $w$ is slope, $b$ intercept and $J$ mean squared error. $\bar x$ and $\bar y$ are sample means. Partial derivatives vary one parameter while holding the other fixed. $\eta$ below is a positive learning rate.
+The predicted difference is $53-50=3$ kWh. A slope of zero makes a constant predictor; a negative slope gives a decreasing fitted line.
 
-## Step-by-step derivation
+If the observed target at $x=10$ is 54, the residual is
+
+$$
+e=y-\hat y=54-50=4.
+$$
+
+A positive residual means the model underpredicted. We will use $e_i=y_i-\hat y_i$ for the observed-minus-predicted residual, and $r_i=-e_i=\hat y_i-y_i$ where it simplifies differentiation. Squaring gives the same result either way. Do not confuse a residual, which we compute from data, with a population error term we cannot observe directly.
+
+```text
+Observed y       * (x, observed value)
+                 |  residual e = observed - predicted
+                 o (x, predicted value)
+               /   fitted line
+             /
+-----------+------------------ feature x
+```
+
+Unlike a perpendicular distance to the line, the vertical residual measures error in the quantity we actually want to predict. The feature is treated as given in ordinary least squares (OLS).
+
+## 3. Choose the objective, not just a line
+
+A candidate line produces $n$ residuals. Adding the signed residuals is not a useful error score: large positive and negative errors can cancel. The sum of squared errors (SSE) and mean squared error (MSE) avoid this cancellation:
+
+$$
+\mathrm{SSE}(w,b)=\sum_{i=1}^n (y_i-wx_i-b)^2,
+$$
+
+$$
+J(w,b)=\frac{1}{n}\mathrm{SSE}(w,b)=\frac{1}{n}\sum_{i=1}^n r_i^2.
+$$
+
+We require $n>0$. For a fixed dataset, dividing by the positive constant $n$ changes the scale of the objective but not the minimizing coefficients. Some texts use half the MSE, removing a factor of two from the gradient. Keep the loss definition and its derivative consistent.
+
+### Worked nonperfect fit
+
+Consider the three observations $x=(1,2,3)$ and $y=(2,2,5)$. Try $w=1,b=1$ first. Then
+
+| Feature | Target | Prediction | Residual | Squared residual |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 2 | 2 | 0 | 0 |
+| 2 | 2 | 3 | -1 | 1 |
+| 3 | 5 | 4 | 1 | 1 |
+
+The residual sum is zero, but the errors are not all zero. The MSE is
+
+$$
+J(1,1)=\frac{0+1+1}{3}=\frac23\approx0.6667.
+$$
+
+Compare with $w=1.5,b=0$. The predicted values are $(1.5,3,4.5)$ and the residuals are $(0.5,-1,0.5)$. Thus
+
+$$
+J(1.5,0)=\frac{0.25+1+0.25}{3}=0.5.
+$$
+
+The second line fits the observations better under MSE. Shortly we will prove that it is the global OLS minimizer, not merely better than our first guess. A perfect fit is not required for OLS.
+
+For a target measured in kWh, MSE has units of squared kWh. Root mean squared error (RMSE) has target units; mean absolute error (MAE) also has target units:
+
+$$
+\mathrm{RMSE}=\sqrt{J(w,b)},\qquad \mathrm{MAE}=\frac1n\sum_i |e_i|.
+$$
+
+Squaring amplifies large errors: doubling an error quadruples its contribution to SSE. Absolute loss may be more appropriate when large errors should not dominate as strongly. The choice of objective must follow the prediction problem, not a belief that MSE is always best.
+
+## 4. Derive the OLS coefficients from first principles
+
+### 4.1 Differentiate each residual
+
+Recall $r_i=wx_i+b-y_i$. The feature and label are fixed while optimizing. Holding $b$ fixed gives
+
+$$
+\frac{\partial r_i}{\partial w}=x_i.
+$$
+
+Holding $w$ fixed gives
+
+$$
+\frac{\partial r_i}{\partial b}=1.
+$$
+
+By the chain rule, the derivative of the square is the derivative of the outer square times the derivative of the inner residual:
+
+$$
+\frac{\partial r_i^2}{\partial w}=2r_i\frac{\partial r_i}{\partial w}=2r_ix_i.
+$$
+
+$$
+\frac{\partial r_i^2}{\partial b}=2r_i\frac{\partial r_i}{\partial b}=2r_i.
+$$
+
+Differentiation commutes with the finite sum; $1/n$ is a constant. Therefore
+
+$$
+\boxed{\frac{\partial J}{\partial w}=\frac2n\sum_i (wx_i+b-y_i)x_i.}
+$$
+
+$$
+\boxed{\frac{\partial J}{\partial b}=\frac2n\sum_i (wx_i+b-y_i).}
+$$
+
+These are the two sensitivities of the same objective. The slope gradient weights each prediction error by its feature value. The intercept gradient sums prediction errors with equal weight because changing the intercept moves every prediction by the same amount.
+
+### 4.2 Set the intercept derivative to zero
+
+Define sample means $\bar x=\sum_i x_i/n$ and $\bar y=\sum_i y_i/n$. Any unconstrained differentiable minimum must have zero derivatives, so
+
+$$
+0=\frac2n\sum_i (wx_i+b-y_i).
+$$
+
+Multiply by $n/2$ (nonzero), then distribute the sum:
+
+$$
+0=w\sum_i x_i+nb-\sum_i y_i.
+$$
+
+Substitute $\sum_i x_i=n\bar x$ and $\sum_i y_i=n\bar y$:
+
+$$
+0=nw\bar x+nb-n\bar y.
+$$
+
+Divide by $n$ and isolate $b$:
+
+$$
+\boxed{b=\bar y-w\bar x.}
+$$
+
+The fitted line passes through the point $(\bar x,\bar y)$, called the centroid of these observations. This is a property of unweighted OLS with a free intercept, not a universal property of arbitrary regression methods.
+
+### 4.3 Substitute into the slope derivative
+
+Let $u_i=x_i-\bar x$ and $v_i=y_i-\bar y$ denote centered feature and target values. By the definition of a mean, $\sum_i u_i=\sum_i v_i=0$. Substituting the intercept into the residual gives
+
+$$
+r_i=wx_i+\bar y-w\bar x-y_i
+$$
+
+$$
+=w(x_i-\bar x)-(y_i-\bar y)
+$$
+
+$$
+=wu_i-v_i.
+$$
+
+The slope stationarity condition is
+
+$$
+0=\sum_i r_ix_i=\sum_i(wu_i-v_i)(u_i+\bar x).
+$$
+
+Expand into four terms:
+
+$$
+0=w\sum_i u_i^2-\sum_i u_iv_i+w\bar x\sum_i u_i-\bar x\sum_i v_i.
+$$
+
+The last two terms vanish because centered values sum to zero. Therefore
+
+$$
+w\sum_i u_i^2=\sum_i u_iv_i.
+$$
+
+If the feature is not constant, $S_{xx}=\sum_i u_i^2>0$; each summand is nonnegative and at least one is positive. Dividing by it yields
+
+$$
+\boxed{w=\frac{S_{xy}}{S_{xx}}=\frac{\sum_i(x_i-\bar x)(y_i-\bar y)}{\sum_i(x_i-\bar x)^2}.}
+$$
+
+$$
+\boxed{b=\bar y-w\bar x.}
+$$
+
+$S_{xy}$ is the sum of centered cross-products. If covariance and variance are computed using the same normalizing factor (both $1/n$ or both $1/(n-1)$ with $n>1$), their ratio equals the slope. The units are feature times target divided by squared feature: target per feature, as required.
+
+### 4.4 Why this stationary point really is a global minimum
+
+An algebraic proof makes uniqueness explicit. For any trial slope $w$, express the residual as
+
+$$
+r_i=wu_i-v_i+c,\qquad c=w\bar x+b-\bar y.
+$$
+
+Expanding and summing squared residuals gives
+
+$$
+nJ=\sum_i(wu_i-v_i)^2+2c\sum_i(wu_i-v_i)+nc^2.
+$$
+
+The middle term vanishes by centering. The term $nc^2$ is nonnegative and minimized at $c=0$, equivalent to the intercept equation above. Define $S_{yy}=\sum_i v_i^2$. The remaining loss is
+
+$$
+nJ=S_{xx}w^2-2S_{xy}w+S_{yy}.
+$$
+
+Complete the square using $S_{xx}>0$:
+
+$$
+nJ=S_{xx}\left(w-\frac{S_{xy}}{S_{xx}}\right)^2+S_{yy}-\frac{S_{xy}^2}{S_{xx}}.
+$$
+
+The last two terms do not depend on $w$. The squared term is minimized uniquely at the derived slope. This proves global optimality rather than relying on a plot or the zero-gradient condition alone. If every feature equals a constant $c_0$, then $S_{xx}=0$ and predictions depend only on the combination $wc_0+b$. The fitted mean is identifiable but the slope and intercept separately are not; for every choice of slope there is an intercept that gives the same best constant prediction.
+
+## 5. Compute the coefficients by hand and in native Python
+
+### 5.1 Perfect teaching example
+
+For the original three-point teaching example $x=(1,2,3)$ and $y=(2,3,4)$:
+
+$$
+\bar x=\frac{1+2+3}{3}=2,\qquad \bar y=\frac{2+3+4}{3}=3.
+$$
+
+| $i$ | $x_i$ | $y_i$ | $u_i$ | $v_i$ | $u_i^2$ | $u_iv_i$ |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 2 | -1 | -1 | 1 | 1 |
+| 2 | 2 | 3 | 0 | 0 | 0 | 0 |
+| 3 | 3 | 4 | 1 | 1 | 1 | 1 |
+| Total | 6 | 9 | 0 | 0 | 2 | 2 |
+
+$$
+w=2/2=1,
+$$
+
+$$
+b=3-1(2)=1.
+$$
+
+Predictions are $(2,3,4)$, residuals are $(0,0,0)$, and $J=0$. The result is a useful calculation check. Predicting 5 at $x=4$ extrapolates past the feature range of the training data, so it is not proof of accuracy at 4.
+
+### 5.2 From scratch with native Python
+
+**Purpose and requirements.** Native Python, lists of finite numerical values and standard-library math only. Fit a line using centered sums, first to the perfect example and then to noisy data.
+
+```python
+from math import isfinite
+
+def fit_line(x, y):
+    if len(x) != len(y) or not x:
+        raise ValueError('Need nonempty paired observations')
+    if not all(isfinite(v) for v in x + y):
+        raise ValueError('Inputs must be finite')
+    mx, my = sum(x)/len(x), sum(y)/len(y)
+    u = [v-mx for v in x]
+    v = [t-my for t in y]
+    sxx = sum(a*a for a in u)
+    if sxx == 0:
+        raise ValueError('Constant feature: slope not identified')
+    sxy = sum(a*b for a, b in zip(u, v))
+    w = sxy/sxx
+    return w, my-w*mx
+
+x = [1., 2., 3.]
+for y in [[2., 3., 4.], [2., 2., 5.]]:
+    w, b = fit_line(x, y)
+    pred = [w*t+b for t in x]
+    e = [t-p for t, p in zip(y, pred)]
+    mse = sum(v*v for v in e)/len(e)
+    print(f'w={w:.2f}, b={b:.2f}, predictions={pred}')
+    print(f'MSE={mse:.3f}, sum of residuals={sum(e):.3f}')
+```
+
+**Expected printed output**
+
+```text
+w=1.00, b=1.00, predictions=[2.0, 3.0, 4.0]
+MSE=0.000, sum of residuals=0.000
+w=1.50, b=0.00, predictions=[1.5, 3.0, 4.5]
+MSE=0.500, sum of residuals=0.000
+```
+
+The input checks reject unpaired and nonfinite data; centering avoids the unnecessary subtraction of large raw second moments. `sxx` measures variation in the feature; `sxy` accumulates centered cross-products. The function returns slope first and intercept second. The prediction loop implements the affine function, and the final two lines calculate training MSE and residual sum. This is a small teaching implementation for lists with ordinary finite magnitudes, not a fully overflow-safe production solver. Try `x = [2., 2., 2.]`: a clear error is raised because slope is not identifiable. For nearly constant features inspect conditioning rather than relying only on an exact-zero test.
+
+The second dataset shows that residuals need not vanish at the optimum. With an intercept their sum is zero up to roundoff, and the dot product of residuals with the training feature is also zero. Both are stationarity checks for the fitting problem, not validation of the model's ability to predict unseen examples.
+
+## 6. Geometry and numerical linear algebra
+
+Rather than writing the line separately for each row, represent all predictions using a design matrix $A$, coefficient column vector $\theta$, and target vector $y$:
+
+$$
+A=\begin{bmatrix}1&x_1\\1&x_2\\\vdots&\vdots\\1&x_n\end{bmatrix},\qquad \theta=\begin{bmatrix}b\\w\end{bmatrix},\qquad y=\begin{bmatrix}y_1\\y_2\\\vdots\\y_n\end{bmatrix}.
+$$
+
+$A$ has shape $n\times2$, $\theta$ has shape $2\times1$, and $A\theta$ has shape $n\times1$. We choose intercept first here, unlike the scalar notation $J(w,b)$; keep the order explicit when interpreting arrays.
+
+The objective is
+
+$$
+J(\theta)=\frac1n\|A\theta-y\|_2^2=\frac1n(A\theta-y)^T(A\theta-y).
+$$
+
+Here the superscript $T$ means transpose and the squared Euclidean norm sums squared components. For each component $j$ of $\theta$, the derivative is a dot product of column $j$ of $A$ with the residual vector, multiplied by $2/n$. Stacking them gives
+
+$$
+\nabla J(\theta)=\frac2n A^T(A\theta-y).
+$$
+
+Set this $2\times1$ gradient to the zero vector and divide by $2/n$:
+
+$$
+A^T(A\theta-y)=0.
+$$
+
+Distribute multiplication:
+
+$$
+\boxed{A^TA\theta=A^Ty.}
+$$
+
+These are the normal equations. Geometrically, the predicted vector lies in the column space of $A$, and the residual is perpendicular to every design column. For full column rank, $A^TA$ is invertible, so the symbolic solution is $(A^TA)^{-1}A^Ty$. This is a mathematical identity, not a recommendation to calculate an inverse in production code.
+
+### 6.1 Hessian and convexity
+
+Differentiate the gradient again. $A$ and $y$ are fixed, so the derivative of $A^TA\theta$ is $A^TA$ and the derivative of $A^Ty$ is zero:
+
+$$
+H=\nabla^2J=\frac2n A^TA.
+$$
+
+$H$ is a $2\times2$ symmetric matrix. For any parameter displacement $z\in\mathbb R^2$,
+
+$$
+z^THz=\frac2n z^TA^TAz=\frac2n (Az)^T(Az)=\frac2n\|Az\|_2^2\geq 0.
+$$
+
+Thus the Hessian is positive semidefinite everywhere and the objective is convex. When the design columns are independent, $Az\ne0$ for nonzero $z$, so the Hessian is positive definite and the objective is strictly convex. A one-feature design with a column of ones is full column rank exactly when the feature is nonconstant. The algebraic proof in Section 4 and this matrix proof reach the same conclusion by different routes.
+
+If a feature is nearly constant or a many-feature design contains nearly dependent columns, numerical rank and conditioning matter. Forming $A^TA$ can amplify the condition number: for full column rank, the largest and smallest singular values of $A$ are $\sigma_{\max}>0$ and $\sigma_{\min}>0$. The singular values of $A^TA$ are their squares, so
+
+$$
+\kappa_2(A^TA)=\frac{\sigma_{\max}^2}{\sigma_{\min}^2}=\kappa_2(A)^2.
+$$
+
+Prefer a stable least-squares solver based on QR or SVD rather than explicitly inverting normal equations. Rank-deficient solvers may return a minimum-norm solution; that does not make the individual coefficients uniquely determined by the data.
+
+### 6.2 NumPy implementation with a gradient check
+
+**Purpose and requirements.** Optional NumPy. Create an intercept-first design, solve least squares, and verify the gradient numerically away from the optimum.
+
+```python
+import numpy as np
+x = np.array([1., 2., 3.])
+y = np.array([2., 3., 4.])
+A = np.column_stack([np.ones_like(x), x])
+theta, _, rank, _ = np.linalg.lstsq(A, y, rcond=None)
+print(f'Rank: {rank}, intercept={theta[0]:.3f}, slope={theta[1]:.3f}')
+print('Predictions:', np.round(A @ theta, 3).tolist())
+
+def loss(t):
+    return np.mean((A @ t-y)**2)
+
+def gradient(t):
+    return 2*A.T @ (A @ t-y)/len(y)
+
+t = np.array([.3, -.2])
+h = 1e-5
+numeric = np.array([(loss(t+h*d)-loss(t-h*d))/(2*h) for d in np.eye(2)])
+print('Analytic:', np.round(gradient(t), 3).tolist())
+print('Numeric: ', np.round(numeric, 3).tolist())
+print('Agreement:', np.allclose(numeric, gradient(t), atol=1e-7))
+H = 2*A.T @ A/len(y)
+print('Hessian eigenvalues:', np.round(np.linalg.eigvalsh(H), 4).tolist())
+```
+
+**Expected printed output**
+
+```text
+Rank: 2, intercept=1.000, slope=1.000
+Predictions: [2.0, 3.0, 4.0]
+Analytic: [-6.2, -14.0]
+Numeric:  [-6.2, -14.0]
+Agreement: True
+Hessian eigenvalues: [0.2404, 11.0929]
+```
+
+`column_stack` combines the constant and feature columns; `lstsq` returns the solution and estimated numerical rank, among other outputs. Here `theta[0]` is intercept and `theta[1]` slope. `A @ t` is matrix-vector multiplication and `A.T @ (...)` accumulates each coefficient gradient. The rows of `np.eye(2)` supply the two coordinate directions. The Hessian is symmetric, so `eigvalsh` gives real eigenvalues without needing eigenvectors. Try changing the feature to `[2., 2., 2.]`; rank drops to one, but fitted predictions can still be found. Avoid broadcasting a column-shaped target against a one-dimensional prediction, which can silently create an n-by-n residual array.
+
+A central finite difference uses a small positive $h$ to estimate each partial derivative:
+
+$$
+\frac{\partial J}{\partial \theta_j}\approx\frac{J(\theta+h e_j)-J(\theta-h e_j)}{2h},
+$$
+
+where $e_j$ is the unit vector with one in component $j$ and zeros elsewhere. It is an independent numerical sanity check on the analytic formula, subject to truncation and floating-point error. A very large $h$ can be inaccurate on nonquadratic objectives; an extremely tiny $h$ can cause subtractive cancellation. Agreement at one point does not prove correctness for every possible input. The code uses a point away from the optimum so the check does not accidentally compare two near-zero quantities.
+
+## 7. Gradient descent: learn the coefficients iteratively
+
+Many ML models do not have a convenient closed-form solution. The same regression objective provides a simple laboratory for gradient descent. Let $\eta>0$ be the learning rate, and $w_t,b_t$ the coefficients before update $t$. Compute both gradients at the old coefficients and update simultaneously:
+
+$$
+w_{t+1}=w_t-\eta\frac{\partial J}{\partial w}(w_t,b_t),
+$$
+
+$$
+b_{t+1}=b_t-\eta\frac{\partial J}{\partial b}(w_t,b_t).
+$$
+
+For $x=(1,2,3)$, $y=(2,3,4)$, start at $w_0=b_0=0$. Predictions are $(0,0,0)$, so the prediction-minus-target errors are $(-2,-3,-4)$. The initial loss is
+
+$$
+J(0,0)=\frac{4+9+16}{3}=\frac{29}{3}\approx9.6667.
+$$
+
+The slope gradient is
+
+$$
+g_w=\frac23((-2)1+(-3)2+(-4)3)=\frac23(-20)=-\frac{40}{3}.
+$$
+
+The intercept gradient is
+
+$$
+g_b=\frac23(-2-3-4)=-6.
+$$
+
+For $\eta=0.1$:
+
+$$
+w_1=0-0.1(-40/3)=4/3,
+$$
+
+$$
+b_1=0-0.1(-6)=0.6=3/5.
+$$
+
+Predictions after this step are $29/15$, $49/15$ and $69/15$, giving errors $-1/15$, $4/15$ and $9/15$. Thus
+
+$$
+J(w_1,b_1)=\frac{1+16+81}{3(225)}=\frac{98}{675}\approx0.1452.
+$$
+
+The first step reduces loss sharply but overshoots the optimal slope 1; the intercept is still too small. Subsequent steps correct both. Do not infer convergence from just one successful update.
+
+### 7.1 Native Python gradient updates
+
+**Purpose and requirements.** Native Python. Trace one simultaneous update, then compare a longer iteration run to the closed-form answer.
+
+```python
+x, y = [1., 2., 3.], [2., 3., 4.]
+
+def step(w, b, rate):
+    r = [w*a+b-t for a, t in zip(x, y)]
+    dw = 2*sum(a*d for a, d in zip(x, r))/len(x)
+    db = 2*sum(r)/len(x)
+    return w-rate*dw, b-rate*db
+
+def mse(w, b):
+    return sum((w*a+b-t)**2 for a, t in zip(x, y))/len(x)
+
+w, b = 0., 0.
+w, b = step(w, b, .1)
+print(f'First step: w={w:.6f}, b={b:.6f}, MSE={mse(w,b):.6f}')
+w, b = 0., 0.
+for _ in range(5000):
+    w, b = step(w, b, .05)
+print(f'After 5000: w={w:.6f}, b={b:.6f}, MSE={mse(w,b):.6f}')
+```
+
+**Expected printed output**
+
+```text
+First step: w=1.333333, b=0.600000, MSE=0.145185
+After 5000: w=1.000000, b=1.000000, MSE=0.000000
+```
+
+Each call constructs one residual list from the old slope and intercept, computes both partial derivatives from it, and returns the two new coefficients together. The first update uses rate 0.1 as in the hand derivation. The second loop resets the model and uses a fixed rate of 0.05. It has not tested generalization; a tiny training MSE simply verifies the optimization example. Try 10, 100 and 1000 iterations and compare the coefficients. In larger systems use loss/gradient convergence criteria and finite-value safeguards rather than an arbitrary fixed number of updates.
+
+### 7.2 Learning rate and conditioning
+
+Let $\theta^*$ be the unique minimizer of the full-rank quadratic objective. Subtract the zero gradient at $\theta^*$ from the gradient at $\theta_t$:
+
+$$
+\nabla J(\theta_t)=H(\theta_t-\theta^*).
+$$
+
+Write $d_t=\theta_t-\theta^*$ for coefficient error and $I$ for the identity matrix. Subtract $\theta^*$ from the update:
+
+$$
+d_{t+1}=(I-\eta H)d_t.
+$$
+
+Along an eigenvector of the symmetric positive-definite $H$ with eigenvalue $\lambda>0$, the error component is multiplied by $1-\eta\lambda$. It decays when
+
+$$
+|1-\eta\lambda|<1,
+$$
+
+$$
+0<\eta<2/\lambda.
+$$
+
+Every component decays for $0<\eta<2/\lambda_{\max}(H)$, where $\lambda_{\max}$ is the largest eigenvalue. For the three-point example the eigenvalues are approximately 0.2404 and 11.0929. The upper stability limit is about 0.1803. A rate of 0.05 is safe for this exact quadratic; 0.25 is not. These numbers are specific to the objective scaling and features used here. Other datasets require a different learning rate. Centering and scaling features often reduce ill-conditioning and make gradient descent faster; fit transforms using training data only, and convert coefficients back to original units when interpretation requires it.
+
+### 7.3 Visualize the line, residuals, loss landscape and gradient path
+
+**Purpose and requirements.** Optional NumPy and Matplotlib. Show vertical residuals for noisy targets and the actual gradient trajectory on the separate perfect-fit objective.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+x = np.array([1., 2., 3.])
+y_noisy = np.array([2., 2., 5.])
+y = x+1
+fig, ax = plt.subplots(1, 2, figsize=(10, 4))
+line_x = np.linspace(.8, 3.2, 100)
+ax[0].scatter(x, y_noisy, label='Observed')
+ax[0].plot(line_x, 1.5*line_x, label='OLS: 1.5x')
+ax[0].vlines(x, y_noisy, 1.5*x, colors='gray', linestyles='dashed')
+ax[0].set(xlabel='Feature x', ylabel='Target y', title='Vertical residuals')
+ax[0].legend()
+W, B = np.meshgrid(np.linspace(-.4, 1.8, 150), np.linspace(-.4, 1.8, 150))
+J = np.mean((W[..., None]*x+B[..., None]-y)**2, axis=-1)
+cs = ax[1].contour(W, B, J, levels=[.02, .1, .5, 1, 2, 5, 10])
+ax[1].clabel(cs, fontsize=8)
+w, b = 0., 0.
+path = [(w, b)]
+for _ in range(60):
+    r = w*x+b-y
+    w, b = w-.05*2*np.mean(r*x), b-.05*2*np.mean(r)
+    path.append((w, b))
+path = np.array(path)
+ax[1].plot(path[:, 0], path[:, 1], 'o-', markersize=2, label='60 steps')
+ax[1].scatter([1], [1], marker='*', s=90, label='Optimum')
+ax[1].set(xlabel='Slope w', ylabel='Intercept b', title='MSE contours: perfect data')
+ax[1].legend(loc='lower right')
+fig.tight_layout()
+print('Plotted residuals:', (y_noisy-1.5*x).tolist())
+print('Contour optimum: (1, 1)')
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Plotted residuals: [0.5, -1.0, 0.5]
+Contour optimum: (1, 1)
+```
+
+The first subplot draws each observed target, fitted line and vertical residual. `meshgrid` creates arrays of candidate slopes and intercepts; `[..., None]` adds a final observation axis so we can evaluate each candidate on all three rows. Averaging only along that last axis gives the loss surface. Contours join equal-loss coefficient pairs. The right panel records the simultaneous updates as coordinate pairs and marks the known optimum. Change the learning rate in the loop; if the path leaves the grid, expand the contour ranges rather than claiming the missing steps vanished.
+
+The left panel illustrates vertical gaps on a nonperfect three-point fit. The right panel shows contours of the perfect-fit problem in coefficient space. These axes describe different spaces: the feature-target plot shows predictions; the contour plot shows possible parameter values and their losses. The gradient path is drawn using the actual update rule, not an invented trajectory.
+
+### 7.4 Interactive experiments
+
+In the registered linear-regression experiment, the data are $(0,1),(1,2.5),(2,5),(3,6.2),(4,9),(5,10.5)$. Set slope 1 and intercept 0; the displayed MSE should be about 12.957. Then set slope 2 and intercept 1; compute the errors $0,0.5,0,0.8,0,0.5$ (prediction minus observed), square them, and divide their sum by 6 to get 0.190. The experiment lets you move the line manually; it is not automatic fitting. Search nearby values and compare to the exact solution you can compute using the earlier code.
+
+The gradient-descent experiment is a separate one-dimensional model, $L(w)=(w-2)^2$. Its control A maps to learning rate $(A+4.1)/20$ and B gives the initial weight. For A=-2.1 and B=0, $\eta=0.1$ and the first update is $0-0.1(2(0-2))=0.4$. Compare the plotted 25-step path with A=-3.9, a smaller rate of 0.01. This is not the two-parameter regression objective: it isolates the mechanism of descending a quadratic.
+
+## 8. From optimization to statistics: what is assumed?
+
+The sample optimization problem can be solved with finite data and a nonconstant feature, without a Gaussian distribution assumption. A population model introduces additional assumptions, often written
+
+$$
+Y=w_\star X+b_\star+\varepsilon.
+$$
+
+Capital letters $X,Y$ denote random feature and target values, $w_\star,b_\star$ denote population coefficients, and $\varepsilon$ is the unobserved random error. If the conditional mean of the error given the feature is zero, then $\mathbb E[Y\mid X=x]=w_\star x+b_\star$. That statement may be false if relevant omitted factors are associated with the feature, the relationship is nonlinear, or measurements are biased.
+
+### 8.1 Gaussian likelihood leads to least squares
+
+For illustration suppose conditional errors are independent Gaussian variables with mean zero and the same positive variance $\sigma^2$. Conditional on observed features, the target density for row $i$ is
+
+$$
+p(y_i\mid x_i,w,b,\sigma^2)=\frac{1}{\sqrt{2\pi\sigma^2}}\exp\left(-\frac{(y_i-wx_i-b)^2}{2\sigma^2}\right).
+$$
+
+Independence allows multiplication of the conditional densities. Taking natural logs turns the product into a sum, and the log of an exponential returns its exponent:
+
+$$
+\ell(w,b,\sigma^2)=-\frac n2\log(2\pi\sigma^2)-\frac{1}{2\sigma^2}\sum_i (y_i-wx_i-b)^2.
+$$
+
+For fixed $\sigma^2>0$, the first term is constant in $w,b$ and the factor $1/(2\sigma^2)$ is positive. Maximizing the log-likelihood in the coefficients therefore minimizes SSE, exactly the OLS objective. If variance is also estimated, the coefficient solution is still OLS in the usual nondegenerate case; a perfect fit with freely shrinking variance creates a degenerate likelihood limit. This derivation motivates the loss, but normality is not a prerequisite to compute the fit.
+
+### 8.2 Distinguish fitting, prediction, inference and causality
+
+| Question | Relevant considerations |
+| --- | --- |
+| Can the sample coefficients be found uniquely? | Nonconstant feature, finite inputs, stable calculation. |
+| Do estimates identify the intended population conditional mean? | Sampling, specification, zero conditional-mean error. |
+| Do conventional uncertainty formulas apply? | Dependence, variance assumptions, specification, sample size and distributional assumptions for exact small-sample tests. |
+| Will the model generalize? | Representative held-out data, appropriate split, stable target and feature availability, drift. |
+| Does changing the feature cause a change in outcome? | A causal design or defensible identification assumptions beyond the fitted association. |
+
+Heteroscedasticity means the conditional error spread changes with feature values. OLS may still estimate a linear conditional mean under appropriate exogeneity assumptions, but conventional homoscedastic standard errors may be invalid. Correlated errors likewise affect uncertainty estimates. A residual plot is useful diagnostic evidence, not a proof of independence, normality or causal validity.
+
+## 9. Professional estimator and held-out evaluation
+
+### 9.1 Reproduce the hand solution with scikit-learn
+
+**Purpose and requirements.** Optional NumPy and scikit-learn. Fit the professional linear estimator on the three-point teaching dataset and reproduce the prediction at 4.
+
+```python
+import numpy as np
+from sklearn.linear_model import LinearRegression
+X = np.array([1., 2., 3.]).reshape(-1, 1)
+y = np.array([2., 3., 4.])
+model = LinearRegression().fit(X, y)
+print('Feature shape:', X.shape)
+print(f'Slope={model.coef_[0]:.3f}, intercept={model.intercept_:.3f}')
+print('At x=4:', np.round(model.predict([[4.]]), 3).tolist())
+```
+
+**Expected printed output**
+
+```text
+Feature shape: (3, 1)
+Slope=1.000, intercept=1.000
+At x=4: [5.0]
+```
+
+`reshape(-1, 1)` infers the observation count and sets one feature column. `fit` estimates coefficients; `coef_` and `intercept_` store the fitted results; `predict` uses the learned function on a new two-dimensional input. The prediction at 4 is extrapolation, not a test result. Modify `y` to `[2., 2., 5.]` and check that slope and intercept agree with Exercise B.
+
+The estimator expects a two-dimensional feature array, with rows as observations and columns as features. The numeric target is a one-dimensional array here. If you reshape three observations to `(1, 3)` instead of `(3, 1)`, the software interprets the result as one observation with three features. A shape that happens to be syntactically accepted can still represent the wrong data.
+
+### 9.2 Measured-data mini-project: disease progression dataset
+
+The bundled scikit-learn diabetes regression dataset has 442 observations with baseline clinical measurements and a quantitative disease progression outcome measured one year later. This is a small educational dataset; it is not appropriate to deploy this one-feature model for clinical decisions. We select BMI in its original scale (`scaled=False`) solely as a prespecified feature for the demonstration. Read the [dataset documentation](https://scikit-learn.org/stable/datasets/toy_dataset.html#diabetes-dataset) for units, provenance and limitations.
+
+Our task: estimate the numerical outcome from baseline BMI, compare to the mean of the training targets, and inspect errors on a reproducibly held-out sample. We use a single random train/holdout split for two predeclared fits, not for selecting new features or models. In a real study choose the split to respect time, related groups and deployment population; select transformations and models within training/validation data and use an untouched final test set afterward.
+
+**Purpose and requirements.** Optional NumPy, Matplotlib and scikit-learn. Use the library-bundled measured dataset without downloading external data. Evaluate a prespecified one-feature line against a training-mean baseline.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_diabetes
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+X, y = load_diabetes(return_X_y=True, scaled=False)
+x = X[:, 2:3]
+xt, xh, yt, yh = train_test_split(x, y, test_size=.25, random_state=19)
+model = LinearRegression().fit(xt, yt)
+p = model.predict(xh)
+base = np.full(yh.shape, yt.mean())
+print(f'Train={len(yt)}, holdout={len(yh)}')
+print(f'Slope={model.coef_[0]:.3f}, intercept={model.intercept_:.3f}')
+print(f'Train BMI range: {xt.min():.1f} to {xt.max():.1f}')
+print(f'Holdout BMI range: {xh.min():.1f} to {xh.max():.1f}')
+for name, pred in [('Mean baseline', base), ('OLS', p)]:
+    mae = mean_absolute_error(yh, pred)
+    rmse = np.sqrt(mean_squared_error(yh, pred))
+    print(f'{name}: MAE={mae:.2f}, RMSE={rmse:.2f}, R2={r2_score(yh,pred):.3f}')
+fig, ax = plt.subplots(1, 2, figsize=(10, 4))
+line = np.linspace(xt.min(), xt.max(), 100).reshape(-1, 1)
+ax[0].scatter(xt.ravel(), yt, s=12, alpha=.4, label='Train')
+ax[0].scatter(xh.ravel(), yh, s=15, alpha=.6, label='Holdout')
+ax[0].plot(line.ravel(), model.predict(line), color='black', label='Train fit')
+ax[0].set(xlabel='Baseline BMI', ylabel='Outcome score', title='Observed and fitted')
+ax[0].legend()
+ax[1].scatter(p, yh-p, s=16, alpha=.65)
+ax[1].axhline(0, color='black', linestyle='--')
+ax[1].set(xlabel='Predicted score', ylabel='Observed - predicted', title='Holdout residuals')
+fig.tight_layout()
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Train=331, holdout=111
+Slope=10.497, intercept=-125.661
+Train BMI range: 18.0 to 41.3
+Holdout BMI range: 18.6 to 42.2
+Mean baseline: MAE=64.92, RMSE=77.03, R2=-0.028
+OLS: MAE=53.23, RMSE=64.52, R2=0.279
+```
+
+The slice `X[:, 2:3]` retains a two-dimensional BMI column. Raw-scale input avoids using a transformation learned from all rows; the estimator sees only `xt, yt`. The baseline repeats the training mean, not the holdout mean. Both predictions are compared to the exact same held-out targets, and the plot line spans only the training feature range. Note that some holdout BMI values extend past the training maximum; the fitted predictions there are extrapolations. The residual plot uses held-out rows only. Compare alternative modeling choices on validation data, not by repeatedly selecting the best setting on this holdout.
+
+The intercept is a numerical line parameter; BMI zero is well outside training data, so it has no meaningful clinical interpretation. The slope describes association in this fit, not the causal effect of intervening on BMI. The error units are outcome-score units; they are not BMI units or percentages. A held-out $R^2$ may be negative, as for the training-mean predictor in this example, because the denominator compares to the mean of the *held-out* targets. That held-out mean is not used as our deployable baseline. For nonconstant held-out labels,
+
+$$
+R^2=1-\frac{\sum_i(y_i-\hat y_i)^2}{\sum_i(y_i-\bar y_{\mathrm{holdout}})^2}.
+$$
+
+The fitted one-feature line reduces MAE and RMSE in this split compared with the training-mean baseline, but its error remains substantial. A different split can give different results. A high or low $R^2$ alone does not establish the decision value of predictions. The residual plot may reveal changing spread or structure; inspection is exploratory and should lead to new prespecified evaluation rather than repeatedly tuning on this same holdout.
+
+## 10. Failure modes and model choices
+
+| Symptom | Likely question to ask | Action |
+| --- | --- | --- |
+| Zero feature variance | Are all feature values the same? | Use the mean as a baseline; diagnose feature construction. |
+| Numerical instability | Are features poorly scaled or nearly redundant? | Inspect rank/conditioning and use stable least squares; train-only scaling. |
+| U-shaped residuals | Is a straight line missing curvature? | Consider nonlinear representations and compare on validation data. |
+| Fan-shaped residuals | Does error spread vary with features? | Inspect conditional residuals, reconsider error model and uncertainty procedure. |
+| One very influential point | Is it a measurement problem, rare valid case or leverage point? | Investigate provenance; compare robust approaches without silently deleting data. |
+| Near-perfect train score and worse validation score | Are there leakage, distribution change or overfitting? | Check feature timing, split, preprocessing and baseline first. |
+| Unreasonable extrapolation | Are predictions outside the observed training support? | Document range, flag out-of-support cases and use a suitable fallback. |
+
+### 10.1 An explicit outlier calculation
+
+For $x=(0,1,2)$ and $y=(1,3,5)$ the slope is 2 and intercept 1. If the last target changes to 11, the new mean target is $(1+3+11)/3=5$. The feature mean remains 1, centered feature values are $(-1,0,1)$, and centered targets are $(-4,-2,6)$. The numerator is $4+0+6=10$ and denominator $1+0+1=2$, so the slope becomes 5 and the intercept $5-5(1)=0$. The fitted line changes everywhere. This example combines a large target residual with a point away from the feature mean; influence depends on both residual size and leverage. Do not remove such observations without a defensible data-quality or modeling reason.
+
+### 10.2 What to try next
+
+| Model | Why consider it? | Trade-off |
+| --- | --- | --- |
+| Mean baseline | No useful feature signal; reference point. | Cannot respond to feature changes. |
+| Simple OLS | Transparent association and fast fit. | Fixed straight-line form; large errors can dominate. |
+| Multiple linear regression | Several predictors can help. | Redundancy, interpretation and conditioning require care. |
+| Polynomial features | Capture curvature while remaining linear in coefficients. | Complexity and extrapolation risk. |
+| Ridge/Lasso | Penalize coefficients to control complexity or instability. | Hyperparameters require validation; introduce bias. |
+| Robust loss or trees | Alternative response to outliers or nonlinear patterns. | Different assumptions, decision behavior and interpretability. |
+
+## 11. Practice: solve before reading the answers
+
+### Exercise A — Interpret the line (conceptual and units)
+
+A service predicts processing time in seconds as $\hat y=0.2x+3$, with file size $x$ in MB. What does each coefficient mean, and what is the residual when a 10 MB file takes 7 seconds?
+
+**Hint:** prediction minus observation is the opposite sign of observed-minus-predicted residual.
+
+**Solution:** slope is 0.2 seconds per MB and intercept is 3 seconds at a hypothetical zero-size input. The prediction is $0.2(10)+3=5$ seconds. The observed-minus-predicted residual is $7-5=2$ seconds. The squared contribution is 4 seconds squared. The intercept is not necessarily an actual fixed overhead unless that interpretation is supported by the system.
+
+### Exercise B — Solve noisy least squares
+
+Use $x=(1,2,3)$, $y=(2,2,5)$. Derive the coefficients rather than guessing. Compute residuals and MSE.
+
+**Hint:** center first, then compute the cross-product numerator and square denominator.
+
+**Solution:** $\bar x=2,\bar y=3$. Centered values are $(-1,0,1)$ and $(-1,-1,2)$. Cross-products are $(1,0,2)$; squared feature deviations are $(1,0,1)$.
+
+$$
+S_{xy}=3,\qquad S_{xx}=2.
+$$
+
+$$
+w=3/2=1.5,\qquad b=3-1.5(2)=0.
+$$
+
+Predictions are $(1.5,3,4.5)$, observed-minus-predicted residuals $(0.5,-1,0.5)$, SSE 1.5, MSE 0.5, RMSE $\sqrt{0.5}\approx0.7071$, and MAE $(0.5+1+0.5)/3=2/3$. Residual sum is zero and weighted sum is $1(0.5)+2(-1)+3(0.5)=0$. Replace the labels in the tiny professional implementation with this vector; the result should agree up to roundoff.
+
+### Exercise C — Debug a gradient update
+
+A student computes $w\leftarrow w-\eta g_w$ and then evaluates $g_b$ using the new slope but old intercept. With our perfect three-point data and $\eta=0.1$ from zero coefficients, compute the incorrect intercept step and compare with the simultaneous update.
+
+**Hint:** the new slope is $4/3$. Recompute the intercept gradient using that slope if you want to reproduce the bug.
+
+**Solution:** the intended intercept gradient is -6, so the intended intercept is 0.6. With updated slope $4/3$ and old intercept zero, the prediction-minus-target errors are $(-2/3,-1/3,0)$. Their sum is -1; thus $g_b=-(2/3)$ and the incorrectly mixed update gives $b=1/15\approx0.0667$. This is not the declared simultaneous gradient step. Compute both gradients from the same old residual array before changing either coefficient. Sequential methods can be valid algorithms when designed as such, but do not confuse them with batch gradient descent.
+
+### Exercise D — Constant feature and rank deficiency
+
+All feature values equal 2; labels are $(1,3,5)$. Can you find a unique slope? What are two equally good coefficient pairs?
+
+**Hint:** predictions all equal $2w+b$.
+
+**Solution:** $\bar y=3$ and centered feature sum of squares is zero. The best fitted constant is 3, as follows from the zero intercept gradient. Every pair satisfying $2w+b=3$ is optimal, including $(w,b)=(0,3)$ and $(1,1)$. All give residuals $(-2,0,2)$ and MSE $8/3$. More observations with the same constant feature do not identify slope. The design rank is one, not two.
+
+### Exercise E — Coding challenge: check numerical rank and shape
+
+Fit a constant feature using a design matrix. Show the minimum-norm least-squares coefficients, compare predictions, and explain why a nonzero slope returned by a numerical solver is not evidence that the feature has predictive value.
+
+**Hint:** use `np.linalg.lstsq`; inspect the reported rank, not just coefficients.
+
+**Solution:**
+
+**Purpose and requirements.** Optional NumPy. Show identical predictions for three distinct coefficient choices with constant input.
+
+```python
+import numpy as np
+x = np.array([2., 2., 2.])
+y = np.array([1., 3., 5.])
+A = np.column_stack([np.ones_like(x), x])
+theta, _, rank, _ = np.linalg.lstsq(A, y, rcond=None)
+print('Rank:', rank)
+print('Intercept, slope:', np.round(theta, 3).tolist())
+for candidate in [theta, np.array([3., 0.]), np.array([1., 1.])]:
+    pred = A @ candidate
+    print(f'pred={np.round(pred, 3).tolist()}, MSE={np.mean((pred-y)**2):.3f}')
+```
+
+**Expected printed output**
+
+```text
+Rank: 1
+Intercept, slope: [0.6, 1.2]
+pred=[3.0, 3.0, 3.0], MSE=2.667
+pred=[3.0, 3.0, 3.0], MSE=2.667
+pred=[3.0, 3.0, 3.0], MSE=2.667
+```
+
+The two columns are linearly dependent; `lstsq` returns the minimum-norm coefficient vector. The candidates explicitly use intercept-first order. All predicted values and losses match despite very different slopes. A returned numerical coefficient is not the same as an identified slope. Replace the feature with `[1., 2., 3.]`: rank becomes two, so only the optimum minimizes the loss.
+
+The minimum-norm solution in intercept-first order is $b=0.6,w=1.2$. It satisfies $b+2w=3$. To see why it minimizes squared coefficient norm, substitute $b=3-2w$ into $b^2+w^2=9-12w+5w^2$. The derivative $-12+10w$ is zero at $w=1.2$, and the second derivative 10 is positive. The prediction is still the same constant. The slope is an artifact of the solver's choice among equivalent fits, not a learned association across different feature values.
+
+### Exercise F — Advanced: verify convexity and learning-rate stability
+
+For $x=(1,2,3)$ form $A$ with first column all ones and second column $x$. Derive the Hessian and its eigenvalues and decide whether $\eta=0.2$ guarantees convergence from every initialization.
+
+**Hint:** compute the four entries of $A^TA$; solve the quadratic characteristic equation.
+
+**Solution:** the column dot products are 3, 6, 6 and 14, so
+
+$$
+A^TA=\begin{bmatrix}3&6\\6&14\end{bmatrix},\qquad H=\begin{bmatrix}2&4\\4&28/3\end{bmatrix}.
+$$
+
+The trace is $34/3$; determinant is $56/3-16=8/3$. The characteristic equation is
+
+$$
+\lambda^2-\frac{34}{3}\lambda+\frac83=0.
+$$
+
+Multiply by 3 and apply the quadratic formula:
+
+$$
+3\lambda^2-34\lambda+8=0,
+$$
+
+$$
+\lambda=\frac{34\pm\sqrt{34^2-4(3)(8)}}6=\frac{34\pm\sqrt{1060}}6.
+$$
+
+Numerically the eigenvalues are 0.2404 and 11.0929; both are positive. The bound for all initializations is $0<\eta<2/11.0929\approx0.1803$. The proposed 0.2 is outside it, so a nonzero error component in the high-curvature direction grows in magnitude: $|1-0.2(11.0929)|\approx1.219>1$. Some special initializations can avoid that component, but the rate does not guarantee convergence from every starting point.
+
+### Exercise G — Real engineering review
+
+A colleague reports zero training MSE, then evaluates a model after selecting the best feature on the test set. They also scaled all rows before splitting. How should you repair the experiment?
+
+**Solution:** first define prediction timing and the admissible feature set. Freeze an untouched evaluation split using time or groups if required by deployment. Fit all data-dependent transforms only within training folds; use validation or cross-validation within development data for feature selection, hyperparameters and model choice. Fit the chosen pipeline on permitted development data and evaluate once on the untouched set. Compare with a training-target-mean baseline, report target-unit errors, residuals and subgroup behavior, and record limitations of sampling and extrapolation. If the original test data influenced feature selection, it is no longer an untouched final test set; obtain a new one if possible. Zero training MSE is not a deployment criterion.
+
+## 12. Interview and revision
+
+- Why square residuals? Cancellation is prevented; the objective is smooth and convex in linear coefficients, with large errors weighted strongly. Other losses may better match application needs.
+- Why does the fitted OLS line with intercept pass through sample means? The intercept derivative forces the residual sum to zero.
+- What if the input feature is constant? The slope is unidentifiable; only a combination of slope and intercept determines the constant fit.
+- Why not invert the normal equations in production? Forming the Gram matrix can square the condition number and hide rank issues; stable least-squares routines are preferable.
+- Is a Gaussian error distribution needed to calculate OLS? No. It justifies a particular likelihood model and, with other assumptions, certain exact inference procedures.
+- Is MSE the same as RMSE or MAE? No. RMSE is the square root of MSE, while MAE averages absolute errors. Their values, units and sensitivity to outliers differ.
+- How can a correct solution still be a bad ML model? A globally optimal fit for the training objective does not establish representative sampling, relevant features, reliable uncertainty or good future performance.
+
+**Revision:** remember the line $\hat y=wx+b$, the MSE objective, the two gradients, centered cross-product divided by centered squared feature deviation, and the intercept $\bar y-w\bar x$. Understand how to diagnose rank and residuals. Always evaluate the intended task with held-out data and a simple baseline. The mathematical and engineering checks answer distinct questions.
+
+## Further reading
+
+- [An Introduction to Statistical Learning](https://www.statlearning.com/) — linear regression chapter.
+- [scikit-learn: Ordinary Least Squares](https://scikit-learn.org/stable/modules/linear_model.html#ordinary-least-squares).
+- [NumPy: least-squares solver](https://numpy.org/doc/stable/reference/generated/numpy.linalg.lstsq.html).
+- [scikit-learn: common pitfalls and recommended practices](https://scikit-learn.org/stable/common_pitfalls.html).
+- [NIST Engineering Statistics Handbook: process modeling](https://www.itl.nist.gov/div898/handbook/pmd/pmd.htm).
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `linear-regression-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 Define $r_i=wx_i+b-y_i$. Squared error is unchanged by reversing residual sign. Differentiating $r_i^2$ by the chain rule gives $2r_ix_i$ with respect to $w$, and $2r_i$ with respect to $b$. Sum and divide by $n$ to obtain the gradients.
 
 Set the intercept gradient to zero: $\sum_i(wx_i+b-y_i)=0$. Thus $nw\bar x+nb-n\bar y=0$, or $b=\bar y-w\bar x$. Substitute into the slope condition. Each residual becomes $w(x_i-\bar x)-(y_i-\bar y)$. Since centered values sum to zero, the slope equation reduces to $w\sum_i(x_i-\bar x)^2=\sum_i(x_i-\bar x)(y_i-\bar y)$. Divide by the strictly positive denominator.
@@ -96,7 +944,8 @@ $$w\sum_i(x_i-\bar x)^2=\sum_i(x_i-\bar x)(y_i-\bar y)$$
 
 $$w=\frac{\sum_i(x_i-\bar x)(y_i-\bar y)}{\sum_i(x_i-\bar x)^2}$$
 
-## Solved numerical example
+### Solved numerical example
+
 Use $x=[1,2,3]$ and $y=[2,3,4]$. Means are 2 and 3. Centered feature values are -1,0,1, matching centered targets. The numerator is 2 and denominator 2, so $w=1$ and $b=1$. Predictions are 2,3,4 and MSE is zero.
 
 At $w=b=0$, slope gradient is $(2/3)(-2-6-12)=-40/3$ and intercept gradient is $(2/3)(-2-3-4)=-6$. With $\eta=0.1$, the first simultaneous update gives $w=4/3$ and $b=0.6$. This is an intermediate point, not the exact solution. A later update can change both parameters in different directions.
@@ -105,7 +954,14 @@ At $w=b=0$, slope gradient is $(2/3)(-2-6-12)=-40/3$ and intercept gradient is $
 
 For x=[1,2,3] and y=[2,3,4], means are two and three. Centered products are 1,0,1, sum two; centered feature squares are 1,0,1, also two. Slope=1 and intercept=1. At both parameters zero, MSE gradients are -40/3 and -6. The first eta=0.1 step reaches slope 4/3 and intercept 0.6, not the closed-form optimum.
 
-## Python implementation from scratch
+### Assumptions
+
+Identifying a unique simple-regression slope requires a nonconstant feature. The fit minimizes squared residuals for the provided observations. Interpreting coefficients causally needs additional identification assumptions. Classical inferential guarantees require stronger error and sampling conditions than merely obtaining an OLS fit.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
 ```python
 x, y = [1., 2., 3.], [2., 3., 4.]
 mx, my = sum(x)/len(x), sum(y)/len(y)
@@ -118,23 +974,6 @@ assert (w,b) == (1.,1.)
 assert [w*v+b for v in x] == y
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Evaluate the right-hand side and assign it to the shown name(s) `(x, y)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `(mx, my)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `denominator`. Add the selected values. Its axis or generator determines which observations contribute.
-- Line 4: Test `denominator == 0` and execute only its selected branch. The equality/boundary convention affects which cases enter this path.
-- Line 5: Raise `ValueError('slope is not identified for a constant feature')` to reject a violated contract; this is deliberate error behavior, not a numeric prediction.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `w`. This expression uses `divide` on `sum(((a - mx) * (b - my) for a, b in zip(x, y, strict=True)))` and `denominator`; grouping and shapes determine the mathematical operation.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `b`. This expression uses `subtract` on `my` and `w * mx`; grouping and shapes determine the mathematical operation.
-- Line 8: Check the independently stated condition `(w, b) == (1.0, 1.0)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 9: Check the independently stated condition `[w * v + b for v in x] == y`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
 ```python
 import numpy as np
 x = np.array([1.0, 2.0, 3.0])
@@ -157,32 +996,6 @@ numeric = np.array([(loss(start + h * np.eye(2)[j]) - loss(start - h * np.eye(2)
 np.testing.assert_allclose(numeric, 2 * a.T @ (a @ start - y) / len(y), rtol=1e-08)
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `x`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `y`. This expression uses `add` on `x` and `1`; grouping and shapes determine the mathematical operation.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `a`. Combine the supplied vectors into columns, retaining the same row correspondence.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `(theta, _, rank, _)`. Solve least squares using a numerical decomposition rather than explicitly inverting normal equations.
-- Line 6: Check the independently stated condition `rank == 2`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 8: Evaluate the right-hand side and assign it to the shown name(s) `v`. Allocate zeros with the specified shape; these initialize state rather than representing missing measurements.
-- Line 9: Visit `range(5000)` one item at a time, binding `_`. The indented body repeats; initialize accumulators outside when they must persist.
-- Line 10: Evaluate the right-hand side and assign it to the shown name(s) `gradient`. This expression uses `divide` on `2 * a.T @ (a @ v - y)` and `len(y)`; grouping and shapes determine the mathematical operation.
-- Line 11: Update `v` using `0.05 * gradient`. This augmented operation can mutate an array/object in place; other aliases may observe it.
-- Line 12: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 13: Evaluate the right-hand side and assign it to the shown name(s) `h`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 14: Evaluate the right-hand side and assign it to the shown name(s) `start`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 16: Define `loss(t)`. A call binds its arguments and executes the body. Referenced globals and captured closure state still follow Python name lookup; defining the function does not call it.
-- Line 17: Return `np.mean((a @ t - y) ** 2)` to the caller and stop this function call; later statements in this call do not run.
-- Line 18: Evaluate the right-hand side and assign it to the shown name(s) `numeric`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 19: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Professional library implementation
 ```python
 import numpy as np
 from sklearn.linear_model import LinearRegression
@@ -193,81 +1006,3 @@ np.testing.assert_allclose(model.coef_,[1.])
 np.testing.assert_allclose(model.intercept_,1.)
 np.testing.assert_allclose(model.predict([[4.]]),[5.])
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.linear_model import LinearRegression` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `x`. Change the axis layout while preserving element count; the new shape is part of the contract.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `y`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `model`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 7: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 8: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-Each block passes silently. Slope 1 means a one-unit feature increase changes the fitted target by one unit. Intercept 1 is the prediction at zero, which lies outside these training features and may lack a meaningful real-world interpretation. The value 5 at feature 4 is extrapolation from three perfectly aligned teaching points.
-
-## Visualization
-```text
-y
-4 |       ●
-3 |    ●       fitted line y=x+1
-2 | ●
-  +---------- x
-    1  2  3
-```
-On real data plot observed versus predicted values and residuals versus fitted values. A curve in residuals suggests missing structure; changing spread suggests nonconstant variance. Neither chart alone proves causality or model validity.
-
-## Practical implications
-Split before learning transformations. Use cross-validation for model selection and reserve a final test set. Report MAE or RMSE with target units; MSE has squared units. Compare against a mean-prediction baseline, inspect subgroup errors and avoid deploying solely because training loss is small.
-
-## Assumptions
-Identifying a unique simple-regression slope requires a nonconstant feature. The fit minimizes squared residuals for the provided observations. Interpreting coefficients causally needs additional identification assumptions. Classical inferential guarantees require stronger error and sampling conditions than merely obtaining an OLS fit.
-
-## Advantages
-Fast fitting, transparent coefficients and a convex objective make linear regression a useful baseline and a foundation for learning optimization.
-
-## Limitations
-Outliers can dominate squared loss. Collinearity destabilizes coefficients. A straight-line form can underfit nonlinear relationships. Extrapolation may fail even with a strong interpolation fit.
-
-## Common mistakes
-Do not compute an inverse just because a textbook writes one. Do not confuse correlation with causation. Do not update the intercept gradient using an already-updated slope in a supposedly simultaneous step. Do not infer generalization from the perfect teaching fit.
-
-### Guided teaching lab
-
-The regression lesson uses unhalved MEAN squared error. The reference backpropagation neuron uses a HALF-squared single-example loss. Their gradients therefore differ by explicit factors; matching code requires matching the objective, not memorizing a residual expression.
-
-## Comparison with alternatives
-Ridge penalizes squared coefficient size and helps unstable fits; Lasso can produce zeros. Polynomial features expand the representation while remaining linear in coefficients. Trees learn nonlinear partitions with different extrapolation behavior. Use validation to compare, with consistent preprocessing and metrics.
-
-## Coding exercises
-`linear-regression-coding` (intermediate): replace targets with [2,2,5]. Derive the hand solution and compare all three implementations. Answer: mean target is 3, cross-product numerator 3, denominator 2, so slope 1.5 and intercept 0. Predictions are [1.5,3,4.5]; MSE is 0.5.
-
-### Guided teaching lab
-
-Replace x by [2,2,2]. Hint 1: subtract its mean. Hint 2: inspect the slope denominator. Worked solution: centered feature energy is zero; many intercept/slope combinations produce the same constant fitted prediction. Reject this closed-form division or use a stated rank-aware least-squares convention.
-
-## Mathematical exercises
-`linear-regression-math` (advanced): why is the objective convex? Answer: in matrix form its Hessian is $2A^TA/n$. For any parameter-direction vector $z$, $z^T(2A^TA/n)z=2\|Az\|^2/n\ge0$, where $\|Az\|^2$ is the sum of the squared entries of $Az$ (the squared Euclidean norm). It is positive definite, hence the minimizer unique, when columns of $A$ are linearly independent.
-
-## Quiz with answer explanations
-`linear-regression-quiz`: if every feature value is 2, is the slope uniquely determined? A: yes; B: no. Answer B. Only the combination $2w+b$ affects predictions. Infinitely many slope/intercept pairs give the same fitted constant, and the centered feature denominator is zero.
-
-## Real-world mini-project
-Build a leakage-safe regression baseline using a public dataset with recorded provenance. Deliver train/validation/test policy, baseline comparison, coefficients, residual plots and error analysis. Explain sampling limits and avoid treating coefficients as causal effects.
-
-## Interview questions
-Why can normal equations be numerically fragile? Answer: forming $A^TA$ can square the condition number in the 2-norm for full-rank designs. QR or SVD-based least squares avoids explicitly constructing its inverse and handles rank information more reliably.
-
-## Revision summary
-Squared residuals yield explicit gradients. Set both gradients to zero for the closed form; descend iteratively when useful. Check rank, numerical behavior and held-out performance separately.
-
-## Further reading
-- [Scikit-learn linear models](https://scikit-learn.org/stable/modules/linear_model.html).
-- [An Introduction to Statistical Learning](https://www.statlearning.com/), linear regression chapter.
-- [CampusX: mathematical formulation and scratch coding](https://www.youtube.com/watch?v=dXHIDLPKdmA), supplementary viewing; no transcript copied.

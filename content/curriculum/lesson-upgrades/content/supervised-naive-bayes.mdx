@@ -1,0 +1,425 @@
+---
+id: supervised-naive-bayes
+title: "Naive Bayes"
+status: published
+---
+
+Required lesson IDs: `mathematics-conditional-probability-and-bayes-theorem`, `ml-foundations-supervised-learning`.
+
+# Naive Bayes
+
+## Why this matters
+
+A spam filter can look at whether particular words appear and how common spam is overall. If a word is much more likely in spam than ordinary mail, its evidence moves the prediction toward spam. Naive Bayes combines such evidence using Bayes theorem and an approximation: features are treated as independent after conditioning on the class. This makes training fast but can count redundant evidence more than once. We will derive Gaussian scores, connect them to text-oriented variants and examine a numerical example.
+
+## Learning objectives
+
+- Derive normalized log-posterior scores and estimate class parameters.
+- Calculate Gaussian evidence by hand and handle variance/smoothing.
+- Compare variants and diagnose duplicated features and class-dependent confidence.
+
+## Before you begin
+
+Know Bayes theorem, conditional probability, natural logs, Gaussian distributions and stable softmax normalization.
+
+## Bayes theorem for a feature vector
+
+Let class c have prior $\pi_c=P(Y=c)$, with positive priors summing to one for represented classes. Let $x=(x_1,\ldots,x_p)$ contain measured features. Its class-conditional density or mass $f_c(x)$ describes how features are distributed among examples of class c. Bayes theorem combines prior and likelihood. For a continuous variable, a density is not a probability at a single exact value and can exceed one; ratios of densities enter the posterior. The naive assumption is $f_c(x)=\prod_j f_{cj}(x_j)$, conditional independence given class, not unconditional independence. A generative classifier models class priors and class-conditional observations; logistic regression directly models conditional labels.
+
+Gaussian, multinomial and Bernoulli variants assume different observation models. Conditional dependence can double-count evidence and yield overconfident probabilities even when class decisions work reasonably. Variance floors and smoothing prevent undefined estimates but change the model. Fit all likelihood parameters on training data only.
+
+## Derive log scores and posterior normalization
+
+Assume each relevant feature likelihood is positive at the query, or define zero likelihood as a log score of minus infinity. At least one class must give positive joint evidence.
+
+**Step 1.** Apply Bayes theorem and total probability over classes d.
+
+$$
+P(c\mid x)=\frac{\pi_cf_c(x)}{\sum_d\pi_df_d(x)}
+$$
+
+**Step 2.** Use the model approximation of conditional independence.
+
+$$
+f_c(x)=\prod_{j=1}^p f_{cj}(x_j)
+$$
+
+**Step 3.** Log of the numerator turns products into sums.
+
+$$
+s_c=\log\pi_c+\sum_j\log f_{cj}(x_j)
+$$
+
+**Step 4.** Normalize using a shared maximum for stability.
+
+$$
+P(c\mid x)=\frac{e^{s_c}}{\sum_d e^{s_d}}=\frac{e^{s_c-m}}{\sum_d e^{s_d-m}},\quad m=\max_d s_d
+$$
+
+**Step 5.** Log and shared normalization preserve order; choose a tie rule.
+
+$$
+\hat c\in\operatorname*{argmax}_c s_c
+$$
+
+A positive prior does not guarantee a positive likelihood. Smoothing makes selected probability estimates positive; it is a modeling choice, not an arithmetic trick. If every class gives zero evidence, the normalized posterior is undefined and needs a policy.
+
+## Gaussian Naive Bayes: estimate means, variances and scores
+
+Continuous feature j in class c is modeled by a normal density with mean $\mu_{cj}$ and variance $v_{cj}=\sigma_{cj}^2>0$. Let $n_c$ be the count of class c training rows, and n the total.
+
+**Step 1.** Here the unsubscripted pi is the circle constant.
+
+$$
+f_{cj}(a)=\frac{1}{\sqrt{2\pi v_{cj}}}\exp[-(a-\mu_{cj})^2/(2v_{cj})]
+$$
+
+**Step 2.** Take the log of the prefactor and exponential.
+
+$$
+\log f_{cj}(x_j)=-\tfrac12[\log(2\pi v_{cj})+(x_j-\mu_{cj})^2/v_{cj}]
+$$
+
+**Step 3.** Sum all feature log densities.
+
+$$
+s_c=\log\pi_c-\frac12\sum_j[\log(2\pi v_{cj})+(x_j-\mu_{cj})^2/v_{cj}]
+$$
+
+**Step 4.** Estimate priors by relative counts; maximize Gaussian likelihood in the mean by setting sum of residuals to zero.
+
+$$
+\hat\pi_c=n_c/n,\quad\hat\mu_{cj}=\frac1{n_c}\sum_{i:y_i=c}x_{ij}
+$$
+
+**Step 5.** Derivative of class-feature log likelihood in v is -n_c/(2v)+sum of squares/(2v²); setting it to zero yields the variance MLE.
+
+$$
+\hat v_{cj}=\frac1{n_c}\sum_{i:y_i=c}(x_{ij}-\hat\mu_{cj})^2
+$$
+
+The MLE denominator is n_c, not n_c-1. A constant feature has zero fitted variance, so choose a positive variance floor or additive smoothing and record it. Library GaussianNB uses additive variance smoothing based on training feature variation, which differs from a simple maximum floor.
+
+## Worked example: compare two Gaussian classes
+
+Class 0 observations (-2,-1), class 1 (1,2). Equal priors, one feature, query x.
+
+**Step 1.** Average each class separately.
+
+$$
+\mu_0=(-2-1)/2=-1.5,\qquad\mu_1=(1+2)/2=1.5
+$$
+
+**Step 2.** Use the Gaussian MLE variance.
+
+$$
+v_0=v_1=(.5^2+.5^2)/2=.25
+$$
+
+**Step 3.** The equal priors and equal density prefactors cancel, so posteriors are .5 each.
+
+$$
+x=0:\quad (x-\mu_0)^2=(x-\mu_1)^2=2.25
+$$
+
+**Step 4.** Compare distances from the query to each mean.
+
+$$
+x=1:\quad (x-\mu_0)^2=6.25,\quad(x-\mu_1)^2=.25
+$$
+
+**Step 5.** Equal priors and variances cancel from the log score difference.
+
+$$
+s_1-s_0=(6.25-.25)/(2\cdot.25)=6/.5=12
+$$
+
+**Step 6.** Normalize the two scores using sigmoid of their difference.
+
+$$
+P(1\mid x=1)=1/(1+e^{-12})\approx.999993856
+$$
+
+This extreme confidence comes from the specified narrow fitted distributions. It is not a trustworthy real-world probability merely because arithmetic is correct. Copying the same feature and factoring both copies doubles the score difference to 24, without adding genuine information.
+
+## Other observation models: count tokens or record presence
+
+For a vocabulary of V terms, multinomial Naive Bayes models nonnegative count vector x with conditional token probabilities $\theta_{cj}$. Conditional on length, the multinomial mass is proportional across classes to $\prod_j\theta_{cj}^{x_j}$; the combinatorial factor depends on the observed document, not the class. If $N_{cj}$ is total training count of term j among class c documents and $N_c=\sum_jN_{cj}$, additive smoothing $\hat\theta_{cj}=(N_{cj}+\alpha)/(N_c+\alpha V)$ for alpha>0 yields a normalized token distribution. Log score becomes $\log\pi_c+\sum_jx_j\log\theta_{cj}$. With counts (3,0) and alpha=1, probabilities become (4/5,1/5) rather than (1,0).
+
+Bernoulli Naive Bayes models binary presence indicators, where $\theta_{cj}$ is probability a term is present in a class-c document. Its log score includes both present and absent terms: $\sum_j[x_j\log\theta_{cj}+(1-x_j)\log(1-\theta_{cj})]$ plus log prior. Estimate theta using document-presence counts with a Beta-style smoothing convention, e.g. (m+alpha)/(n_c+2alpha). Do not use Gaussian density by default for sparse counts or negative standardized counts in a multinomial estimator. Choose assumptions that match the measurement support.
+
+## Native Python: Gaussian score and posterior
+
+Reproduce the source toy with math functions and a stated floor on variance.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+from math import log,exp,pi
+G=[[-2.,-1.],[1.,2.]]
+mu=[sum(g)/len(g) for g in G]
+v=[max(sum((x-m)**2 for x in g)/len(g),1e-9) for g,m in zip(G,mu)]
+def scores(x):
+    return [log(.5)-.5*(log(2*pi*s)+(x-m)**2/s) for m,s in zip(mu,v)]
+def posterior(x):
+    a=scores(x);m=max(a);e=[exp(t-m) for t in a]
+    return [t/sum(e) for t in e]
+
+print("Means:",mu,"variances:",v)
+print("At zero:",posterior(0.))
+a=scores(1.)
+print(f"Score gap: {a[1]-a[0]:.1f}")
+print(f"Class 1 posterior: {posterior(1.)[1]:.9f}")
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Means: [-1.5, 1.5] variances: [0.25, 0.25]
+At zero: [0.5, 0.5]
+Score gap: 12.0
+Class 1 posterior: 0.999993856
+```
+
+**Code walkthrough.**
+
+- Lines 1–9: Estimate each class mean and variance separately. The floor prevents degenerate division. Compute posterior using shifted log scores.
+- Lines 11–15: Check symmetry, score difference and normalized probability.
+
+**Interpretation.** The observed difference matches the density ratio calculation. The tiny training sample makes the estimated variance uncertain.
+
+**Common errors.** Do not use a negative or zero variance in Gaussian density. Treat priors as class weights summing to one.
+
+**Try it.** Change the prior to (.9,.1) and compute where the decision boundary moves.
+
+## NumPy: inspect likelihoods and the cost of duplicated evidence
+
+Plot Gaussian class densities and class-1 posteriors for one feature and two identical copies. Evaluate exactly the same x values so the change is solely the independence assumption.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scipy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.special import expit
+mu=np.array([-1.5,1.5]);v=.25
+x=np.linspace(-3,3,301)
+logpdf=-.5*(np.log(2*np.pi*v)+(x[:,None]-mu)**2/v)
+gap=logpdf[:,1]-logpdf[:,0]
+p=expit(gap);dup=expit(2*gap)
+print("Same hard decisions:",bool(np.array_equal(p>=.5,dup>=.5)))
+print(f"One feature at x=1: {expit(12):.9f}")
+print(f"Duplicated feature at x=1: {expit(24):.12f}")
+
+fig,axs=plt.subplots(1,2,figsize=(9,3.7))
+for k in range(2):axs[0].plot(x,np.exp(logpdf[:,k]),label=f"class {k}")
+axs[0].set_xlabel("Feature x");axs[0].set_ylabel("Density");axs[0].legend()
+axs[1].plot(x,p,label="One feature");axs[1].plot(x,dup,label="Duplicated evidence")
+axs[1].set_xlabel("Feature x");axs[1].set_ylabel("P(class 1)");axs[1].legend()
+fig.tight_layout();plt.show()
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Same hard decisions: True
+One feature at x=1: 0.999993856
+Duplicated feature at x=1: 0.999999999962
+```
+
+**Code walkthrough.**
+
+- Lines 1–11: Broadcast queries against two means. Conditional independence treats copied evidence as a second identical contribution.
+- Lines 13–18: Separate density units from probability. The duplicated posterior changes steepness while the equal-prior boundary stays at zero.
+
+**Interpretation.** The duplicate doubles log evidence, not independent knowledge. Equal hard predictions here coexist with more extreme probabilities.
+
+**Common errors.** Two correlated but nonidentical features can also alter hard decisions; do not infer universal invariance from this symmetric toy.
+
+**Try it.** Use unequal priors and compare the one-feature and duplicated boundaries.
+
+## Professional library: audit GaussianNB and smoothed token counts
+
+Fit GaussianNB on a fixed stratified Iris development split; compare its learned parameters to a manual normalized score on the holdout. Then fit a small synthetic MultinomialNB count model.
+
+**Runtime:** Python with `numpy`, `scikit-learn`, `scipy`. No GPU or external data service required.
+
+```python
+import numpy as np
+from scipy.special import softmax
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.naive_bayes import GaussianNB,MultinomialNB
+X,y=load_iris(return_X_y=True)
+Xtr,Xva,ytr,yva=train_test_split(X,y,test_size=.3,random_state=7,stratify=y)
+m=GaussianNB().fit(Xtr,ytr)
+S=np.log(m.class_prior_)-.5*np.sum(np.log(2*np.pi*m.var_)+(Xva[:,None,:]-m.theta_[None,:,:])**2/m.var_[None,:,:],axis=2)
+P=softmax(S,axis=1);np.testing.assert_allclose(P,m.predict_proba(Xva),atol=1e-12)
+print("Parameter shape:",m.theta_.shape,"probability agreement: True")
+print(f"Held-out accuracy: {m.score(Xva,yva):.6f}")
+
+counts=np.array([[3,0],[0,3]])
+target=np.array([0,1])
+t=MultinomialNB(alpha=1.).fit(counts,target)
+print("Smoothed token probabilities:",np.exp(t.feature_log_prob_).round(2).tolist())
+print("One first-token query:",t.predict_proba([[1,0]]).round(2).tolist())
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Parameter shape: (3, 4) probability agreement: True
+Held-out accuracy: 0.977778
+Smoothed token probabilities: [[0.8, 0.2], [0.2, 0.8]]
+One first-token query: [[0.8, 0.2]]
+```
+
+**Code walkthrough.**
+
+- Lines 1–12: Use library learned means, smoothed variances and priors with the explicit Gaussian formula. Compare a separate probability implementation.
+- Lines 14–18: Use additive smoothing on two term columns. The query has one occurrence of the first token.
+
+**Interpretation.** The Gaussian parameter shape is classes by features. The token model yields smoothed rows [.8,.2] and [.2,.8], so equal priors give [.8,.2] for the one-token query. Neither experiment is a calibration claim.
+
+**Common errors.** Keep vectorizers and any preprocessing inside training folds. Verify feature values are nonnegative for MultinomialNB.
+
+**Try it.** Replace the query by [0,0]; equal class priors give equal posterior when the document supplies no token evidence.
+
+## Engineering application and model limitations
+
+Naive Bayes often provides a fast, small-memory baseline, particularly on text. Dense sufficient-statistic fitting is O(np) and scoring is O(Kp) for K classes. It can work with sparse representations but assumptions about support and conditional independence matter. Compare against logistic regression and inspect confusion counts and held-out log loss separately. For correlated features, evaluate whether dropping duplicates improves probability quality; if calibration is needed, fit a calibration procedure only on appropriate development predictions. Do not claim that a high posterior makes the model certain in the real world.
+
+## Assumptions to keep visible
+
+Choose likelihoods appropriate for feature support. Gaussian variance must be positive after a stated smoothing policy; priors must be normalized.
+
+## Practice: problems and hints
+
+### Exercise 1: A class has prior .2 and likelihood .3, another prior .8 and likelihood .1. Normalize.
+
+**Hint:** Multiply prior by likelihood before normalizing.
+
+### Exercise 2: For a vocabulary of size three, a class has counts (2,1,0), alpha=1. Compute smoothed probabilities.
+
+**Hint:** Add one to each count and to the denominator three times.
+
+### Exercise 3: Why does duplicating a feature break the naive assumption?
+
+**Hint:** Condition on class and compare knowing one copy to knowing both.
+
+### Exercise 4: Duplicate the only feature and factor both copies independently.
+
+**Hint:** Their log evidence adds twice.
+
+### Exercise 5: Derive the log-score difference at x=1 for the toy.
+
+**Hint:** Compare squared deviations 6.25 and 0.25.
+
+## Complete worked solutions
+
+### Solution 1
+
+The numerators are .06 and .08, sum .14. Posteriors are 3/7 and 4/7, approximately .428571 and .571429. The higher likelihood alone does not win.
+
+### Solution 2
+
+The denominator is 3+3=6, so probabilities are (3/6,2/6,1/6). They sum to one and the unseen term now has positive mass.
+
+### Solution 3
+
+The second copy is deterministically equal to the first, not an independent conditional measurement (unless degenerate). Multiplying identical likelihoods squares the density/mass contribution; in the toy equal-prior case the log odds become 24 instead of 12.
+
+### Solution 4
+
+The decision can stay the same while posterior confidence becomes more extreme, illustrating double-counting under violated conditional independence.
+
+### Solution 5
+
+The difference favoring the second class is $(6.25-0.25)/(2*0.25)=12$.
+
+## Knowledge checks
+
+**What kind of independence is assumed?**
+
+- A. Unconditional independence of all labels
+- B. Feature independence conditional on class
+- C. Independence between class and features
+
+**Answer:** B. Naive Bayes factors the within-class feature distribution, not the marginal distribution.
+
+**Why use log scores?**
+
+- A. To avoid underflow from multiplying tiny likelihoods
+- B. To force uniform priors
+- C. To remove correlated features
+
+**Answer:** A. Products become sums; shifted normalization remains stable.
+
+**Which model is natural for nonnegative token counts?**
+
+- A. GaussianNB always
+- B. BernoulliNB with arbitrary continuous values
+- C. MultinomialNB with appropriate smoothing
+
+**Answer:** C. The multinomial likelihood uses count features and class-specific normalized token probabilities.
+
+## Interview preparation
+
+Why is the denominator shared across classes? It is total feature evidence for the same observation. Why Gaussian MLE divides by n_c? The likelihood optimum differs from the unbiased variance estimator. Why can classification be good while probabilities are poor? Relative score order can survive duplicated evidence even while normalization produces overconfidence.
+
+## Revision notes
+
+Use Bayes priors, conditional likelihoods and stable log sums; select the observation model, fit smoothing on training rows and audit confidence.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/naive_bayes.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-naive-bayes-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Apply Bayes rule; the feature evidence denominator is common to all classes.
+
+2. Assume conditional feature likelihood factors into a product across coordinates.
+
+3. Take logarithms so products become sums and Gaussian exponents become squared standardized deviations.
+
+4. Subtract log-sum-exp of all class scores and exponentiate for normalized posteriors; compare raw scores for the argmax.
+
+### Solved numerical example
+
+Two equally likely classes have scalar measurements (-2,-1) and (1,2). Fitted means are -1.5 and 1.5, both variances 0.25. At x=0 the squared deviations are equal and posteriors are one half each. At x=1 the second mean is much closer, giving a positive class-score difference of 12.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+groups = [np.array([-2., -1.]), np.array([1., 2.])]
+mu = np.array([g.mean() for g in groups])
+var = np.maximum([g.var() for g in groups], 1e-9)
+def posterior(x):
+    score = np.log(.5)-.5*(np.log(2*np.pi*var)+(x-mu)**2/var)
+    e = np.exp(score-score.max())
+    return e/e.sum()
+np.testing.assert_allclose(posterior(0.), [.5, .5])
+assert posterior(1.)[1] > .99
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.naive_bayes import GaussianNB
+X, y = load_iris(return_X_y=True)
+model = GaussianNB().fit(X, y)
+np.testing.assert_allclose(model.predict_proba(X[:10]).sum(axis=1), 1.)
+assert model.theta_.shape == model.var_.shape == (3, 4)
+```

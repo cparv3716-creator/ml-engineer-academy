@@ -65,6 +65,12 @@ def test_manifest_and_publications_are_byte_identical_to_upgrade_baseline():
         allowed = set(read_json(staged)['newPublications'])
         assert len(allowed)==33
         assert {lid.split('-')[0] for lid in allowed}=={'ensembles','unsupervised','evaluation'}
+        final = ROOT/'references/chatgpt3-staging.json'
+        if final.exists():
+            additional=set(read_json(final)['newPublications'])
+            assert len(additional)==26 and allowed.isdisjoint(additional)
+            assert {nodes()[lid]['path'].split('/')[1] for lid in additional}<={'mathematics','ml-foundations','dimensionality','supervised'}
+            allowed |= additional
         changed = set()
         for track in expected['tracks']:
             for module in track['modules']:

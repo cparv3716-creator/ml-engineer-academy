@@ -1,0 +1,491 @@
+---
+id: dimensionality-umap
+title: "UMAP"
+status: published
+---
+
+Required lesson IDs: `dimensionality-curse-of-dimensionality`, `unsupervised-distance-metrics`.
+
+# UMAP
+
+## Why this matters
+
+Imagine a dataset whose observations form local neighborhoods on a curved surface. Uniform Manifold Approximation and Projection (UMAP) first builds a graph of likely neighbors with locally adjusted distance scales, then seeks a small-dimensional arrangement that preserves strong connections. Unlike PCA it is nonlinear; unlike a simple graph layout it has an explicit probabilistic membership objective. We will derive the fuzzy union and the dense pair objective, verify a gradient, and distinguish those teaching calculations from the real UMAP implementation.
+
+## Learning objectives
+
+- Compute directed local graph memberships and their fuzzy union.
+- Derive a low-dimensional pair membership cross-entropy gradient and work through numerical values.
+- Understand local neighbor scale, min_dist, and why layout stability and held-out transform require separate checks.
+
+## Before you begin
+
+Know nearest-neighbor distance, exponentials, logs, cross entropy and gradients. A graph has observations as nodes and neighbor relationships as weighted edges.
+
+## Two stages: a fuzzy graph and an embedding
+
+For each original observation i, let $d_{ij}$ be distance to neighbor j, $\rho_i\ge0$ a local connectivity offset, and $\sigma_i>0$ a local scale. The simplified directed neighbor membership is $a_{ij}=\exp(-\max(0,d_{ij}-\rho_i)/\sigma_i)$ for a chosen neighbor, zero otherwise. Exact UMAP estimates local offsets/scales from neighbor distances; local connectivity, metric and other settings affect the graph. This is not a normalized probability row: edge memberships are in [0,1], and their sum need not be one.
+
+The `n_neighbors` hyperparameter determines the size of the neighborhood graph and influences local versus larger-scale structure. `min_dist` and `spread` shape the fitted low-dimensional distance curve indirectly; min_dist is not a strict hard lower bound on all embedded pair distances. An embedding can have different relative densities than the original data, and cluster separation is not guaranteed.
+
+Directed memberships use locally adjusted offsets and scales; fuzzy union combines both directions. Low-dimensional membership uses a fitted distance curve controlled indirectly by min_dist and spread. Production optimization uses approximate neighbors and sampled repulsion, so a dense all-pair teaching objective is not a byte-for-byte reproduction. Random seeds and neighbor scale affect the layout.
+
+## Combine two directed memberships
+
+Given $a=a_{ij}$ and $b=a_{ji}$, use a fuzzy probabilistic union $p_{ij}=1-(1-a)(1-b)$. This algebra combines symmetric evidence without requiring a+b to stay below one. It is a fuzzy set operation, not an assertion that real neighbor events are statistically independent.
+
+**Step 1.** The complement of union is the product of the complements.
+
+$$
+p_{ij}=1-(1-a)(1-b)
+$$
+
+**Step 2.** Expand the product and cancel one.
+
+$$
+p_{ij}=a+b-ab
+$$
+
+**Step 3.** The original example: directed memberships 0.6 and 0.5 combine to 0.8.
+
+$$
+p_{ij}=0.6+0.5-(0.6)(0.5)=0.8
+$$
+
+**Step 4.** Both complements are in [0,1]; their product is too.
+
+$$
+0\le a,b\le1\Longrightarrow0\le p_{ij}\le1
+$$
+
+If one membership is 1, the union is 1. If both are zero, the union is zero. UMAP's graph is sparse because only a limited set of neighbors has nonzero directed membership. Other mixing choices exist; the fuzzy union is the teaching case here.
+
+## Low-dimensional membership and pair objective
+
+Let $y_i,y_j$ be low-dimensional vectors and $r=\lVert y_i-y_j\rVert^2>0$. Use positive shape constants $A,B$, with $q=(1+Ar^B)^{-1}$. This equals the source formulation $1/(1+A\lVert y_i-y_j\rVert^{2B})$. For a fixed target membership $p\in[0,1]$, the binary cross entropy is the pair loss $L=-p\log q-(1-p)\log(1-q)$.
+
+**Step 1.** Larger embedding distance decreases membership.
+
+$$
+q(r)=\frac{1}{1+Ar^B}
+$$
+
+**Step 2.** Differentiate the two log terms and combine denominators.
+
+$$
+\frac{dL}{dq}=-\frac{p}{q}+\frac{1-p}{1-q}=\frac{q-p}{q(1-q)}
+$$
+
+**Step 3.** Differentiate reciprocal and use q(1-q)=Ar^B/(1+Ar^B)^2.
+
+$$
+\frac{dq}{dr}=-\frac{ABr^{B-1}}{(1+Ar^B)^2}=-\frac{Bq(1-q)}{r}
+$$
+
+**Step 4.** The chain rule cancels the q factors.
+
+$$
+\frac{dL}{dr}=\frac{q-p}{q(1-q)}\left(-\frac{Bq(1-q)}r\right)=\frac{B(p-q)}r
+$$
+
+**Step 5.** Squared distance gradient is twice the difference; the opposite endpoint gets the opposite sign.
+
+$$
+\nabla_{y_i}L=\frac{2B(p-q)}{r}(y_i-y_j),\quad\nabla_{y_j}L=-\nabla_{y_i}L
+$$
+
+When p exceeds q, gradient descent reduces distance; when p is less than q, it pushes endpoints apart. The formula assumes r>0. If two points coincide, log(1-q) and the gradient may be singular, so a numerical implementation needs an explicit stability policy. The dense all-pair sum below is a teaching model; real UMAP uses graph sampling, approximate nearest neighbors and sampled repulsion rather than evaluating every pair exactly.
+
+## Worked example: a target membership of 0.8
+
+Set A=B=1. Suppose the target p=0.8 from the directed union. We can solve for the pair distance that matches it in isolation.
+
+**Step 1.** At distance one, membership is one half.
+
+$$
+d=1\Longrightarrow r=1,\quad q=1/(1+1)=0.5
+$$
+
+**Step 2.** Both terms share the same log.
+
+$$
+L=-0.8\log(0.5)-0.2\log(0.5)=\log2\approx0.693147
+$$
+
+**Step 3.** Reducing distance raises membership to match p.
+
+$$
+d=0.5\Longrightarrow r=0.25,\quad q=1/(1.25)=0.8
+$$
+
+**Step 4.** The matched pair has lower cross entropy, equal to the entropy of the target membership.
+
+$$
+L=-0.8\log(0.8)-0.2\log(0.2)\approx0.500402
+$$
+
+**Step 5.** Using r=d² and chain rule gives the positive derivative 2*(.8-.5)/1.
+
+$$
+\frac{dL}{dd}=\frac{2(p-q)}d=0.6\quad\text{at }d=1
+$$
+
+This is one unconstrained pair; a whole graph cannot generally satisfy every target membership simultaneously in two dimensions. At p=0 or p=1, the optimal distance can lie at a limiting boundary.
+
+## Native Python: local membership and fuzzy union
+
+Calculate a directed edge weight, the symmetric union and pair losses with native math.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+from math import exp,log,log1p
+
+def directed(d,rho,sigma):
+    if d<0 or rho<0 or sigma<=0:
+        raise ValueError("invalid distance or local scale")
+    return exp(-max(0,d-rho)/sigma)
+
+def union(a,b):
+    return a+b-a*b
+
+def pair_loss(d,p):
+    if d<=0: raise ValueError("positive distance required")
+    q=1/(1+d*d)
+    return -p*log(q)-(1-p)*log1p(-q)
+
+p=union(.6,.5)
+print(f"union={p:.1f}")
+print(f"local membership={directed(2.,1.,1.):.6f}")
+for d in [1.,.5]:
+    print(f"d={d}: loss={pair_loss(d,p):.6f}")
+h=1e-5
+numeric=(pair_loss(1+h,p)-pair_loss(1-h,p))/(2*h)
+print(f"distance derivative={numeric:.6f}")
+```
+
+**Expected printed output (locally verified):**
+
+```text
+union=0.8
+local membership=0.367879
+d=1.0: loss=0.693147
+d=0.5: loss=0.500402
+distance derivative=0.600000
+```
+
+**Code walkthrough.**
+
+- Lines 1–14: Define the simplified graph membership, fuzzy union and pair cross entropy for A=B=1. The example restricts distances to positive finite values.
+- Lines 16–23: Use the worked membership values and check the derivative by perturbing one distance.
+
+**Interpretation.** The pair loss drops when q matches p. The finite-difference derivative agrees with the analytic 0.6.
+
+**Common errors.** Do not normalize fuzzy graph rows like t-SNE probabilities. For very large or tiny distances use stable log-domain formulas; the simple toy excludes coincident points.
+
+**Try it.** Set a=1 and b=0.3; the union remains one. Increase the local scale sigma and inspect the membership.
+
+## NumPy: dense graph optimization and actual plot
+
+Optimize the original three-node fuzzy graph with an explicit unordered-pair objective. This simplified core uses A=B=1 and does not implement the full UMAP neighbor graph or negative sampling algorithm.
+
+**Runtime:** Python with `matplotlib`, `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+a=np.array([[0.,.6,.2],[.5,0.,.4],[.1,.3,0.]])
+P=a+a.T-a*a.T
+Y=np.array([[0.,0.],[1.,0.],[0.,1.]])
+def value_gradient(Y):
+    value=0.; grad=np.zeros_like(Y)
+    for i in range(len(Y)):
+        for j in range(i+1,len(Y)):
+            delta=Y[i]-Y[j]
+            r=delta@delta
+            if r<=1e-12:
+                raise ValueError("coincident nodes: choose a stability policy")
+            q=1/(1+r)
+            value+=-P[i,j]*np.log(q)-(1-P[i,j])*np.log1p(-q)
+            pair=2*(P[i,j]-q)/r*delta
+            grad[i]+=pair;grad[j]-=pair
+    return value,grad
+
+start=Y.copy()
+before,g=value_gradient(Y)
+h=1e-5
+plus=Y.copy();minus=Y.copy()
+plus[0,0]+=h;minus[0,0]-=h
+numeric=(value_gradient(plus)[0]-value_gradient(minus)[0])/(2*h)
+np.testing.assert_allclose(numeric,g[0,0],atol=1e-8)
+print(f"Analytic/numeric: {g[0,0]:.6f}, {numeric:.6f}")
+losses=[before]
+for _ in range(60):
+    _,g=value_gradient(Y)
+    Y-=.02*g
+    losses.append(value_gradient(Y)[0])
+print(f"Loss before/after: {losses[0]:.6f}, {losses[-1]:.6f}")
+print("Decreased:",bool(losses[-1]<losses[0]))
+
+fig,axs=plt.subplots(1,2,figsize=(8,3.6),layout="constrained")
+for ax,coords,title in zip(axs,[start,Y],["initial","optimized"]):
+    for i in range(3):
+        for j in range(i+1,3):
+            ax.plot(coords[[i,j],0],coords[[i,j],1],linewidth=1+4*P[i,j],alpha=.6)
+    ax.scatter(coords[:,0],coords[:,1],color="black")
+    for i,(x,y) in enumerate(coords): ax.annotate(str(i),(x,y),xytext=(5,4),textcoords="offset points")
+    ax.set(title=title,xlim=(-.5,1.6),ylim=(-.5,1.6),xlabel="embedding 1",ylabel="embedding 2")
+    ax.set_aspect("equal")
+fig.suptitle("Dense fuzzy graph: line width is target membership")
+plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Analytic/numeric: -0.600000, -0.600000
+Loss before/after: 2.193785, 1.806446
+Decreased: True
+```
+
+**Code walkthrough.**
+
+- Lines 1–18: Build fuzzy union by elementwise operations. Sum each unordered pair exactly once and add opposite endpoint gradients. Reject nearly coincident nodes explicitly rather than using an inconsistent clipped derivative.
+- Lines 20–34: Verify analytic derivative at a noncoincident point, then take small gradient steps and record the actual objective.
+- Lines 36–46: Plot both states on identical limits; thicker edges have stronger target memberships. The goal is to accommodate all pair constraints jointly.
+
+**Interpretation.** The finite-difference comparison checks the derivative and loss decreases on the specified graph. It does not establish convergence for arbitrary data. The visualization illustrates a dense graph objective, not the output of umap-learn.
+
+**Common errors.** Do not replace the squared distance with a clipped value and keep the original gradient without noting the changed derivative. Use simultaneous updates from the complete gradient.
+
+**Try it.** Change the strong edge from 0-1 to 0-2 and inspect how layout preferences change.
+
+## Optional professional library: genuine UMAP on Iris
+
+This native-runtime example requires `umap-learn` and its compatible dependencies (including numba, scipy, scikit-learn and pynndescent). Fit genuine UMAP on training rows and transform development rows; labels are only used for stratified splitting and coloring. The local environment lacks the optional library, so this cell is explicitly not claimed as executed.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scikit-learn`, `umap-learn`. No GPU or external data service required.
+
+Runtime boundary: Optional native/framework environment: umap. This example is not certified as independently executed in the portable core.
+
+```python optional-runtime
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import train_test_split
+from sklearn.manifold import trustworthiness
+from umap import UMAP
+X,y=load_iris(return_X_y=True)
+tr,va=train_test_split(np.arange(len(y)),test_size=.3,stratify=y,random_state=7)
+scale=StandardScaler().fit(X[tr])
+A,B=scale.transform(X[tr]),scale.transform(X[va])
+
+model=UMAP(n_neighbors=10,min_dist=.1,n_components=2,n_epochs=100,random_state=7,n_jobs=1,init="random")
+T=model.fit_transform(A)
+V=model.transform(B)
+assert T.shape==(105,2) and V.shape==(45,2)
+assert np.isfinite(T).all() and np.isfinite(V).all()
+print("Train and development shapes:",T.shape,V.shape)
+print("Finite coordinates:",bool(np.isfinite(T).all() and np.isfinite(V).all()))
+print("Training trustworthiness is in [0,1]:",0<=trustworthiness(A,T,n_neighbors=5)<=1)
+
+fig,ax=plt.subplots(figsize=(6,4))
+for c in np.unique(y):
+    ax.scatter(*T[y[tr]==c].T,s=15,label=f"train {c}")
+    ax.scatter(*V[y[va]==c].T,s=22,marker="x",label=f"development {c}")
+ax.set(xlabel="embedding 1",ylabel="embedding 2",title="UMAP: training fit and held-out transform")
+ax.legend(ncol=2,fontsize=8)
+fig.tight_layout()
+plt.show()
+```
+
+**Expected output (not locally executed):**
+
+```text
+Train and development shapes: (105, 2) (45, 2)
+Finite coordinates: True
+Training trustworthiness is in [0,1]: True
+```
+
+Native installation of the optional dependency is required. This example has not been executed in the authoring environment.
+
+**Code walkthrough.**
+
+- Lines 1–11: Fit feature scaling only on training observations. UMAP learns geometry without labels.
+- Lines 13–20: Use a fixed random seed, fit training graph and transform held-out observations. The trustworthiness calculation is training-local and not an accuracy claim.
+- Lines 22–29: Plot fit and transform rows differently to make their roles explicit.
+
+**Interpretation.** The stated shape and finite-coordinate behavior are expected, not observed locally. The exact geometry and quality depend on package versions and random optimization. Run this cell in an environment with the genuine package before relying on results.
+
+**Common errors.** Do not substitute a different manifold learner and call it UMAP. Installing the optional package may require compatible compiled dependencies and internet access; no external dataset is needed once installed.
+
+**Try it.** Compare n_neighbors 5 and 30 and min_dist .1 and .8 using training data and development diagnostics. Keep final evaluation separate.
+
+## Engineering application and model limitations
+
+UMAP can aid exploration, approximate neighborhood-preserving representations and an inductive transform for future rows in supported implementations. Its graph and layout depend on scaling, metric, local connectivity, seed and optimization settings. Dense teaching calculations scale quadratically; real implementations use sparse approximate graphs and sampling. Do not treat embedding density or separation as a certified class boundary. In a mini-project run genuine UMAP in a compatible environment, freeze splits, compare local neighbor overlap and trustworthiness, and repeat seeds. Report original-versus-embedded geometry, wall time and the dependency versions; the optional professional example still needs native execution.
+
+## Assumptions to keep visible
+
+Local distances and manifold assumptions must be relevant. The small graph derivative assumes positive distance; coincident points need the optimizer’s explicit stabilization policy.
+
+## Practice: problems and hints
+
+### Exercise 1: Directed memberships are 0.2 and 0.7. Compute fuzzy union.
+
+**Hint:** Use a+b-ab.
+
+### Exercise 2: For A=B=1, what embedding distance produces q=0.2?
+
+**Hint:** Invert the reciprocal expression.
+
+### Exercise 3: An analyst fits UMAP on train and test together and uses test embedding labels to tune n_neighbors. What needs to change?
+
+**Hint:** Separate visualization and inductive evaluation.
+
+### Exercise 4: Set one directed membership to one.
+
+**Hint:** Use fuzzy union algebra.
+
+### Exercise 5: For A=B=1 and desired q=0.2, solve for distance.
+
+**Hint:** Invert q equals one over one plus distance squared.
+
+## Complete worked solutions
+
+### Solution 1
+
+0.2+0.7-0.14=0.76. This is larger than either membership but below one.
+
+### Solution 2
+
+$0.2=1/(1+d^2)$ implies $1+d^2=5$ and $d^2=4$. The nonnegative distance is 2. This solves one pair in isolation.
+
+### Solution 3
+
+For a deployment claim, fit scaling and UMAP on allowed training folds and transform development/final test rows with the frozen model. Tune using development data only. A joint descriptive embedding may be valid for exploration but cannot serve as an independent test of an inductive predictor.
+
+### Solution 4
+
+The symmetric union is one regardless of the other direction, since one plus b minus b equals one.
+
+### Solution 5
+
+Squared distance is 4 and distance 2.
+
+## Knowledge checks
+
+**Are the fuzzy memberships required to sum to one per row?**
+
+- A. Yes
+- B. No, they are edge memberships in [0,1]
+- C. Only when n_neighbors is one
+
+**Answer:** B. This is a fuzzy graph, not a row-normalized conditional probability distribution.
+
+**What does min_dist directly control?**
+
+- A. An exact hard minimum pair distance
+- B. The shape of the low-dimensional membership curve together with spread
+- C. The number of original features
+
+**Answer:** B. The fitted curve influences packing; it does not impose a universal hard distance constraint.
+
+**Does the dense teaching optimizer reproduce production UMAP?**
+
+- A. Yes, byte-for-byte
+- B. No, it exposes an idealized pair objective and gradient
+- C. Yes, if it uses a random seed
+
+**Answer:** B. Production UMAP includes local graph construction, approximate neighbor search, and stochastic/sampled optimization.
+
+## Interview preparation
+
+**Interview:** What is the difference between UMAP memberships and t-SNE probabilities? UMAP uses fuzzy edge weights, not a globally normalized pair distribution. Why negative sampling? Sparse graph attraction plus sampled repulsion avoids summing all possible pairs. Does a nice picture prove a manifold is the ground truth? No; the model and chosen metric construct a representation.
+
+## Revision notes
+
+Build locally scaled directed memberships, combine with fuzzy union, optimize low-dimensional membership cross entropy. Audit local preservation, seeds and out-of-sample behavior. The dense example is not a substitute for the genuine implementation.
+
+## Further reading
+
+- [Primary documentation](https://umap-learn.readthedocs.io/en/latest/how_umap_works.html)
+- [UMAP paper](https://arxiv.org/abs/1802.03426)
+- [UMAP documentation](https://umap-learn.readthedocs.io/en/latest/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `dimensionality-umap-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. For a neighbor use $a_{ij}=\exp(-\max(0,d_{ij}-\rho_i)/\sigma_i)$ with local offset rho and positive scale sigma; nonneighbors have zero membership.
+
+2. Combine directions by $p_{ij}=a_{ij}+a_{ji}-a_{ij}a_{ji}$.
+
+3. For squared embedding distance r, set $q=(1+Ar^B)^{-1}$ and $CE=-p\log q-(1-p)\log(1-q)$.
+
+4. Differentiate separately: $\partial CE/\partial q=(q-p)/(q(1-q))$ and $dq/dr=-Bq(1-q)/r$.
+
+5. The chain rule gives $dCE/dr=B(p-q)/r$. Multiply by $\partial r/\partial y_i=2(y_i-y_j)$; the other endpoint gets the opposite gradient.
+
+6. Sum unordered-pair contributions in the dense teaching objective. Scalable UMAP uses sparse neighbors and sampled repulsion instead of every pair.
+
+### Solved numerical example
+
+Directed memberships 0.6 and 0.5 combine to 0.8. With A=B=1 and distance 1, q=0.5 and pair cross entropy is log 2. Distance 0.5 makes q=0.8, matching the target pair membership and reducing that pair’s cross entropy.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+directed = np.array([[0.,.6,.2],[.5,0.,.4],[.1,.3,0.]])
+P = directed+directed.T-directed*directed.T
+np.testing.assert_allclose(P[0,1], .8)
+def loss(distance, p=.8):
+    q = 1/(1+distance**2)
+    return -p*np.log(q)-(1-p)*np.log1p(-q)
+assert loss(.5) < loss(1.)
+h = 1e-5
+numeric = (loss(1+h)-loss(1-h))/(2*h)
+analytic = 2*(.8-.5)
+np.testing.assert_allclose(numeric, analytic, atol=1e-8)
+def dense_objective(Y):
+    value, gradient = 0., np.zeros_like(Y)
+    for i in range(len(Y)):
+        for j in range(i+1,len(Y)):
+            delta = Y[i]-Y[j]
+            r = max(delta@delta,1e-8)
+            q = 1/(1+r)
+            value -= P[i,j]*np.log(q)+(1-P[i,j])*np.log1p(-q)
+            pair = 2*(P[i,j]-q)/r*delta
+            gradient[i] += pair
+            gradient[j] -= pair
+    return value, gradient
+Y = np.array([[0.,0.],[1.,0.],[0.,1.]])
+before, _ = dense_objective(Y)
+for _ in range(30):
+    _, gradient = dense_objective(Y)
+    Y -= .01*gradient
+assert dense_objective(Y)[0] < before
+```
+
+Runtime boundary: Optional native/framework environment: umap. Retained as a labelled optional demonstration, not a portable core execution claim.
+
+```python optional-runtime
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.preprocessing import StandardScaler
+from umap import UMAP
+X = StandardScaler().fit_transform(load_iris().data)
+model = UMAP(n_neighbors=10, min_dist=.1, n_components=2, n_epochs=50, random_state=7, n_jobs=1, init='random')
+Y = model.fit_transform(X)
+assert Y.shape == (150,2) and np.isfinite(Y).all()
+```

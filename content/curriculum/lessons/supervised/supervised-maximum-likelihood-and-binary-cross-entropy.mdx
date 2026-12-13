@@ -1,0 +1,427 @@
+---
+id: supervised-maximum-likelihood-and-binary-cross-entropy
+title: "Maximum Likelihood and Binary Cross Entropy"
+status: published
+---
+
+Required lesson IDs: `supervised-logistic-regression-sigmoid-and-log-odds`, `mathematics-maximum-likelihood-estimation`.
+
+# Maximum Likelihood and Binary Cross Entropy
+
+## Why this matters
+
+Suppose a model says an event is almost certain, but it does not happen. A useful probability loss should punish that confident mistake much more than a cautious prediction. Binary cross entropy does this by taking the negative log probability assigned to the observed label. It arises directly from the Bernoulli likelihood, so we can derive its gradient rather than memorize it. We will also learn why stable logit-domain arithmetic matters when logits are large.
+
+## Learning objectives
+
+- Derive negative log likelihood, gradient and Hessian for linear logits.
+- Compute a two-row update by hand and audit the derivative numerically.
+- Implement stable binary cross entropy and recognize separation.
+
+## Before you begin
+
+Know conditional Bernoulli probability, natural logarithm, sigmoid, chain rule and gradient descent.
+
+## Maximum likelihood as an objective for probabilities
+
+Let $n$ be the training count, $y_i\in\{0,1\}$ the observed label, $x_i$ the feature vector including an intercept coordinate if desired, $w$ the parameter vector, $z_i=x_i^Tw$ the score and $p_i=\sigma(z_i)$ the modeled positive probability. Conditional on the supplied inputs and a fixed w, assume observations are independent Bernoulli outcomes. The probability of the actual observed label is $p_i$ if y_i=1 and $1-p_i$ otherwise. Likelihood is the joint probability of the labels viewed as a function of w, not a normalized probability distribution over w. Maximizing the product is equivalent to minimizing its negative natural log; averaging merely changes scale. The resulting loss measures how much probability mass the model placed on the observed outcome.
+
+Independent conditional Bernoulli observations yield a sum of log likelihoods. Logistic cross entropy is convex in linear coefficients, but rank deficiency can prevent strict convexity and complete separation can push the unregularized optimum to infinity. Clipping probabilities changes the objective; logit-domain formulas avoid that need for finite scores.
+
+## Derive binary cross entropy from Bernoulli likelihood
+
+For finite logits, probabilities are strictly between zero and one in exact arithmetic.
+
+**Step 1.** The exponents select the appropriate Bernoulli probability.
+
+$$
+P(y_i\mid x_i,w)=p_i^{y_i}(1-p_i)^{1-y_i}
+$$
+
+**Step 2.** Use the conditional independence assumption to multiply label probabilities.
+
+$$
+\mathcal L(w)=\prod_{i=1}^n p_i^{y_i}(1-p_i)^{1-y_i}
+$$
+
+**Step 3.** The log converts products into sums and minus changes maximization into minimization.
+
+$$
+L(w)=-\frac1n\log\mathcal L(w)=-\frac1n\sum_i[y_i\log p_i+(1-y_i)\log(1-p_i)]
+$$
+
+**Step 4.** Substitute the sigmoid and its complement.
+
+$$
+\log p_i=z_i-\log(1+e^{z_i}),\quad\log(1-p_i)=-\log(1+e^{z_i})
+$$
+
+**Step 5.** Collect terms for each row.
+
+$$
+\boxed{L(w)=\frac1n\sum_i[\log(1+e^{z_i})-y_i z_i]}
+$$
+
+The expression $\log(1+e^z)$ is softplus. Evaluate a loss as $\log(1+\exp(-(2y-1)z))$ for binary labels, using `logaddexp` or the stable softplus identity $\max(a,0)+\log(1+e^{-|a|})$ with $a=-(2y-1)z$. This avoids overflow and avoids subtractive cancellation for very confident correct predictions. Probability clipping alters the exact loss; it may be an intentional policy for external probability inputs, but not necessary for finite logits.
+
+## Differentiate the objective
+
+Let X contain x_i^T in row i and p and y denote the n-vectors of probabilities and labels.
+
+**Step 1.** Differentiate the individual logit loss.
+
+$$
+\frac{\partial L_i}{\partial z_i}=\frac{e^{z_i}}{1+e^{z_i}}-y_i=p_i-y_i
+$$
+
+**Step 2.** Apply the chain rule to the linear score.
+
+$$
+\nabla_w z_i=x_i,\qquad\nabla_wL_i=x_i(p_i-y_i)
+$$
+
+**Step 3.** Stack and average the row gradients.
+
+$$
+\boxed{g=\nabla L=X^T(p-y)/n}
+$$
+
+**Step 4.** Differentiate sigmoid.
+
+$$
+\frac{dp_i}{dz_i}=p_i(1-p_i)
+$$
+
+**Step 5.** Differentiate g with respect to w.
+
+$$
+H=\frac1nX^T\operatorname{diag}(p_i(1-p_i))X
+$$
+
+**Step 6.** Every term is nonnegative, so the Hessian is positive semidefinite.
+
+$$
+v^THv=\frac1n\sum_i p_i(1-p_i)(x_i^Tv)^2\ge0
+$$
+
+Thus the loss is convex in linear coefficients. Full column rank and finite logits give positive definite Hessian at each finite point. Convexity alone does not establish a finite attained minimizer: on completely separated data, scaling a separating direction can drive the loss toward zero indefinitely. Regularization, especially with appropriate treatment of intercept, can stabilize estimation.
+
+## Worked example: first update and its loss
+
+Use x=(-1,1), labels y=(0,1), scalar w=0, no intercept, n=2, eta=1.
+
+**Step 1.** Both observed labels initially receive probability one half.
+
+$$
+z=(0,0),\quad p=(.5,.5),\quad L(0)=-\log .5=\log2\approx.693147
+$$
+
+**Step 2.** Compute feature-weighted probability residuals.
+
+$$
+g=\frac{(-1)(.5-0)+1(.5-1)}2=(-.5-.5)/2=-.5
+$$
+
+**Step 3.** One gradient step.
+
+$$
+w_1=0-1(-.5)=.5
+$$
+
+**Step 4.** Both correct-label probabilities rise.
+
+$$
+z=(-.5,.5),\quad P(\text{observed label})=\sigma(.5)\approx.622459
+$$
+
+**Step 5.** Loss decreases, but not to zero.
+
+$$
+L(.5)=\log(1+e^{-.5})\approx.474077
+$$
+
+The example is completely separated: both signed logits are positive at w=.5. Increasing w without penalty keeps lowering loss and never reaches probability one at any finite exact w.
+
+## Native Python: stable softplus and gradient
+
+Compute the mean loss and gradient at zero and .5. Compare the gradient to a central difference at .5 and test an extreme wrong prediction.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+from math import exp,log1p
+x=[-1.,1.];y=[0,1]
+def sigmoid(z):
+    if z>=0:return 1/(1+exp(-z))
+    e=exp(z);return e/(1+e)
+def row_loss(z,t):
+    a=-(2*t-1)*z
+    return max(a,0)+log1p(exp(-abs(a)))
+def loss(w):return sum(row_loss(a*w,t) for a,t in zip(x,y))/len(y)
+def grad(w):return sum(a*(sigmoid(a*w)-t) for a,t in zip(x,y))/len(y)
+
+for w in [0.,.5]:
+    print(f"w={w:.1f}, loss={loss(w):.6f}, gradient={grad(w):.6f}")
+h=1e-5;num=(loss(.5+h)-loss(.5-h))/(2*h)
+print("Derivative check:",abs(num-grad(.5))<1e-8)
+print(f"Wrong confident score loss: {row_loss(1000.,0):.1f}")
+```
+
+**Expected printed output (locally verified):**
+
+```text
+w=0.0, loss=0.693147, gradient=-0.500000
+w=0.5, loss=0.474077, gradient=-0.377541
+Derivative check: True
+Wrong confident score loss: 1000.0
+```
+
+**Code walkthrough.**
+
+- Lines 1–10: Compute the loss in logit space using a bounded exponential. Use the analytic derivative from above.
+- Lines 12–16: Check the derivative away from the initial point and an extremely confident incorrect logit.
+
+**Interpretation.** The loss is finite for the wrong score +1000 and correctly grows approximately linearly with its magnitude. The derivative at .5 is not the same as at zero.
+
+**Common errors.** Do not compute logs of rounded 0 or 1 from probabilities. Verify the label convention is 0/1.
+
+**Try it.** For y=1, compare logits -1000 and +1000 using the same stable formula.
+
+## NumPy: Hessian and a separation plot
+
+Compare the analytic gradient and Hessian with finite differences for a two-parameter design, then plot unregularized and ridge-penalized losses in the separable scalar example.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scipy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.special import expit
+X=np.array([[1.,-1.],[1.,.5],[1.,2.]])
+y=np.array([0.,1.,0.]);w=np.array([.2,-.3])
+def loss(w):return np.mean(np.logaddexp(0,-(2*y-1)*(X@w)))
+def grad(w):return X.T@(expit(X@w)-y)/len(y)
+p=expit(X@w);H=X.T@(X*(p*(1-p))[:,None])/len(y)
+h=1e-5;I=np.eye(2)
+ng=np.array([(loss(w+h*v)-loss(w-h*v))/(2*h) for v in I])
+nH=np.column_stack([(grad(w+h*v)-grad(w-h*v))/(2*h) for v in I])
+print("Gradient verified:",bool(np.allclose(ng,grad(w),atol=1e-8)))
+print("Hessian verified:",bool(np.allclose(nH,H,atol=1e-8)))
+print("Positive eigenvalues:",bool((np.linalg.eigvalsh(H)>0).all()))
+
+a=np.linspace(-3,9,300);base=np.logaddexp(0,-a)
+plt.plot(a,base,label="Unregularized BCE")
+plt.plot(a,base+.05*a*a,label="BCE + 0.05 w^2")
+plt.xlabel("Slope w on separable rows");plt.ylabel("Objective")
+plt.legend();plt.tight_layout();plt.show()
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Gradient verified: True
+Hessian verified: True
+Positive eigenvalues: True
+```
+
+**Code walkthrough.**
+
+- Lines 1–14: The weights in the Hessian scale rows. Compare both derivatives with independent perturbations.
+- Lines 16–20: The unregularized objective approaches zero as w increases; the quadratic penalty introduces a finite trade-off.
+
+**Interpretation.** The finite-difference check tests the implemented objective at a specific design and parameter; the PSD derivation explains it generally. The plotted minimum of the penalized loss is not the unregularized MLE.
+
+**Common errors.** Do not confuse a positive definite local Hessian with existence of a finite global minimizer.
+
+**Try it.** Increase the ridge weight and predict which way the finite optimum moves.
+
+## Professional library: compare logit-domain loss with reported log loss
+
+Train a binary logistic model on measured Iris data with a held-out split. Compare the two ways of evaluating BCE in a range where probabilities are not clipped.
+
+**Runtime:** Python with `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.metrics import log_loss
+X,y=load_iris(return_X_y=True);y=(y==0).astype(int)
+Xtr,Xva,ytr,yva=train_test_split(X,y,test_size=.3,random_state=7,stratify=y)
+m=make_pipeline(StandardScaler(),LogisticRegression(max_iter=1000)).fit(Xtr,ytr)
+z=m.decision_function(Xva);P=m.predict_proba(Xva)
+print("Class columns:",m[-1].classes_.tolist())
+
+a=np.mean(np.logaddexp(0,-(2*yva-1)*z));b=log_loss(yva,P,labels=m[-1].classes_)
+np.testing.assert_allclose(a,b,atol=1e-12)
+print(f"Logit loss={a:.8f}, probability loss={b:.8f}")
+print("Agreement:",bool(np.isclose(a,b,atol=1e-12)))
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Class columns: [0, 1]
+Logit loss=0.02886458, probability loss=0.02886458
+Agreement: True
+```
+
+**Code walkthrough.**
+
+- Lines 1–12: Freeze preprocessing and classifier on training rows. Label one is the positive score direction for classes [0,1].
+- Lines 14–17: Evaluate data loss only, without the training regularizer. The library log-loss function may clip at floating-point limits, so exact agreement is not expected for all extreme cases.
+
+**Interpretation.** Both methods agree here. The fitted model includes regularization, but the held-out loss measures predictions rather than penalty magnitude.
+
+**Common errors.** Do not mix up probability columns or report a loss evaluated on training rows as a test result.
+
+**Try it.** Use a larger penalty (smaller C in LogisticRegression) and compare held-out log loss and accuracy separately.
+
+### Interactive experiment: Confident mistakes
+
+Use the registered loss-function experiment to vary prediction error and compare squared and other available losses. Relate any shown probability-based loss to the BCE curve above; for BCE compare p assigned to the observed label, not the raw logit. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+BCE is a standard training loss for independent binary decisions, including each output of a multilabel model. For dense linear scores a gradient costs O(np), while forming a full Hessian costs roughly O(np^2). First-order and quasi-Newton methods avoid forming it explicitly. Document label encoding, class weights, logit versus probability API, mean/sum reduction and regularization. A likelihood assumption is not proof of independent rows; use group/time split and appropriate uncertainty estimates when outcomes correlate.
+
+## Assumptions to keep visible
+
+Labels are binary and inputs available at prediction time. The Bernoulli independence model is a likelihood assumption, not proved by fitting.
+
+## Practice: problems and hints
+
+### Exercise 1: Compare loss for y=1 at p=.8 and p=.2.
+
+**Hint:** Take the negative natural log.
+
+### Exercise 2: Why does the mean BCE gradient vanish if p=y in exact arithmetic?
+
+**Hint:** Inspect p-y.
+
+### Exercise 3: Derive expected BCE when the true probability is q.
+
+**Hint:** Differentiate the population expected loss with respect to p.
+
+### Exercise 4: Check the gradient at w equal to 0.5 numerically.
+
+**Hint:** Recompute sigmoid probabilities at the changed score.
+
+### Exercise 5: Why is H positive semidefinite?
+
+**Hint:** Examine a quadratic form.
+
+## Complete worked solutions
+
+### Solution 1
+
+$-\log(.8)=.223144$, while $-\log(.2)=1.609438$. The incorrect confident prediction is penalized over seven times as much here.
+
+### Solution 2
+
+Each residual is zero and so every row contribution is zero. Exact endpoint probabilities are not attained by finite sigmoid logits, so this is a limiting statement for deterministic correct labels.
+
+### Solution 3
+
+$R(p)=-q\log p-(1-q)\log(1-p)$. Derivative $-q/p+(1-q)/(1-p)=(p-q)/(p(1-p))$. For 0&lt;q&lt;1 the derivative changes from negative to positive at p=q, the unique optimum. At q=0 or 1 the infimum is the corresponding endpoint. This explains why BCE is a proper probability loss under the model assumptions.
+
+### Solution 4
+
+Use x times sigmoid(xw) minus label, average it, and compare to central differences; do not reuse the zero-weight gradient.
+
+### Solution 5
+
+$v^THv=n^{-1}\sum_ip_i(1-p_i)(x_i^Tv)^2\ge0$.
+
+## Knowledge checks
+
+**Why take logs of the likelihood?**
+
+- A. To turn every gradient into zero
+- B. To convert products to sums while preserving the maximizing parameters
+- C. To remove the independence assumption
+
+**Answer:** B. Natural log is strictly increasing and yields a stable additive objective.
+
+**Can the unregularized logistic MLE fail to exist at finite coefficients?**
+
+- A. Yes, on completely separated data
+- B. No, convexity prevents it
+- C. Only if n is zero
+
+**Answer:** A. Separation permits ever larger scores that increase likelihood without attaining its supremum.
+
+**What does p-y represent?**
+
+- A. A binary thresholded prediction error
+- B. An estimated Hessian
+- C. Derivative of row BCE with respect to logit
+
+**Answer:** C. It is a continuous probability residual, before multiplying by input features.
+
+## Interview preparation
+
+Why does logistic BCE have a simple gradient? The derivative of softplus is sigmoid and the linear label term differentiates to y. Why is loss convex here but not for a deep network? Linear logits give the PSD Hessian form; nonlinear parameterization changes it. Why should you prefer a with-logits API? It combines the stable transformations without taking logs of rounded probabilities.
+
+## Revision notes
+
+Bernoulli likelihood -> negative log -> softplus -> probability residual gradient. Check derivatives and separation, evaluate probability quality on held-out data.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/linear_model.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-maximum-likelihood-and-binary-cross-entropy-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Start from $p^y(1-p)^{1-y}$ and take its negative log.
+
+2. Use $\log p=z-\log(1+e^z)$ and $\log(1-p)=-\log(1+e^z)$ to get the logit loss.
+
+3. Differentiate log-sum-exp to obtain $\partial L_i/\partial z=p-y$.
+
+4. Apply $\partial z/\partial w=x$ and average. Differentiating p gives $p(1-p)$, yielding the positive-semidefinite Hessian.
+
+### Solved numerical example
+
+At w=0 for features (-1,1) and labels (0,1), both probabilities are 0.5. Per-row feature-weighted residuals are both -0.5, so mean gradient is -0.5. A unit step gives w=0.5 and reduces mean loss from log 2 to log(1+exp(-0.5)).
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x, y = np.array([-1., 1.]), np.array([0., 1.])
+def loss(w):
+    z = x*w
+    return np.mean(np.logaddexp(0., z)-y*z)
+gradient = np.mean(x*(.5-y))
+assert gradient == -.5
+assert loss(.5) < loss(0.)
+h = 1e-5
+np.testing.assert_allclose((loss(h)-loss(-h))/(2*h), gradient, atol=1e-9)
+assert np.isfinite(loss(1000.))
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import log_loss
+X, y = load_iris(return_X_y=True)
+y = (y==0).astype(int)
+model = LogisticRegression(max_iter=1000).fit(X, y)
+z = model.decision_function(X)
+np.testing.assert_allclose(log_loss(y, model.predict_proba(X)), np.mean(np.logaddexp(0., z)-y*z))
+```

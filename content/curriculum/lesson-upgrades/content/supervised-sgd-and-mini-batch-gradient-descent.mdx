@@ -1,0 +1,388 @@
+---
+id: supervised-sgd-and-mini-batch-gradient-descent
+title: "SGD and Mini-batch Gradient Descent"
+status: published
+---
+
+Required lesson IDs: `supervised-gradient-descent`.
+
+# SGD and Mini-batch Gradient Descent
+
+## Why this matters
+
+A dataset with ten million training examples may be too large to scan for every parameter change. Instead, estimate the gradient from a small random subset. One row gives stochastic gradient descent (SGD); a group gives mini-batch descent. This introduces randomness even when the full objective is fixed. The goal is not for every noisy step to be perfect, but to make efficient progress over many steps.
+
+## Learning objectives
+
+- Distinguish rows, batches, updates and epochs.
+- Derive unbiasedness and variance of uniform independent batch gradients.
+- Compare batch sizes at equal data-pass budgets and use SGDRegressor safely.
+
+## Before you begin
+
+Know full-batch gradient descent, expectation and variance, vectors and mean half-squared loss.
+
+## An estimator of the full gradient
+
+For training row i with feature column vector $x_i\in\mathbb R^p$ and response $y_i$, its gradient contribution at w is $g_i(w)=x_i(x_i^Tw-y_i)$. The empirical gradient is $g(w)=\sum_i g_i(w)/n$. Draw b row indices $I_1,\ldots,I_b$ and calculate $\hat g_B(w)=\sum_{j=1}^b g_{I_j}(w)/b$. This is evaluated at one fixed parameter vector before the update $w\leftarrow w-\eta\hat g_B(w)$. Batch size b is rows per update; an epoch normally means one pass through n rows (with shuffling without replacement). Drawing with replacement may repeat or omit rows within n draws, so call n draws an epoch-equivalent rather than a literal unique-row pass. Batch size changes how many updates occur per data budget. Batches exploit vectorized hardware and fit memory constraints.
+
+Uniformly sampled single-example gradients average to the full empirical gradient. Sampling without replacement within epochs changes conditional independence but is common. Batch size controls estimator variance, not merely speed. Learning schedules, shuffling, regularization and stopping jointly affect the fitted model.
+
+## Unbiasedness and variance under independent sampling
+
+Condition on fixed w and draw each index uniformly and independently from n rows. Write $\mu=g(w)$ and $\Sigma=E[(g_I-\mu)(g_I-\mu)^T\mid w]$, the covariance of one sampled gradient.
+
+**Step 1.** Each row has probability 1/n.
+
+$$
+E[g_I\mid w]=\sum_{i=1}^n\frac1n g_i(w)=\mu
+$$
+
+**Step 2.** Linearity of expectation gives the same mean for any batch size.
+
+$$
+E[\hat g_B\mid w]=\frac1b\sum_{j=1}^bE[g_{I_j}\mid w]=\mu
+$$
+
+**Step 3.** Expand the outer product of the centered batch average.
+
+$$
+\operatorname{Cov}(\hat g_B\mid w)=\frac1{b^2}\sum_{j,k}E[(g_{I_j}-\mu)(g_{I_k}-\mu)^T\mid w]
+$$
+
+**Step 4.** Independent centered draws have zero cross covariance. Only b diagonal terms remain.
+
+$$
+\operatorname{Cov}(\hat g_B\mid w)=\frac{b\Sigma}{b^2}=\boxed{\Sigma/b}
+$$
+
+This is conditional on evaluating the batch at the same w; it is not a guarantee of an unbiased final parameter estimate or of a loss decrease at every step. Shuffled batches without replacement are dependent. At fixed w a uniformly chosen size-b subset has a finite-population covariance factor $(n-b)/(n-1)$ multiplying $\Sigma/b$ for n>1, and full batch has zero sampling noise. During an epoch, the next batch conditional on previous draws need not have the full-data mean because w and remaining rows depend on history.
+
+## Worked example: one row or both?
+
+Use the previous scalar design x=(1,2), y=(2,4), w=0 and eta=.2.
+
+**Step 1.** Calculate each contribution at the identical starting weight.
+
+$$
+g_1=1(1\cdot0-2)=-2,\qquad g_2=2(2\cdot0-4)=-8
+$$
+
+**Step 2.** Full-batch mean.
+
+$$
+g=(-2-8)/2=-5
+$$
+
+**Step 3.** Two alternative one-row updates, not two successive updates.
+
+$$
+w^{(1)}=0-.2(-2)=.4,\qquad w^{(2)}=0-.2(-8)=1.6
+$$
+
+**Step 4.** The full batch gives the expected update.
+
+$$
+w^{(B)}=0-.2(-5)=1
+$$
+
+**Step 5.** For a uniform single draw the centered gradients are +3 and -3.
+
+$$
+\operatorname{Var}(g_I)=(({-2}+5)^2+({-8}+5)^2)/2=9
+$$
+
+**Step 6.** Four independent draws with replacement reduce variance of the gradient average.
+
+$$
+\operatorname{Var}(\hat g_4)=9/4=2.25
+$$
+
+A batch average of both distinct rows is exactly -5 with zero variance. A size-two batch sampled with replacement might contain row one twice or row two twice and still be noisy.
+
+## Rows per update
+
+```text
+One epoch, 8 rows, shuffled
+batch size 1: [3] [0] [6] [1] [7] [2] [5] [4]  8 updates
+batch size 4: [3 0 6 1]   [7 2 5 4]           2 updates
+batch size 8: [3 0 6 1 7 2 5 4]               1 update
+```
+
+A comparison by number of updates alone would assign very different numbers of processed observations to these algorithms.
+
+## Native Python: enumerate every two-draw batch
+
+Use itertools to enumerate ordered samples with replacement. Verify the mean and variance without random sampling error.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+from itertools import product
+x=[1.,2.];y=[2.,4.];w=0.
+g=[a*(a*w-b) for a,b in zip(x,y)]
+print("Row gradients:",g)
+print("One-row steps:",[round(w-.2*v,2) for v in g])
+
+est=[sum(pair)/2 for pair in product(g,repeat=2)]
+mu=sum(est)/len(est)
+variance=sum((v-mu)**2 for v in est)/len(est)
+print("Two-draw averages:",est)
+print("Mean and variance:",mu,variance)
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Row gradients: [-2.0, -8.0]
+One-row steps: [0.4, 1.6]
+Two-draw averages: [-2.0, -5.0, -5.0, -8.0]
+Mean and variance: -5.0 4.5
+```
+
+**Code walkthrough.**
+
+- Lines 1–5: Compute the two individual contributions at fixed w.
+- Lines 7–11: The four ordered batches are equally likely. Compute the population variance, not a sample estimate.
+
+**Interpretation.** The batch mean is unchanged and variance is halved. This exact finite enumeration tests the formula without an estimator.
+
+**Common errors.** A sum instead of mean scales the step by batch size. Do not update w between calculating batch contributions.
+
+**Try it.** Enumerate four draws and verify variance 2.25.
+
+## NumPy: compare shuffled batches at equal epoch counts
+
+Train a two-feature linear regression on a fixed noisy synthetic design. Compare full, small and single-row batches at equal row-pass budgets, using the same shuffled sequence for each run. A shared learning rate is illustrative, not optimized for every batch size.
+
+**Runtime:** Python with `matplotlib`, `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(7)
+X=rng.normal(size=(128,2));y=X@np.array([2.,-1.])+rng.normal(0,.4,128)
+orders=[rng.permutation(len(y)) for _ in range(20)]
+ref=np.linalg.lstsq(X,y,rcond=None)[0]
+def loss(w):return np.mean((X@w-y)**2)/2
+
+for b in [1,16,128]:
+    w=np.zeros(2);trace=[loss(w)];updates=0
+    for order in orders:
+        for start in range(0,len(order),b):
+            ids=order[start:start+b]
+            g=X[ids].T@(X[ids]@w-y[ids])/len(ids)
+            w-=.04*g;updates+=1
+        trace.append(loss(w))
+    print(f"b={b}: updates={updates}, gap={loss(w)-loss(ref):.6f}")
+    plt.plot(trace,marker='.',label=f"batch {b}")
+plt.xlabel("Epoch (128 rows processed)");plt.ylabel("Training mean half-squared loss")
+plt.legend();plt.tight_layout();plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+b=1: updates=2560, gap=0.000552
+b=16: updates=160, gap=0.000056
+b=128: updates=20, gap=0.557224
+```
+
+**Code walkthrough.**
+
+- Lines 1–7: Generate the same training data and permutation schedule; use OLS as a fixed objective reference.
+- Lines 9–20: Use actual batch length, including a potentially short last batch. Compare loss per completed pass.
+
+**Interpretation.** Small batches make more updates at the same row budget, with more noise. The full batch uses 20 updates; the one-row batch uses 2560. This does not establish a universally optimal batch size or learning rate.
+
+**Common errors.** Do not reuse a mutable parameter vector as every history entry. Keep the seed and row budget explicit.
+
+**Try it.** Compare decreasing rates by epoch and record whether the late-stage loss fluctuates less.
+
+## Professional library: SGDRegressor inside a pipeline
+
+Fit on the first 100 measured Iris rows (a deliberate species-ordered distribution shift), predict petal widths for the last 50. Show that numeric convergence and finite predictions are distinct from performance under the shifted distribution.
+
+**Runtime:** Python with `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import SGDRegressor,LinearRegression
+from sklearn.metrics import mean_squared_error
+D=load_iris().data;X,y=D[:,:3],D[:,3]
+sgd=make_pipeline(StandardScaler(),SGDRegressor(random_state=7,max_iter=3000,tol=1e-5))
+sgd.fit(X[:100],y[:100])
+pred=sgd.predict(X[100:])
+print("Finite predictions:",bool(np.isfinite(pred).all()))
+print("SGD iterations:",sgd[-1].n_iter_)
+
+ols=make_pipeline(StandardScaler(),LinearRegression()).fit(X[:100],y[:100])
+for name,m in [("SGD",sgd),("OLS",ols)]:
+    print(f"{name}: train MSE={mean_squared_error(y[:100],m.predict(X[:100])):.6f}, shifted MSE={mean_squared_error(y[100:],m.predict(X[100:])):.6f}")
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Finite predictions: True
+SGD iterations: 139
+SGD: train MSE=0.013639, shifted MSE=0.136240
+OLS: train MSE=0.012438, shifted MSE=0.112393
+```
+
+**Code walkthrough.**
+
+- Lines 1–12: Fit preprocessing only on the first 100 rows. Library defaults include L2 regularization and a learning schedule, unlike the unregularized toy.
+- Lines 14–16: Compare with a stable direct solver; train and shifted holdout MSE do not measure optimizer gap for different penalized objectives.
+
+**Interpretation.** The source split places a different species in the holdout, so label the distribution shift rather than claim an IID benchmark. Finite predictions alone do not establish deployment suitability.
+
+**Common errors.** For streaming use `partial_fit` where appropriate, with preprocessing whose state and feature units are consistent across chunks. Repeated calls to `fit` may reset state.
+
+**Try it.** Repeat on a random split and explain why the two evaluation protocols answer different questions.
+
+### Interactive experiment: Update size under noisy estimates
+
+Explore the learning-rate preset as a deterministic reference for step size. Compare it to the noisy mini-batch learning curves above; the preset is not itself a simulation of stochastic sampling unless explicitly indicated by its controls. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+A large dense batch costs O(bp) per gradient and O(np) over one epoch, with O(p) persistent parameter state plus the batch. Benchmark throughput, training curves, objective normalization and memory; avoid reading all data for a genuine stream. Schedules, shuffling, regularization and stopping matter jointly. For deployment, validate time/group splits and save preprocessing, batch size, seed and optimizer state. If training is unstable, first check shape, target scale and learning rate rather than assuming batch size alone is at fault.
+
+## Assumptions to keep visible
+
+Unbiasedness here requires uniform sampling and evaluating all batch contributions at the same fixed w. Correlated or weighted sampling needs corrected formulas.
+
+## Practice: problems and hints
+
+### Exercise 1: For n=100 and b=16, how many updates per shuffled epoch?
+
+**Hint:** Include the short last batch.
+
+### Exercise 2: One sampled gradient has variance 64. What is variance for b=8 independent draws?
+
+**Hint:** Use the fixed-w covariance result.
+
+### Exercise 3: A weighted sampler picks rare examples more often. Is the ordinary mean still unbiased for the uniform objective?
+
+**Hint:** Write the expected value using the actual sampling probabilities.
+
+### Exercise 4: Compute mean gradient using batches of both toy rows.
+
+**Hint:** Average, do not sum unless changing the learning rate.
+
+### Exercise 5: Under independent sampling, how much smaller is gradient variance at batch size four?
+
+**Hint:** Variance of an average.
+
+## Complete worked solutions
+
+### Solution 1
+
+Six batches cover 96 rows; a seventh covers four. Divide the last gradient sum by four, not sixteen, if using the batch mean.
+
+### Solution 2
+
+64/8=8. Standard deviation is square root of 8, about 2.828, not 8.
+
+### Solution 3
+
+No, in general $E[g_I]=\sum_i p_i g_i$. If every p_i is positive, $g_I/(np_i)$ is unbiased for the uniform mean at fixed w. Large inverse weights may increase variance; alternatively define an intentionally reweighted objective.
+
+### Solution 4
+
+Gradient is -5, not -10; sum and mean objectives differ by a scale factor.
+
+### Solution 5
+
+One quarter of single-sample variance, conditional on a fixed parameter vector.
+
+## Knowledge checks
+
+**What remains fixed when computing one batch gradient?**
+
+- A. The row index for all training
+- B. The current parameter vector
+- C. The model after all epochs
+
+**Answer:** B. All contributions are evaluated at the same w before updating.
+
+**What does doubling independent batch size do to gradient covariance at fixed w?**
+
+- A. Halves it
+- B. Doubles it
+- C. Makes it exactly zero
+
+**Answer:** A. Covariance is Sigma/b; zero generally requires no individual variance or a full distinct batch.
+
+**Is a lower loss guaranteed on every stochastic step?**
+
+- A. Yes for all rates
+- B. Yes for every unbiased gradient
+- C. No
+
+**Answer:** C. An unbiased random estimate can point poorly and a finite step can overshoot.
+
+## Interview preparation
+
+Why use mini-batches instead of one-row SGD? They reduce sampling variance and exploit matrix operations. Is a shuffled epoch equivalent to independent draws? No; rows are dependent and parameters change. Why compare epochs and updates? They measure different computational budgets, and neither alone measures wall time.
+
+## Revision notes
+
+Keep parameter evaluation fixed within a batch; average, do not accidentally sum; report row budget, update count and evaluation protocol.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/linear_model.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-sgd-and-mini-batch-gradient-descent-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Write the full gradient as an average of n per-row gradients.
+
+2. A uniform row index has expectation equal to that average.
+
+3. Average b independently sampled row gradients; expectation stays the same and variance scales as one over b when their variances are finite.
+
+4. Update parameters only after computing the batch average at the same current w; recomputing w per row is a different sequential update.
+
+### Solved numerical example
+
+At w=0 with examples (x,y)=(1,2),(2,4), individual gradients are -2 and -8. Their average is -5, matching batch descent. One random-row step with eta 0.2 gives w=0.4 or 1.6, while the full-batch step gives 1.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x, y = np.array([1., 2.]), np.array([2., 4.])
+w = 0.
+individual = x*(x*w-y)
+np.testing.assert_allclose(individual, [-2., -8.])
+assert individual.mean() == -5.
+np.testing.assert_allclose(w-.2*individual, [.4, 1.6])
+assert w-.2*individual.mean() == 1.
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import SGDRegressor
+X = load_iris().data
+model = make_pipeline(StandardScaler(), SGDRegressor(random_state=7, max_iter=3000, tol=1e-5))
+model.fit(X[:100, :3], X[:100, 3])
+assert np.isfinite(model.predict(X[100:, :3])).all()
+```

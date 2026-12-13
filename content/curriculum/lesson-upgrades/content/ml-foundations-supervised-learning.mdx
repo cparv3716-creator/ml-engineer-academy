@@ -4,47 +4,272 @@ title: "Supervised learning"
 status: published
 ---
 
-# Supervised learning
-
-## Introduction
-Supervised learning estimates a relationship between inputs and observed targets. The labels define the task, and their timing, meaning and quality determine what a fitted predictor can legitimately learn.
-
-## Learning objectives
-- `ml-foundations-supervised-learning-apply`: derive empirical squared-risk minimization for a constant predictor and distinguish conditional from causal prediction
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: none.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Supervised learning
 
-## Why the concept exists
-Examples with targets allow us to score candidate predictions and estimate a mapping without hand-writing every rule. The score must correspond to the real decision objective.
+## 1. Learning from paired examples
 
-## Real-world motivation
-A flower measurement can predict a species label; a service can predict future demand from information available at the decision time. A feature computed after the outcome would violate that timing requirement.
+Suppose a delivery service has records of distance, traffic and actual delivery duration. We want a function that takes information available when an order is placed and predicts duration before delivery happens. Each historical row has inputs and an observed target. This paired-example structure defines supervised learning. The model is not given the answer at inference time; it must use what it learned from training examples.
 
-## Intuitive explanation
-A teacher supplies example answers, but the model must work on new questions. Memorizing the teaching sheet is not the same as learning a useful relationship.
+**Learning objectives:** define features, labels, model and loss; distinguish empirical risk from population risk; derive optimal constant and conditional predictors under squared loss; contrast squared and absolute loss; fit and evaluate baselines; identify label leakage and causal misinterpretations.
 
-### Guided teaching lab
+## 2. Data, objective and evaluation
 
-Supervision provides examples of the desired output. A loss states what kinds of prediction errors matter; even a constant predictor changes when that loss changes.
+Let $(x_i,y_i)$, $i=1,\ldots,n$, denote labeled observations. $x_i$ is a vector of features and $y_i$ the target (numeric for regression, categorical for classification). A model $f_\theta(x)$ maps inputs to predictions with parameters $\theta$. The loss $\ell(\hat y,y)$ compares prediction $\hat y$ with observed target $y$. A training algorithm chooses parameters to approximately minimize average loss:
 
-## Detailed theory
-Population risk averages loss over the target input-output distribution. Empirical risk replaces that expectation with a training average. A model family limits possible predictors; fitting chooses parameters within it. Evaluation on independent relevant data estimates generalization. Even perfect conditional prediction does not establish what would happen under an intervention.
+$$
+\hat R(f)=\frac1n\sum_{i=1}^n\ell(f(x_i),y_i).
+$$
 
-### Guided teaching lab
+The hat indicates empirical or sample-based risk. The population risk under a specified target distribution of future input-target pairs $(X,Y)$ is
 
-Empirical risk averages observed training losses, while population risk averages over the intended deployment distribution. A model family limits the available functions. A baseline is valuable because it exposes the target, loss and evaluation unit before adding complexity.
+$$
+R(f)=E[\ell(f(X),Y)].
+$$
 
-## Mathematical formulation
-$R(f)=E[\ell(f(X),Y)]$ and $\hat R(f)=n^{-1}\sum_i\ell(f(x_i),y_i)$. Under squared loss, the optimal constant is $c=E[Y]$, and the optimal unrestricted conditional predictor is $f(x)=E[Y\mid X=x]$.
+Here $E$ is expectation, assuming the loss is integrable. Training loss is computed on the same examples that determined the predictor, so it is generally an optimistic estimate of future performance. To estimate risk, evaluate frozen behavior on independent relevant examples or an appropriate validation design. With time series, entity groups or distribution shift, a naive random split may be inappropriate.
 
-## Explanation of every symbol
-$X,Y$ denote random inputs and targets; $x_i,y_i$ observed pairs, f a prediction function, $\ell$ loss, R population risk, $\hat R$ training risk, n count and c a constant prediction. Conditional expectation averages among outcomes associated with an input.
+```text
+Historical features + historical targets
+                | fit on training rows
+                v
+          frozen predictor
+                | new features only
+                v
+              output ---- compare with separately observed target
+```
 
-## Step-by-step derivation
+Regression outputs numbers; classification can output class probabilities or scores. The choice of loss defines the kind of prediction learned. A delivery service may care about underestimating duration more than overestimating it, so plain squared error may not match the operational goal.
+
+## 3. Derive a useful constant baseline
+
+Before fitting a complicated model, ask what prediction minimizes a given loss without using features. Let $c$ be a constant numeric prediction and assume the random target $Y$ has finite second moment. Its population squared risk is
+
+$$
+R(c)=E[(Y-c)^2].
+$$
+
+Expand the square and use linearity of expectation, noting that $c$ is a fixed number:
+
+$$
+R(c)=E[Y^2]-2cE[Y]+c^2.
+$$
+
+Write $\mu=E[Y]$. Add and subtract $\mu^2$:
+
+$$
+R(c)=(E[Y^2]-\mu^2)+(c^2-2c\mu+\mu^2)
+$$
+
+$$
+\boxed{R(c)=\operatorname{Var}(Y)+(c-\mu)^2.}
+$$
+
+The variance is independent of $c$, and the square is nonnegative, equaling zero only at $c=\mu$. Therefore the optimal constant is the mean $c^*=\mu$. This proof also shows why the minimum risk is the target variance. If you know differentiation, $R'(c)=2c-2\mu=0$ gives the same answer, with second derivative 2.
+
+### 3.1 Finite data version
+
+On a training sample, replace expectation by average. Define $\bar y=n^{-1}\sum_i y_i$. Write $y_i-c=(y_i-\bar y)+(\bar y-c)$ and square:
+
+$$
+\frac1n\sum_i(y_i-c)^2=\frac1n\sum_i(y_i-\bar y)^2+\frac{2(\bar y-c)}n\sum_i(y_i-\bar y)+(\bar y-c)^2.
+$$
+
+The middle sum is $\sum_i y_i-n\bar y=0$. Thus the empirical risk is the average squared deviation from the sample mean plus $(\bar y-c)^2$. The minimizer is the sample mean. The variance term has denominator $n$, not the unbiased sample variance denominator $n-1$.
+
+For training targets $(1,2,6)$, the mean is $(1+2+6)/3=3$. At $c=3$ the squared errors are $4,1,9$; loss is $14/3\approx4.666667$. At $c=2$ they are $1,0,16$; loss $17/3\approx5.666667$. The difference is $(3-2)^2=1$, exactly as the decomposition predicts.
+
+**Purpose and requirements.** Native Python; calculate the constant baseline and empirical risk directly.
+
+```python
+y=[1.,2.,6.]
+mean=sum(y)/len(y)
+def mse(c):
+    return sum((v-c)**2 for v in y)/len(y)
+print("Mean:",mean)
+print(f"MSE at mean: {mse(mean):.6f}")
+print(f"MSE at 2: {mse(2):.6f}")
+print("Residual sum:",sum(v-mean for v in y))
+```
+
+**Expected printed output**
+
+```text
+Mean: 3.0
+MSE at mean: 4.666667
+MSE at 2: 5.666667
+Residual sum: 0.0
+```
+
+The function sums squared errors before dividing by sample count. The residuals around the mean sum to zero, explaining why the cross term cancels in the derivation. Empty target lists must be rejected in a reusable implementation.
+
+## 4. What if we change the loss?
+
+Absolute loss is $|Y-c|$, where the vertical bars mean magnitude. The optimal constant for absolute loss is a median. To see why, move $c$ within an interval containing no sample targets: each target below $c$ contributes slope +1 and each above contributes slope -1. The total slope is the number below minus the number above. A median has at least half of the mass on either side in the weak sense; the piecewise-linear objective cannot decrease by moving farther in either direction. With an even sample, every value between the two middle sorted values minimizes absolute loss.
+
+For $(1,2,6)$, the median is 2 and MAE is $(1+0+4)/3=5/3$. At the mean 3, MAE is $(2+1+3)/3=2$. Changing loss changes the optimal prediction, not merely the reported score. Squared loss emphasizes large errors; absolute loss is more resistant to extreme values. A classification baseline can predict the most common training class for 0-1 loss, or predict the full training class proportions for log loss.
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; compare losses over a grid of constant predictions.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+y=np.array([1.,2.,6.])
+c=np.linspace(0,7,141)
+residuals=y[None,:]-c[:,None]
+mse=(residuals**2).mean(axis=1)
+mae=np.abs(residuals).mean(axis=1)
+fig,ax=plt.subplots(1,2,figsize=(8,3.5))
+ax[0].plot(c,mse); ax[0].axvline(3,linestyle="--",label="Mean")
+ax[1].plot(c,mae); ax[1].axvline(2,linestyle="--",label="Median")
+for a,title in zip(ax,["Squared loss","Absolute loss"]):
+    a.set(xlabel="Constant prediction",ylabel="Mean loss",title=title)
+    a.legend()
+fig.tight_layout()
+print("Grid optima:",float(c[mse.argmin()]),float(c[mae.argmin()]))
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Grid optima: 3.0 2.0
+```
+
+Rows of the residual matrix are candidate constants and columns are observed targets. The square produces a smooth parabola, while absolute loss produces piecewise-linear segments. Their different minima reflect different modeling targets.
+
+## 5. Features allow conditional predictions
+
+If we can use feature values, then under squared loss the optimal unrestricted predictor is
+
+$$
+f^*(x)=E[Y\mid X=x].
+$$
+
+To derive it, fix an input $x$ and apply the same square decomposition to the conditional distribution of $Y$ given $X=x$. Let $\mu(x)=E[Y\mid X=x]$. For any prediction $a$,
+
+$$
+E[(Y-a)^2\mid X=x]=\operatorname{Var}(Y\mid X=x)+(a-\mu(x))^2.
+$$
+
+The second term is minimized at $a=\mu(x)$. Averaging over $X$ preserves this pointwise minimization, assuming finite second moments and an admissible conditional mean predictor. Real model families may not contain this exact function, and finite data may not estimate it well. For binary $Y\in\{0,1\}$, the conditional mean equals $P(Y=1\mid X=x)$. Under equal-cost 0-1 decision loss, choose class 1 when this probability exceeds 0.5, with a tie convention.
+
+A conditional prediction is not necessarily causal. A rain prediction model may exploit umbrella sales as a correlated measurement. Increasing umbrella sales by intervention does not cause rain. Estimating effects of interventions requires a causal question and assumptions or experimental design, not ordinary predictive training alone.
+
+## 6. Professional library baselines
+
+**Purpose and requirements.** Optional scikit-learn; fit mean and class-prior baselines, then evaluate on held-out inputs.
+
+```python
+import numpy as np
+from sklearn.dummy import DummyRegressor,DummyClassifier
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_squared_error,accuracy_score
+reg=DummyRegressor(strategy="mean").fit([[1],[2],[3]],[1,2,6])
+print("Regression predictions:",reg.predict([[4],[5]]).tolist())
+print(f"New-target MSE: {mean_squared_error([4,2],reg.predict([[4],[5]])):.1f}")
+X,y=load_iris(return_X_y=True)
+Xtr,Xte,ytr,yte=train_test_split(X,y,test_size=.3,stratify=y,random_state=7)
+clf=DummyClassifier(strategy="prior").fit(Xtr,ytr)
+print("Class priors:",np.round(clf.predict_proba(Xte[:1])[0],3).tolist())
+print(f"Held-out baseline accuracy: {accuracy_score(yte,clf.predict(Xte)):.3f}")
+```
+
+**Expected printed output**
+
+```text
+Regression predictions: [3.0, 3.0]
+New-target MSE: 1.0
+Class priors: [0.333, 0.333, 0.333]
+Held-out baseline accuracy: 0.333
+```
+
+Both estimators ignore actual feature values. The dummy regressor learns the training mean; the dummy classifier learns class frequencies. The stratified training split has 35 flowers per class, so each prior is one third. Use these as baselines, not deployment benchmarks.
+
+The toy regression example deliberately fits on three training targets and evaluates on distinct numeric targets. The classification example fits class priors on a stratified Iris training split. With balanced training classes, all predicted probabilities are one third, regardless of feature values. The majority-class tie resolves consistently according to class order in this estimator. This is not a flower recognizer; it is a reference level. No test label was used for fitting. A trained richer model must earn its improvement on a fair comparison.
+
+## 7. Supervised project design
+
+For delivery-duration prediction, specify:
+
+- Target: minutes between acceptance and delivery, including how canceled deliveries are handled. Define the label collection mechanism and possible noise.
+- Prediction time: order acceptance; distance and traffic known at that timestamp may be features. Actual arrival time, later route edits and post-delivery ratings must not be inputs.
+- Model and loss: start with a median or mean duration baseline, then use an appropriate regression model. Report MAE, tail error and a decision-relevant metric.
+- Split: earlier orders for training, later orders for evaluation; keep multiple records of the same order together. Fit preprocessing on training only.
+- Evaluation and monitoring: compare against a fixed baseline on held-out time periods; examine subgroup error and missing features. Document changes in traffic and service coverage.
+
+Supervised learning needs labeled observations that represent the task. Noise, selection bias, distribution changes and proxy targets can compromise the result. Unsupervised learning instead uses structure without target labels in its defining objective; reinforcement learning considers consequences of sequential actions. These are different learning signals, and hybrid systems can use more than one.
+
+## 8. Exercises with solutions
+
+### A. Calculate squared risk
+
+For labels $(2,4,9)$, compute the best constant and mean squared loss. **Solution:** mean $(2+4+9)/3=5$; squared errors $9,1,16$ sum to 26, giving $26/3\approx8.666667$. At constant 4 the loss is $29/3$, exactly one larger.
+
+### B. Absolute-loss optimum
+
+Labels are $(2,3,100)$. Which constant minimizes MAE and which minimizes MSE? **Solution:** median 3 minimizes absolute loss: $(1+0+97)/3=98/3$. Mean 35 minimizes squared loss; the large target pulls it much farther than the median. The objective determines the estimand.
+
+### C. Conditional mean from a group
+
+An input category A has observed targets 2 and 4; B has 8 and 10. A model may predict a separate constant per category. **Solution:** for A, mean 3; B, mean 9. Each squared residual is 1, so empirical risk is 1. The global mean is 6, giving squared errors 16,4,4,16 and average 10. A group model fits these rows better; evaluate it on fresh rows to assess whether group relationships generalize.
+
+### D. Debug loss shapes
+
+A vector of predictions has NumPy shape `(n,1)` while targets have shape `(n,)`. Why is `((pred-y)**2).mean()` dangerous? **Solution:** broadcasting can create an `(n,n)` matrix of every prediction-target pair, not one error per row. Align both to `(n,)` or `(n,1)` and verify that each sample has exactly one residual. The next code illustrates this bug on three predictions.
+
+**Purpose and requirements.** Optional NumPy; demonstrate accidental broadcasting, then align target and prediction shapes.
+
+```python
+import numpy as np
+p=np.array([[1.],[2.],[3.]])
+y=np.array([1.,2.,3.])
+bad=p-y
+correct=p[:,0]-y
+print("Wrong residual shape:",bad.shape)
+print(f"Wrong MSE: {(bad**2).mean():.6f}")
+print("Right residual shape:",correct.shape)
+print(f"Right MSE: {(correct**2).mean():.6f}")
+```
+
+**Expected printed output**
+
+```text
+Wrong residual shape: (3, 3)
+Wrong MSE: 1.333333
+Right residual shape: (3,)
+Right MSE: 0.000000
+```
+
+The bad subtraction creates nine pairwise residuals, including mismatched samples. Selecting the single feature/output column creates a vector with the same sample axis as y. Equal shapes alone do not ensure rows have been aligned by identity.
+
+### E. Leakage and causality
+
+A hospital predicts patient discharge time using a field completed at discharge. Can a model using that feature be deployed at admission? **Solution:** no; the feature is unavailable at the decision timestamp and leaks the future outcome. Fit a new model using admission-time information only and test on appropriately separated patients. Even a good predictor does not identify what treatment would reduce stay length.
+
+### F. Interview question
+
+Why might training error be low while test error is high? **Solution:** the model can fit chance patterns, memorize records, learn leaked information or face a shifted evaluation distribution. Investigate split design, learning curves, data quality and model complexity. Training risk estimates are optimized on the training set; test performance concerns different observations.
+
+## 9. Revision and reading
+
+Supervised learning uses target-linked loss to estimate a mapping. Squared loss estimates conditional means; absolute loss estimates medians. Empirical risk is an observed average, population risk is an expectation under a target distribution. Always state the decision timestamp, label definition, loss, baseline and validation scheme. Prediction is not intervention.
+
+- [scikit-learn dummy estimators](https://scikit-learn.org/stable/modules/model_evaluation.html#dummy-estimators)
+- [Stanford statistical learning resources](https://www.statlearning.com/)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `ml-foundations-supervised-learning-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 For a constant c, expand $E[(Y-c)^2]=E[Y^2]-2cE[Y]+c^2$. Differentiate to obtain $2c-2E[Y]$; zero gives $c=E[Y]$, and positive second derivative proves a minimum. For a predictor depending on x, apply the same argument separately to each conditional distribution of Y given x. In a finite sample, replacing expectations by means gives the training-target mean.
 
 ### Guided mathematical steps
@@ -69,15 +294,21 @@ $$J^{\prime\prime}(c)=2>0$$
 
 $$J(3)=(4+1+9)/3=14/3$$
 
-## Solved numerical example
+### Solved numerical example
+
 With targets $(1,2,6)$, their mean is 3. Squared residuals from constant 3 are $(4,1,9)$, giving mean loss $14/3$. At constant 2, squared residuals are $(1,0,16)$, giving $17/3$. Training loss is lower at the derived optimum.
 
 ### Guided teaching lab
 
 Targets [1,2,6] average to three. Constant three yields squared residuals [4,1,9] and mean 14/3. Constant two yields [1,0,16] and mean 17/3. For absolute error, constant two instead gives total five versus constant three’s total six.
 
-## Python implementation from scratch
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+### Assumptions
+
+The expected-risk formulation requires a defined target distribution and integrable loss. The mean-optimality derivation requires finite second moment for finite squared risk.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -89,26 +320,6 @@ assert np.mean((y-c)**2) < np.mean((y-2.)**2)
 np.testing.assert_allclose(np.sum(y-c), 0.)
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `y`. Construct a NumPy array from the shown values; dtype controls numeric or string representation and the permitted operations.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `c`. This expression uses `divide` on `y.sum()` and `len(y)`; grouping and shapes determine the mathematical operation.
-- Line 4: Check the independently stated condition `c == 3.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 5: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 6: Check the independently stated condition `np.mean((y - c) ** 2) < np.mean((y - 2.0) ** 2)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The NumPy scratch block makes the objective or update explicit. Check shapes before reducing across observations, preserve a separate feature axis, and compare a small hand-computed result before using a larger dataset. Vectorization is an implementation technique, not a different learning principle.
-
-## Professional library implementation
-The professional example uses the bundled, measured Iris dataset with fixed choices and no network download. It checks an implementation property rather than promising a predictive score. Dataset availability and deterministic computation do not establish representativeness or causal validity.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -117,75 +328,3 @@ X, y = load_iris(return_X_y=True)
 model = DummyClassifier(strategy='prior').fit(X, y)
 np.testing.assert_allclose(model.predict_proba(X[:2]), np.full((2, 3), 1/3))
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.datasets import load_iris` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from sklearn.dummy import DummyClassifier` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `(X, y)`. Call `load_iris` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `model`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 6: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The scratch block checks the exact mean-loss minimizer. The real-data library baseline estimates class priors, not a sophisticated flower model. Probability normalization is checked without inventing held-out performance.
-
-## Visualization
-Draw labeled points and a horizontal constant line. Show how shifting that line changes the residual rectangles. Then show separate training and evaluation boxes, with a one-way arrow carrying the frozen predictor.
-
-## Practical implications
-Write the prediction time, target definition and allowable feature timestamps before training. Compare against an honest baseline. Keep entity groups together if multiple rows belong to one subject.
-
-## Assumptions
-The expected-risk formulation requires a defined target distribution and integrable loss. The mean-optimality derivation requires finite second moment for finite squared risk.
-
-## Advantages
-Targets provide a direct training signal and task-specific evaluation. Computing a constant squared-loss optimum costs $O(n)$ and requires only the target mean.
-
-## Limitations
-Label noise, selection and deployment shift can undermine training. Strong predictive correlation does not establish a treatment effect or fairness.
-
-## Common mistakes
-Do not leak labels into features or optimize against test outcomes. Do not assume the training loss equals deployment risk. Do not confuse regression of an observational target with a causal effect estimate.
-
-### Guided teaching lab
-
-Do not confuse labels with model predictions or a lower training objective with demonstrated population improvement. Causal intervention questions need assumptions beyond supervised association.
-
-## Comparison with alternatives
-Unsupervised learning uses no target for its defining objective. Reinforcement learning uses consequences of actions over time rather than a fixed table of independent answers.
-
-## Coding exercises
-Use absolute loss instead of squared loss on $(1,2,6)$. Answer: the median 2 minimizes absolute error, demonstrating that changing loss changes the optimal prediction.
-
-### Guided teaching lab
-
-Compare the mean and median under both losses. Hint 1: compute individual errors before averaging. Hint 2: absolute and squared penalties favor different compromises. Worked solution: mean three minimizes squared loss; median two minimizes absolute loss for this fixture. Neither prediction should be selected by its training metric without an appropriate independent evaluation.
-
-## Mathematical exercises
-Show empirical squared loss decomposes into sample variance plus squared distance from the sample mean. Answer: expand $y_i-c=(y_i-\bar y)+(\bar y-c)$; the cross term sums to zero.
-
-## Quiz with answer explanations
-Does the best squared-loss predictor necessarily equal the conditional median?
-
-A: Yes
-
-B: No, it is the conditional mean
-
-Answer: B. The conditional median corresponds to absolute loss under the usual minimization conditions.
-
-## Real-world mini-project
-Specify an Iris prediction task, fit a prior baseline using only training rows and report the evaluation protocol before fitting a richer model. Include an audit for target and timestamp leakage.
-
-## Interview questions
-Why separate risk and empirical risk? Answer: one is a distributional expectation, the other a finite-data estimate optimized during training. What defines the task? Answer: target semantics, available inputs, decision time and loss.
-
-## Revision summary
-Supervision supplies target-linked loss. Derive the estimator for that loss and evaluate the frozen result on data representing intended use.
-
-## Further reading
-- [Scikit-learn user guide](https://scikit-learn.org/stable/user_guide.html)

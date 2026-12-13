@@ -73,7 +73,13 @@ def execution_records(files,lid):
         if name==f'evidence/execution/{lid}.json' or name.startswith(f'evidence/execution/{lid}/') and name.endswith('.json') and not name.endswith('/index.json'):
             value=unique_json(data.decode('utf-8'))
             records=value if isinstance(value,list) else value.get('examples',[value])
-            selected.extend((name,r) for r in records if isinstance(r,dict) and 'source' in r)
+            for record in records:
+                if not isinstance(record,dict):continue
+                r=dict(record)
+                if 'exact_source' in r:
+                    for original,normalized in [('exact_source','source'),('fence_index','fenceIndex'),('expected_stdout','expectedStdout'),('actual_stdout','actualStdout'),('actual_stderr','actualStderr'),('source_sha256','sourceSha256'),('exit_status','actualExitStatus')]:
+                        if original in r:r[normalized]=r[original]
+                if 'source' in r:selected.append((name,r))
     return selected
 
 

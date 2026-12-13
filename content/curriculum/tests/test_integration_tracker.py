@@ -9,11 +9,12 @@ def test_all_ids_have_distinct_provenance_and_verification_states():
     tracker = build()
     assert tracker['summary']['lessons'] == 285
     staged = (ROOT/'references/four-author-staging.json').exists()
-    assert tracker['summary']['contentPublished'] == (259 if staged else 226)
-    assert tracker['summary']['codexUpgraded'] == (259 if staged else 226)
-    assert tracker['summary']['codeVerified'] == (259 if staged else 226)
-    assert tracker['summary']['sidecarVerified'] == (259 if staged else 226)
-    assert tracker['summary']['specialistAuthorUpgraded'] == (222 if staged else 0)
+    final = (ROOT/'references/chatgpt3-staging.json').exists()
+    assert tracker['summary']['contentPublished'] == (285 if final else 259 if staged else 226)
+    assert tracker['summary']['codexUpgraded'] == (285 if final else 259 if staged else 226)
+    assert tracker['summary']['codeVerified'] == (285 if final else 259 if staged else 226)
+    assert tracker['summary']['sidecarVerified'] == (285 if final else 259 if staged else 226)
+    assert tracker['summary']['specialistAuthorUpgraded'] == (285 if final else 222 if staged else 0)
     for field in ( 'independentlyReviewed', 'mathematicsVerified', 'teachingApproved', 'browserTested'):
         assert tracker['summary'][field] == 0
     assert all(not r['teachingApproved'] for r in tracker['lessons'])

@@ -220,53 +220,53 @@ The manifest is authoritative. Status is shown for each lesson; a planned entry 
 
 ### Linear representations
 
-- `dimensionality-curse-of-dimensionality` — Curse of dimensionality (planned)
-- `dimensionality-feature-selection-vs-extraction` — Feature selection vs extraction (planned)
-- `dimensionality-pca-covariance-matrix-and-principal-components` — PCA, covariance matrix and principal components (planned)
-- `dimensionality-eigenvectors-eigenvalues-and-explained-variance` — Eigenvectors, eigenvalues and explained variance (planned)
-- `dimensionality-svd` — SVD (planned)
-- `dimensionality-lda` — LDA (planned)
+- `dimensionality-curse-of-dimensionality` — Curse of dimensionality (published)
+- `dimensionality-feature-selection-vs-extraction` — Feature selection vs extraction (published)
+- `dimensionality-pca-covariance-matrix-and-principal-components` — PCA, covariance matrix and principal components (published)
+- `dimensionality-eigenvectors-eigenvalues-and-explained-variance` — Eigenvectors, eigenvalues and explained variance (published)
+- `dimensionality-svd` — SVD (published)
+- `dimensionality-lda` — LDA (published)
 
 ### Nonlinear representations
 
-- `dimensionality-t-sne` — t-SNE (planned)
-- `dimensionality-umap` — UMAP (planned)
+- `dimensionality-t-sne` — t-SNE (published)
+- `dimensionality-umap` — UMAP (published)
 
 ## Track 8: Supervised Machine Learning
 
 ### Regression
 
 - `supervised-simple-linear-regression` — Simple Linear Regression (published)
-- `supervised-multiple-linear-regression-and-ordinary-least-squares` — Multiple Linear Regression and Ordinary Least Squares (planned)
-- `supervised-polynomial-regression` — Polynomial Regression (planned)
-- `supervised-ridge-lasso-and-elasticnet` — Ridge, Lasso and ElasticNet (planned)
-- `supervised-gradient-descent` — Gradient Descent (planned)
-- `supervised-sgd-and-mini-batch-gradient-descent` — SGD and Mini-batch Gradient Descent (planned)
+- `supervised-multiple-linear-regression-and-ordinary-least-squares` — Multiple Linear Regression and Ordinary Least Squares (published)
+- `supervised-polynomial-regression` — Polynomial Regression (published)
+- `supervised-ridge-lasso-and-elasticnet` — Ridge, Lasso and ElasticNet (published)
+- `supervised-gradient-descent` — Gradient Descent (published)
+- `supervised-sgd-and-mini-batch-gradient-descent` — SGD and Mini-batch Gradient Descent (published)
 
 ### Classification
 
-- `supervised-perceptron` — Perceptron (planned)
-- `supervised-logistic-regression-sigmoid-and-log-odds` — Logistic Regression, sigmoid and log odds (planned)
-- `supervised-maximum-likelihood-and-binary-cross-entropy` — Maximum Likelihood and Binary Cross Entropy (planned)
-- `supervised-multiclass-classification-and-softmax` — Multiclass Classification and softmax (planned)
-- `supervised-decision-thresholds` — Decision Thresholds (planned)
+- `supervised-perceptron` — Perceptron (published)
+- `supervised-logistic-regression-sigmoid-and-log-odds` — Logistic Regression, sigmoid and log odds (published)
+- `supervised-maximum-likelihood-and-binary-cross-entropy` — Maximum Likelihood and Binary Cross Entropy (published)
+- `supervised-multiclass-classification-and-softmax` — Multiclass Classification and softmax (published)
+- `supervised-decision-thresholds` — Decision Thresholds (published)
 
 ### Additional supervised models
 
-- `supervised-k-nearest-neighbors` — K-Nearest Neighbors (planned)
-- `supervised-support-vector-machines-and-kernels` — Support Vector Machines and kernels (planned)
-- `supervised-naive-bayes` — Naive Bayes (planned)
+- `supervised-k-nearest-neighbors` — K-Nearest Neighbors (published)
+- `supervised-support-vector-machines-and-kernels` — Support Vector Machines and kernels (published)
+- `supervised-naive-bayes` — Naive Bayes (published)
 
 ### Regression metrics
 
-- `supervised-mae-mse-and-rmse` — MAE, MSE and RMSE (planned)
-- `supervised-r-squared-and-adjusted-r-squared` — R-squared and Adjusted R-squared (planned)
+- `supervised-mae-mse-and-rmse` — MAE, MSE and RMSE (published)
+- `supervised-r-squared-and-adjusted-r-squared` — R-squared and Adjusted R-squared (published)
 
 ### Classification metrics
 
-- `supervised-confusion-matrix-accuracy-and-specificity` — Confusion Matrix, accuracy and specificity (planned)
-- `supervised-precision-recall-and-f1` — Precision, recall and F1 (planned)
-- `supervised-roc-auc-and-pr-auc` — ROC-AUC and PR-AUC (planned)
+- `supervised-confusion-matrix-accuracy-and-specificity` — Confusion Matrix, accuracy and specificity (published)
+- `supervised-precision-recall-and-f1` — Precision, recall and F1 (published)
+- `supervised-roc-auc-and-pr-auc` — ROC-AUC and PR-AUC (published)
 
 ## Track 9: Trees and Ensemble Learning
 

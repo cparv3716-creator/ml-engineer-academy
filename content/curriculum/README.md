@@ -2,11 +2,13 @@
 
 This directory is the educational content owned by Agent C. It contains a complete master taxonomy, an 18-week accelerated first-pass roadmap and published educational units. Publication means the stated unit is authored and checked; it does not mean a learner has mastered a specialization or deployed its optional systems.
 
-Current catalog: **18 tracks, 54 modules, 285 lesson entries: 259 published and 26 planned**.
+Current catalog: **18 tracks, 54 modules, 285 lesson entries: 285 published and zero planned**.
 
-The four-author staging ledger is [references/four-author-acceptance.json](references/four-author-acceptance.json); it records 222 source decisions and explicit optional-runtime boundaries. Isolated execution evidence covers 1,234 core checks; it does not certify optional frameworks, GPU examples or independent teaching approval. See [the staging workflow](../../docs/curriculum/FOUR_AUTHOR_IMPORT_WORKFLOW.md).
+The final 285-lesson inventory is [references/final-285-inventory.json](references/final-285-inventory.json). ChatGPT 3 adds its 63 accepted lessons, including the 26 final publications. All 222 previously accepted author lesson files and sidecars remain byte-identical. The full corpus has 1,582 source-bound core checks; 348 were independently replayed for the final author. See [the final-author workflow](../../docs/curriculum/CHATGPT3_INTEGRATION_WORKFLOW.md).
 
-Current all-285 integration states are recorded in [quality-integration-tracker.json](quality-integration-tracker.json): 222 specialist-integrated lessons, source-bound core execution, and seven browser-tested lessons. Independent teaching approval is explicitly pending. The older quality tracker is retained as a historical checkpoint.
+The historical four-author staging ledger is [references/four-author-acceptance.json](references/four-author-acceptance.json); it records 222 source decisions and explicit optional-runtime boundaries. Isolated execution evidence covers 1,234 core checks; it does not certify optional frameworks, GPU examples or independent teaching approval. See [the staging workflow](../../docs/curriculum/FOUR_AUTHOR_IMPORT_WORKFLOW.md).
+
+Current all-285 integration states are recorded in [quality-integration-tracker.json](quality-integration-tracker.json): 285 specialist-integrated lessons, source-bound core execution, and source-specific browser evidence. Independent teaching approval is explicitly pending. The older quality tracker is retained as a historical checkpoint.
 
 Interactive teaching upgrades are tracked separately in [quality-tracker.json](quality-tracker.json) and [LESSON_UPGRADE_STATUS.md](LESSON_UPGRADE_STATUS.md). Static v1 sidecars live in `interactions/`; their existence does not certify frontend rendering or browser interaction. Reviewed source overlays and exact example checks survive regeneration. See [authoring guidance](../../docs/curriculum/INTERACTION_AUTHORING.md) and the [unsupported-capability backlog](interactions-backlog.json).
 

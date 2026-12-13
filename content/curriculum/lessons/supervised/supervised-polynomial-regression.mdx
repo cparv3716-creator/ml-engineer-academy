@@ -1,0 +1,395 @@
+---
+id: supervised-polynomial-regression
+title: "Polynomial Regression"
+status: published
+---
+
+Required lesson IDs: `supervised-simple-linear-regression`.
+
+# Polynomial Regression
+
+## Why this matters
+
+The relationship between a feature and target can curve. A straight-line model cannot fit a symmetric U-shaped response such as a simplified squared distance cost. Polynomial regression creates new features from powers of the input, then fits a linear model in those features. This is a useful bridge between linear algebra and nonlinear prediction: the curve can be nonlinear in x while training remains a linear least-squares problem.
+
+## Learning objectives
+
+- Build polynomial feature matrices and derive the corresponding least-squares equations.
+- Solve a degree-two example and compare with a degree-one baseline.
+- Use a leakage-safe library pipeline to compare degrees and expose extrapolation risk.
+
+## Before you begin
+
+Know algebraic powers, summations, multiple regression and validation. A polynomial degree is the largest exponent, not the number of training iterations.
+
+## A nonlinear feature map with linear parameters
+
+For scalar input x and degree d, define basis $\phi(x)=(1,x,x^2,\ldots,x^d)^T$. A coefficient vector $\beta=(\beta_0,\ldots,\beta_d)^T$ gives
+
+$$
+f(x)=\sum_{j=0}^d\beta_jx^j=\phi(x)^T\beta.
+$$
+
+The nonlinearity is in the fixed basis functions, not the coefficients. For multiple measured features, a full polynomial map can include interactions such as $x_1x_2$ as well as squares; the number of monomials of total degree at most d in p variables including the constant is $\binom{p+d}{d}$. Growth can be rapid: p=10,d=3 gives 286 terms. The column of ones represents the intercept and should not be duplicated if the estimator already fits one.
+
+High powers can span very different magnitudes and become nearly collinear. Centering, scaling, alternative bases (orthogonal polynomials or splines), and regularization can improve conditioning. Increasing degree reduces or preserves training OLS loss on nested bases, but may worsen held-out performance.
+
+Centering and scale influence monomial conditioning. Degree is a hyperparameter selected on development data. A polynomial with enough degrees can interpolate distinct scalar training inputs, but noise and poorly covered regions can make that fit unstable. A linear solver handles coefficients even though prediction is nonlinear in the original x.
+
+## Build and fit the polynomial design
+
+For n rows, define $\Phi\in\mathbb R^{n\times(d+1)}$ by $\Phi_{ij}=x_i^j$ for j=0,...,d. Let y contain n numeric labels.
+
+**Step 1.** Evaluate each basis function on every row.
+
+$$
+\Phi=\begin{bmatrix}1&x_1&x_1^2&\cdots&x_1^d\\1&x_2&x_2^2&\cdots&x_2^d\\\vdots&\vdots&\vdots&&\vdots\\1&x_n&x_n^2&\cdots&x_n^d\end{bmatrix}
+$$
+
+**Step 2.** Use linear least squares in the expanded representation.
+
+$$
+\hat y=\Phi\beta,\quad L=\tfrac12(\Phi\beta-y)^T(\Phi\beta-y)
+$$
+
+**Step 3.** Differentiate the squared residual norm using the chain rule.
+
+$$
+\nabla_\beta L=\Phi^T(\Phi\beta-y)
+$$
+
+**Step 4.** The stationary normal equation has the same form as multiple linear regression.
+
+$$
+\Phi^T\Phi\hat\beta=\Phi^Ty
+$$
+
+Use a stable solver; if the polynomial design is rank deficient, multiple coefficients may represent the same fitted curve on training points. For new x, evaluate exactly the same fitted basis and scaling. Degree and regularization are selected with development data.
+
+## Worked example: exact quadratic versus best straight line
+
+The training inputs are -1,0,1 and the constructed targets are 1,0,1. For degree two the design rows are (1,-1,1), (1,0,0), (1,1,1).
+
+**Step 1.** Set each exact prediction equal to its target.
+
+$$
+\beta_0-\beta_1+\beta_2=1,\quad \beta_0=0,\quad \beta_0+\beta_1+\beta_2=1
+$$
+
+**Step 2.** Add the first and third equations after using beta0=0.
+
+$$
+2\beta_2=2\Longrightarrow\beta_2=1
+$$
+
+**Step 3.** Subtract the first from the third.
+
+$$
+2\beta_1=0\Longrightarrow\beta_1=0
+$$
+
+**Step 4.** The fitted square interpolates at 0.5 and extrapolates at 2; here the construction is known.
+
+$$
+f(x)=x^2,\quad f(0.5)=0.25,\quad f(2)=4
+$$
+
+**Step 5.** For degree one, the centered numerator for the slope is zero by symmetry.
+
+$$
+\bar x=0,\ \bar y=2/3,\quad \sum_i x_i(y_i-\bar y)=(-1)(1/3)+(1)(1/3)=0
+$$
+
+**Step 6.** The best line is constant at the mean; compute each squared residual.
+
+$$
+\hat y_i=2/3,\quad MSE=\frac{(1/3)^2+(-2/3)^2+(1/3)^2}{3}=2/9
+$$
+
+The degree-two fit has zero training error in this exact example. Real noisy labels do not justify expecting zero error or a trustworthy extrapolation.
+
+## Native Python: basis expansion and inference
+
+Use loops to evaluate a polynomial with the hand-derived coefficients. Compare the degree-one training baseline with the degree-two result.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+def features(x,degree):
+    return [x**j for j in range(degree+1)]
+
+def predict(x,beta):
+    return sum(v*b for v,b in zip(features(x,len(beta)-1),beta))
+x=[-1,0,1]; y=[1,0,1]
+print("Design:",[features(v,2) for v in x])
+
+quad=[0.,0.,1.]
+line=[sum(y)/len(y),0.]
+for name,beta in [("line",line),("quadratic",quad)]:
+    p=[predict(v,beta) for v in x]
+    mse=sum((a-b)**2 for a,b in zip(y,p))/len(y)
+    print(f"{name} MSE={mse:.6f}")
+print("New predictions:",[predict(v,quad) for v in [.5,2.]])
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Design: [[1, -1, 1], [1, 0, 0], [1, 1, 1]]
+line MSE=0.222222
+quadratic MSE=0.000000
+New predictions: [0.25, 4.0]
+```
+
+**Code walkthrough.**
+
+- Lines 1–7: List powers from zero through degree; the dot product produces a scalar prediction.
+- Lines 9–15: Use analytic coefficients for the toy, compute each MSE, and evaluate the same basis on new points.
+
+**Interpretation.** The native implementation is inference with hand-solved parameters, not a general fit algorithm. The numerical baseline agrees with 2/9.
+
+**Common errors.** Python `^` means bitwise XOR, not exponentiation; use `**`. Preserve exponent order during inference.
+
+**Try it.** Add a cubic coefficient of 2; predict how negative and positive inputs change.
+
+## NumPy: solve and inspect conditioning
+
+Fit degrees one and two using least squares. A dense Vandermonde-style matrix exposes the numerical cost of large powers.
+
+**Runtime:** Python with `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+x=np.array([-1.,0.,1.]); y=x*x
+for d in [1,2]:
+    Phi=np.column_stack([x**j for j in range(d+1)])
+    beta=np.linalg.lstsq(Phi,y,rcond=None)[0]
+    print(f"degree={d}: beta={np.round(beta,6).tolist()}, MSE={np.mean((Phi@beta-y)**2):.6f}")
+
+u=np.linspace(100,110,20)
+raw=np.column_stack([u**j for j in range(6)])
+v=(u-u.mean())/u.std()
+scaled=np.column_stack([v**j for j in range(6)])
+print("Raw design condition exceeds scaled:",bool(np.linalg.cond(raw)>np.linalg.cond(scaled)))
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+degree=1: beta=[0.666667, 0.0], MSE=0.222222
+degree=2: beta=[-0.0, 0.0, 1.0], MSE=0.000000
+Raw design condition exceeds scaled: True
+```
+
+**Code walkthrough.**
+
+- Lines 1–6: Build each design, solve using least squares, and compute fitted residual loss.
+- Lines 8–12: Compare singular-value condition numbers for degree five with and without input centering and scaling. This is an illustrative conditioning calculation.
+
+**Interpretation.** Coefficients are close to [2/3,0] and [0,0,1]. Tiny signed zeros may differ. The large raw monomials are much more poorly conditioned in this example; scaling does not guarantee every polynomial problem is stable.
+
+**Common errors.** Use floating-point arrays. A square design can still be ill-conditioned or rank deficient; avoid inverse. If p powers are applied to raw large values, intermediate overflow can occur.
+
+**Try it.** Compare degree 2 and 10 on the same u values and see how conditioning changes.
+
+## Professional library: degree and extrapolation on measured Iris data
+
+Predict petal width from petal length using training-only scaling before polynomial expansion and ridge stabilization. Compare candidate degrees on a common development set; display interpolation and extrapolation explicitly.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scikit-learn`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler,PolynomialFeatures
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_squared_error
+D=load_iris().data
+X,y=D[:,2:3],D[:,3]
+tr,va=train_test_split(np.arange(len(y)),test_size=.3,random_state=7)
+lo,hi=X[tr].min(),X[tr].max()
+grid=np.linspace(lo-1,hi+1,200).reshape(-1,1)
+fig,ax=plt.subplots(figsize=(7,4.5))
+ax.scatter(X[tr,0],y[tr],s=14,alpha=.5,label="train")
+ax.scatter(X[va,0],y[va],s=20,marker="x",label="development")
+
+for degree in [1,2,5]:
+    pipe=make_pipeline(StandardScaler(),PolynomialFeatures(degree,include_bias=False),StandardScaler(),Ridge(alpha=1.))
+    pipe.fit(X[tr],y[tr])
+    p=pipe.predict(X[va])
+    print(f"degree={degree}: development RMSE={np.sqrt(mean_squared_error(y[va],p)):.4f} cm")
+    ax.plot(grid[:,0],pipe.predict(grid),label=f"degree {degree}")
+ax.axvspan(grid.min(),lo,color="gray",alpha=.15)
+ax.axvspan(hi,grid.max(),color="gray",alpha=.15,label="outside train range")
+ax.set(xlabel="Petal length (cm)",ylabel="Petal width (cm)",title="Degree comparison with extrapolation warning")
+ax.legend(fontsize=8,ncol=2)
+fig.tight_layout()
+plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+degree=1: development RMSE=0.1729 cm
+degree=2: development RMSE=0.1779 cm
+degree=5: development RMSE=0.1706 cm
+```
+
+**Code walkthrough.**
+
+- Lines 1–16: Define a measured scalar predictor and response in centimeters. Freeze split and plot range including a region outside observed training values.
+- Lines 18–29: Fit every transformation on training rows. First scale the input, then expand and scale basis columns; ridge fits the intercept. The gray bands mark predictions outside the training input range.
+
+**Interpretation.** Development RMSE guides degree selection on this split, but must not be used repeatedly as final test evidence. The high-degree curve can behave differently outside the observed range even with regularization.
+
+**Common errors.** `PolynomialFeatures(include_bias=False)` avoids a redundant constant. Do not choose degree on final test outcomes. A one-column array must have shape (n,1).
+
+**Try it.** Add an unregularized high-degree candidate on training data, compare curves and use nested validation to select degree and penalty.
+
+### Interactive experiment: Model complexity and held-out behavior
+
+Use the bias–variance teaching model to compare simple and flexible fits. Inspect how training fit and behavior on unseen data can differ; relate model complexity to polynomial degree rather than treating the lab as an Iris benchmark. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+Polynomial features are helpful for low-dimensional smooth relationships and interpretable interactions. They can be expensive in many dimensions and unstable at high degree, especially outside the observed domain. For a project use inner development folds for degree and ridge strength, record design dimension, condition estimate and residuals, then report one separate final evaluation. Compare simple linear, spline or domain-informed alternatives when a global polynomial is not appropriate.
+
+## Assumptions to keep visible
+
+The exact scratch target is constructed as a square; real data need not be polynomial. Units and extrapolation domain must be stated.
+
+## Practice: problems and hints
+
+### Exercise 1: For x1=2, x2=3, list all monomials of total degree at most two.
+
+**Hint:** Include the constant, first powers, squares and cross term.
+
+### Exercise 2: Why can a degree-four polynomial interpolate five distinct scalar inputs?
+
+**Hint:** Consider the Vandermonde design and number of parameters.
+
+### Exercise 3: A model scales validation columns separately before evaluating. Explain the defect.
+
+**Hint:** Are transformed inputs in the same coordinate system?
+
+### Exercise 4: Fit the exact quadratic with a degree-one basis.
+
+**Hint:** Use least squares for the now-overdetermined system.
+
+### Exercise 5: Is this nonlinear in beta?
+
+**Hint:** Inspect the sum of coefficient times fixed basis.
+
+## Complete worked solutions
+
+### Solution 1
+
+One ordering is [1,2,3,4,6,9] from [1,x1,x2,x1²,x1x2,x2²]. There are six terms, agreeing with choose(2+2,2)=6. A library may use a documented ordering; preserve it.
+
+### Solution 2
+
+The five powers from zero to four form a square Vandermonde matrix. Distinct input values give nonzero determinant (product of pairwise differences), hence a unique coefficient solution. This does not establish robustness to noise or extrapolation.
+
+### Solution 3
+
+Validation means and scales differ from training means and scales, so the fixed coefficients no longer refer to the same basis. It also uses held-out distribution information in fitting preprocessing. Use a single pipeline fitted on training data and call predict on raw held-out rows.
+
+### Solution 4
+
+The best line is constant 2/3 on the symmetric inputs, leaving mean squared error 2/9.
+
+### Solution 5
+
+No. It is linear in parameters, although nonlinear in x.
+
+## Knowledge checks
+
+**Polynomial regression is nonlinear in what?**
+
+- A. Always the fitted coefficients
+- B. Original input x, but linear in fixed-basis coefficients
+- C. Neither x nor beta for degree two
+
+**Answer:** B. Powers transform x; the prediction is still a dot product with beta.
+
+**What happens to training OLS SSE when a degree is increased in a nested basis?**
+
+- A. It must increase
+- B. It cannot increase at the exact optimum
+- C. Held-out SSE must also decrease
+
+**Answer:** B. The larger model contains the previous solution with new coefficients set to zero. Held-out behavior has no such guarantee.
+
+**What is the gray band in the plotted example?**
+
+- A. A confidence interval
+- B. Outside the range of training input values
+- C. Guaranteed zero-error area
+
+**Answer:** B. It explicitly warns about extrapolation, not statistical uncertainty.
+
+## Interview preparation
+
+**Interview:** Why can a polynomial fit use a linear solver? Fixed powers are columns; coefficients enter linearly. How many features result from multiple predictors? The combinatorial term count grows quickly. What mitigates high-degree instability? Training-only scaling, regularization, better-conditioned bases and validated degree choice.
+
+## Revision notes
+
+Expand inputs consistently, solve a linear problem in the coefficients, validate degree and regularization, and flag extrapolation.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/linear_model.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-polynomial-regression-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. List basis functions $1,x,\ldots,x^d$.
+
+2. Evaluate each basis on every training input to form Phi.
+
+3. Differentiate squared residuals to get $\Phi^T(\Phi\beta-y)=0$.
+
+4. Solve with QR/SVD; apply the same basis and fitted scaling to new x, never refitting on the prediction batch.
+
+### Solved numerical example
+
+At x equal to -1,0,1, the quadratic design is [[1,-1,1],[1,0,0],[1,1,1]]. For y=(1,0,1), the middle equation gives intercept zero; adding and subtracting the outer equations gives linear coefficient zero and quadratic coefficient one.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+x = np.array([-1., 0., 1.])
+Phi = np.column_stack([x**j for j in range(3)])
+y = x*x
+beta = np.linalg.solve(Phi, y)
+np.testing.assert_allclose(beta, [0., 0., 1.])
+new = np.array([.5, 2.])
+prediction = np.column_stack([new**j for j in range(3)])@beta
+np.testing.assert_allclose(prediction, [.25, 4.])
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import PolynomialFeatures, StandardScaler
+from sklearn.linear_model import Ridge
+X = load_iris().data
+model = make_pipeline(PolynomialFeatures(2, include_bias=False), StandardScaler(), Ridge(alpha=1.))
+model.fit(X[:100, :1], X[:100, 3])
+assert np.isfinite(model.predict(X[100:, :1])).all()
+assert model[0].n_output_features_ == 2
+```

@@ -4,47 +4,297 @@ title: "Training, validation and testing"
 status: published
 ---
 
-# Training, validation and testing
-
-## Introduction
-Training estimates model state, validation guides development choices, and testing evaluates the frozen procedure. These roles describe information flow, not merely three filenames.
-
-## Learning objectives
-- `ml-foundations-training-validation-and-testing-apply`: derive why frozen-model test loss estimates risk and why selection on test loss invalidates that role
-- Reproduce the worked calculation, check the implementation and identify its assumptions.
-
-## Prerequisites
 Required lesson IDs: `ml-foundations-features-labels-parameters-and-hyperparameters`.
 
-Follow these concept dependencies rather than treating catalog display order as a proof of readiness.
+# Training, validation and testing
 
-## Why the concept exists
-A model optimized on the same outcomes used to report its success can exploit accidental patterns. Separate evaluation supplies information not already consumed by fitting and selection.
+## 1. Separate learning from evidence about learning
 
-## Real-world motivation
-A model may learn coefficients on training flowers, choose regularization on validation flowers and report one final score on untouched test flowers. Repeated observations from one entity require group-aware separation.
+A student practices on exercises, changes strategies using rehearsal feedback, then sits a new exam. Similarly an ML system fits parameters on training data, uses validation to select settings, and uses independent test data to assess the resulting frozen procedure. The distinction is about **information flow**, not file names. If a dataset called `test.csv` chooses preprocessing or a threshold, it is development data regardless of its name.
 
-## Intuitive explanation
-Training is practice, validation is rehearsal used to change the method, and testing is the final unseen assessment. Looking at answers before the assessment changes what is being measured.
+**Learning objectives:** explain roles of three splits; derive the conditional test-risk identity and selection optimism inequality; prevent preprocessing, group and time leakage; implement disjoint splits and validation-only model selection; choose a split design appropriate for deployment.
 
-### Guided teaching lab
+## 2. Information flow
 
-Training fits candidates, validation guides selection, and testing estimates the selected procedure on untouched relevant data. Reusing the test to choose repeatedly turns it into validation.
+```text
+Training rows ----> fit preprocessing + model ------> candidate artifact
+                                                      |
+Validation rows ----> score candidates -------------> choose settings
+                                                      |
+                                    freeze / refit on allowed development data
+                                                      |
+Test rows ---------> apply frozen procedure --------> final assessment
 
-## Detailed theory
-Conditional on a frozen model, iid relevant test losses average to its population risk in expectation. Once test outcomes choose among candidates, the chosen result is an optimistically selected statistic. Stratification helps class balance but does not address entity dependence, time leakage or population mismatch. Fit preprocessing and resampling only inside the training side of each split.
+Do not send final test outcomes back into fitting or selection.
+```
 
-### Guided teaching lab
+Training estimates learned state: coefficients, scaler means, imputation rules and selected features. Validation guides model choices such as model family, regularization, early stopping, probability threshold and calibration method. Calibration itself may fit parameters, so it needs its own allowed development partition or cross-fitting plan. Testing estimates performance of the complete chosen procedure. After selection, one can refit on combined training and validation data under a predeclared protocol; the final test stays untouched. Keep a split ledger with data version, row IDs, entity groups, time cutoffs, seeds, label availability and transformation fit provenance.
 
-A disjoint row split establishes row identity separation only. Entity overlap, future information or mismatched populations can still break the deployment question. Fit every learned transformation and resampling step inside the training side of the evaluation boundary.
+## 3. Why a fresh test mean estimates risk
 
-## Mathematical formulation
-$\hat R_{test}(f)=m^{-1}\sum_{i=1}^m\ell(f(x_i),y_i)$ and $E[\hat R_{test}(f)\mid f]=R(f)$ under independence. Selection obeys $E[\min_j\hat R_j]\le\min_jE[\hat R_j]$, exposing optimism from choosing the best observed score.
+Let $f$ be a predictor already fitted and selected. Write $Z=(X,Y)$ for a new input-target pair, with loss $L_f(Z)=\ell(f(X),Y)$. Define population risk under the target distribution $P$ as $R(f)=E_{Z\sim P}[L_f(Z)]$. Suppose $m>0$ test examples $Z_i$ are independently sampled from $P$ and independent of the fitted model and selection process, with finite expected loss. The test estimate is
 
-## Explanation of every symbol
-$f$ is a frozen predictor, m test count, $\ell$ loss, R population risk, j candidate index and hats finite-data estimates. The conditional expectation fixes the model and averages over new test samples.
+$$
+\hat R_{test}(f)=\frac1m\sum_{i=1}^m L_f(Z_i).
+$$
 
-## Step-by-step derivation
+Condition on the frozen $f$ (it may be random before training). Then each test loss has conditional expectation $R(f)$. By linearity of expectation,
+
+$$
+E[\hat R_{test}(f)\mid f]=\frac1m\sum_i E[L_f(Z_i)\mid f]
+$$
+
+$$
+=\frac1m\sum_i R(f)=\boxed{R(f)}.
+$$
+
+Independence of the test set from model choice is central. Independence among test rows is not needed for linearity if each has the correct marginal conditional distribution, but it matters for the usual variance formula. If test losses are conditionally iid with finite variance $\sigma_f^2$, then
+
+$$
+\operatorname{Var}(\hat R_{test}(f)\mid f)=\frac{\sigma_f^2}{m}.
+$$
+
+This follows by summing $m$ variances (zero covariances) and dividing by $m^2$. Standard error shrinks as $1/\sqrt m$, not $1/m$. If repeated patient records are correlated, the covariance terms no longer vanish; a row-level confidence interval can be misleading. If evaluation is from a different population, unbiasedness for deployment risk need not hold even with perfect split independence.
+
+### 3.1 Why choosing the best test score is optimistic
+
+Let $\hat R_j$ denote a noisy test risk estimate for candidate $j$, with smaller better. For any fixed candidate index $j$,
+
+$$
+\min_k\hat R_k\le\hat R_j.
+$$
+
+Taking expectation preserves inequality for every $j$:
+
+$$
+E[\min_k\hat R_k]\le E[\hat R_j].
+$$
+
+Taking the smallest right-hand side yields
+
+$$
+\boxed{E[\min_k\hat R_k]\le\min_j E[\hat R_j].}
+$$
+
+If two candidates have true risk 0.3 and the estimates are $(0.2,0.4)$ with probability one half and $(0.4,0.2)$ otherwise, each expected estimate is $(0.2+0.4)/2=0.3$. The selected minimum is always 0.2, giving expected apparent improvement 0.1 purely from selection. This inequality concerns the observed minimum; it does not imply every realized selection is optimistic, nor quantify the true risk of the selected model without more assumptions. For maximized scores like accuracy, the analogous expected maximum is at least the largest expected individual estimate.
+
+**Purpose and requirements.** Native Python; enumerate the two equally likely estimates and compare their means with the mean minimum.
+
+```python
+draws=[(.2,.4),(.4,.2)]
+means=[sum(row[j] for row in draws)/len(draws) for j in range(2)]
+selected=sum(min(row) for row in draws)/len(draws)
+print("Candidate means:",means)
+print(f"Mean selected minimum: {selected:.1f}")
+print(f"Apparent improvement: {min(means)-selected:.1f}")
+```
+
+**Expected printed output**
+
+```text
+Candidate means: [0.30000000000000004, 0.30000000000000004]
+Mean selected minimum: 0.2
+Apparent improvement: 0.1
+```
+
+The tiny binary floating-point artifact in the list is normal; mathematically both candidate means are 0.3. The minimum is selected separately on each draw, demonstrating selection on noise.
+
+## 4. Preprocessing leakage by hand
+
+Training feature values are 0 and 2; the held-out value is 100. A centering transform must learn training mean $(0+2)/2=1$, yielding transformed training values $-1,1$ and transformed test value 99. If the mean is instead fitted on all rows, it becomes $(0+2+100)/3=34$. Transformed training values become $-34,-32$, and the test value becomes 66. The future observation has changed the training representation. A whole-dataset scaler, imputer, target encoder, feature selector or oversampling process can cause similar contamination. Even without labels, fitting a transform on the test input population is outside a standard inductive protocol.
+
+**Purpose and requirements.** Optional NumPy; generate reproducible row splits and calculate training-only versus leaked centering.
+
+```python
+import numpy as np
+rng=np.random.default_rng(7)
+ids=rng.permutation(20)
+tr,va,te=ids[:12],ids[12:16],ids[16:]
+sets=[set(a.tolist()) for a in (tr,va,te)]
+print("Split sizes:",[len(a) for a in sets])
+print("Pairwise disjoint:",all(sets[i].isdisjoint(sets[j]) for i in range(3) for j in range(i+1,3)))
+print("All IDs covered:",set.union(*sets)==set(range(20)))
+a=np.array([0.,2.]); b=np.array([100.])
+print("Training mean:",float(a.mean()),"test centered:",(b-a.mean()).tolist())
+print("Leaked mean:",float(np.concatenate([a,b]).mean()))
+```
+
+**Expected printed output**
+
+```text
+Split sizes: [12, 4, 4]
+Pairwise disjoint: True
+All IDs covered: True
+Training mean: 1.0 test centered: [99.0]
+Leaked mean: 34.0
+```
+
+A permutation uses each index exactly once; slicing partitions those indices. The set checks verify identity-level row disjointness and coverage, not group independence. The last lines preserve the original training/held-out centering example.
+
+A random split only ensures row-level separation. In the code, we also check coverage of all original row IDs. Record exact indices rather than relying only on a seed: upstream row ordering, package versions and sampling algorithms can change. For multiple rows per entity, enforce disjoint group IDs; for time-dependent deployment, enforce chronological order and sometimes a gap around split boundaries.
+
+## 5. Choose the split that reflects intended use
+
+| Situation | Appropriate separation | Why |
+| --- | --- | --- |
+| Independent observations with similar distribution | Random holdout, optionally stratified | Approximate representative samples and class balance |
+| Several visits per patient, frames per video or messages per author | Group-aware split | Avoid same-entity shortcuts across partitions |
+| Forecasting future periods | Chronological holdout or rolling/expanding windows | Prevent future data influencing the past |
+| New hospitals or devices | Site/device holdout | Test on unseen sources if that is the goal |
+| Small development sample with many configurations | Cross-validation; nested CV for selection evaluation | Reuse allowed development data while separating inner tuning from outer assessment |
+
+Stratification preserves class composition approximately, but does not fix entity overlap, duplicates, time leakage or population bias. If labels refer to an event over the next 30 days, examples close to a cutoff may have overlapping target windows; use a justified gap or purging protocol. Fit transformations and resampling separately inside every training fold. For grouped data, appropriate group-aware cross-validation is needed even if a random stratified split looks balanced.
+
+**Purpose and requirements.** Optional scikit-learn; contrast a deliberately bad row split with a group-aware split of six two-row entities.
+
+```python
+import numpy as np
+from sklearn.model_selection import GroupShuffleSplit
+groups=np.repeat(np.arange(6),2)
+row_train=np.arange(0,12,2); row_test=np.arange(1,12,2)
+print("Overlapping groups in row split:",len(set(groups[row_train])&set(groups[row_test])))
+tr,te=next(GroupShuffleSplit(n_splits=1,test_size=2,random_state=7).split(np.zeros((12,1)),groups=groups))
+print("Group split rows:",len(tr),len(te))
+print("Disjoint groups:",set(groups[tr]).isdisjoint(groups[te]))
+```
+
+**Expected printed output**
+
+```text
+Overlapping groups in row split: 6
+Group split rows: 8 4
+Disjoint groups: True
+```
+
+Even and odd row indices are disjoint but contain the same six entities. GroupShuffleSplit reserves two entire groups for test. Its integer test_size counts groups, not rows; unequal group sizes can give different row proportions.
+
+## 6. Complete model-selection example with measured data
+
+**Purpose and requirements.** Optional scikit-learn; perform fixed stratified selection, refit and final test on bundled Iris.
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score
+X,y=load_iris(return_X_y=True)
+dev,test=train_test_split(np.arange(len(X)),test_size=.2,random_state=7,stratify=y)
+tr,val=train_test_split(dev,test_size=.25,random_state=8,stratify=y[dev])
+def fit(C,idx):
+    return make_pipeline(StandardScaler(),LogisticRegression(C=C,max_iter=1000)).fit(X[idx],y[idx])
+print("Split sizes:",len(tr),len(val),len(test))
+scores=[]
+for C in (.1,1.,10.):
+    score=accuracy_score(y[val],fit(C,tr).predict(X[val]))
+    scores.append((score,C))
+    print(f"C={C:g}: validation accuracy={score:.3f}")
+_,chosen=max(scores,key=lambda x:(x[0],-x[1]))
+final=fit(chosen,dev)
+print("Chosen C:",chosen)
+print("Scaler fit on development only:",bool(np.allclose(final[0].mean_,X[dev].mean(axis=0))))
+print(f"Final test accuracy: {accuracy_score(y[test],final.predict(X[test])):.3f}")
+```
+
+**Expected printed output**
+
+```text
+Split sizes: 90 30 30
+C=0.1: validation accuracy=0.900
+C=1: validation accuracy=0.967
+C=10: validation accuracy=0.967
+Chosen C: 1.0
+Scaler fit on development only: True
+Final test accuracy: 1.000
+```
+
+The `fit` helper always fits preprocessing on its supplied index set. The final test is not used by the loop. The selection key maximizes validation score and prefers smaller C on ties. The chosen model is refitted on the complete development set before the one final test.
+
+The split has 90 training rows, 30 validation rows and 30 test rows. Each candidate uses a freshly fitted pipeline and only training examples; validation selects the highest accuracy, with smaller `C` breaking ties. In scikit-learn logistic regression, `C` is inverse regularization strength, so smaller values generally mean stronger regularization (other settings fixed). The selected `C` is then refit using all 120 development rows as specified, including a new scaler fitted only on those rows. The final score is reported once on the 30 untouched test rows. Perfect or near-perfect accuracy on this small dataset is not proof of generalization to a different population. The exact outcome can vary with package version and split. Do not use this result to alter the candidate grid and then report the same test as independent.
+
+## 7. Visualize selection optimism in a controlled simulation
+
+**Purpose and requirements.** Optional NumPy and Matplotlib; simulate selection of the minimum of identically good noisy candidates and independent reevaluation.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+rng=np.random.default_rng(7)
+ks=np.array([1,2,5,10,20,50])
+means=[]; fresh=[]
+for k in ks:
+    estimates=.3+rng.uniform(-.1,.1,size=(20000,k))
+    means.append(estimates.min(axis=1).mean())
+    fresh.append((.3+rng.uniform(-.1,.1,size=20000)).mean())
+plt.plot(ks,means,"o-",label="Selected minimum")
+plt.plot(ks,.2+.2/(ks+1),"--",label="Theoretical minimum")
+plt.plot(ks,fresh,"s-",label="Fresh assessment")
+plt.axhline(.3,color="gray",linestyle=":",label="True risk")
+plt.xscale("log"); plt.xlabel("Number of candidates"); plt.ylabel("Mean estimated risk")
+plt.legend(); plt.tight_layout()
+print(f"Theoretical minimum for 1: {.2+.2/2:.3f}")
+print(f"Theoretical minimum for 50: {.2+.2/51:.3f}")
+print("Fresh mean near true risk:",bool(np.max(np.abs(np.array(fresh)-.3))<.003))
+plt.show()
+```
+
+**Expected printed output**
+
+```text
+Theoretical minimum for 1: 0.300
+Theoretical minimum for 50: 0.204
+Fresh mean near true risk: True
+```
+
+Each simulation row is a selection experiment. All true risks are equal, so the independent fresh score distribution is the same for any chosen candidate. The exact expected minimum formula is for independent uniform estimates only. Fixed seed and many trials make the plotted pattern reproducible; finite Monte Carlo error remains.
+
+In this toy simulation every candidate has the same true risk 0.3 and receives independent uniformly distributed estimation errors between -0.1 and 0.1. As more candidates are considered, the minimum observed score tends to decrease. Fresh independent evaluation of the chosen model stays centered at 0.3. For $k$ independent uniform estimates on $[a,b]$, the expected minimum is $a+(b-a)/(k+1)$; this can be derived from the survival probability of the minimum. We overlay that theoretical curve. Real candidate scores are often correlated, so this particular numerical curve is illustrative, not a universal amount of optimism. Repeated test feedback can turn a nominal final test into another validation set.
+
+## 8. Exercises with solutions
+
+### A. Count a split
+
+You have 200 iid rows and choose 60/20/20 proportions. **Solution:** 120 training, 40 validation and 40 test rows. Verify no overlap and complete coverage. For scarce classes, inspect class counts; percentages alone do not guarantee useful splits.
+
+### B. Recompute leakage example
+
+Train values $(2,4,6)$ and test value 20. **Solution:** training mean 4; transformed train $(-2,0,2)$ and test 16. Whole-data mean $(2+4+6+20)/4=8$, yielding train $(-6,-4,-2)$ and test 12. The latter leaks the held-out observation.
+
+### C. Expected selected minimum
+
+Candidate estimates are $(0.1,0.5)$ and $(0.5,0.1)$ on two equally likely draws, each true risk 0.3. **Solution:** each candidate has expected estimate 0.3, while selected minimum is 0.1 on both draws, so optimism of the selected estimate is 0.2. A new independent assessment avoids selecting on that particular noise.
+
+### D. Diagnose group leakage
+
+Each patient contributes two scans. Randomly splitting scans puts one scan of the same patient in training and another in test. **Solution:** if intended deployment is new patients, this is leakage of patient-specific information. Split by patient ID (or a stronger site-level grouping if needed) and verify disjoint group sets. A same-patient future-scan task would require a different chronological protocol.
+
+### E. Design a forecasting split
+
+A model predicts next-month energy demand. January to September are development months, October to December final assessment. **Solution:** choose training/validation folds within January-September with training times earlier than validation, account for feature/label lags, fit every transform only on each allowed training fold, select hyperparameters, refit on eligible development data, then evaluate October-December chronologically. Do not use future-year statistics or revise models from final scores without defining a new evaluation.
+
+### F. Interview question
+
+Why can a validation set itself be overfit? **Solution:** repeated model choices adapt to its sample noise. Cross-validation, restrained search and nested evaluation can help but not eliminate all selection bias. An untouched external assessment estimates the frozen procedure under its sampling assumptions. If it has been repeatedly used for selection, obtain a new independent evaluation when possible.
+
+## 9. Revision and references
+
+Training estimates state, validation selects choices, test assesses the frozen procedure. An independent representative test mean estimates its population risk under the stated conditions, but finite samples are noisy. Selection on observed test estimates creates optimism. Split by the relevant units and timestamps; fit all data-dependent preprocessing within the training side. Report the protocol, not just a number.
+
+- [scikit-learn cross-validation](https://scikit-learn.org/stable/modules/cross_validation.html)
+- [scikit-learn common pitfalls and leakage](https://scikit-learn.org/stable/common_pitfalls.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `ml-foundations-training-validation-and-testing-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
 For a fixed f, each independent test example has expected loss R(f). Linearity of expectation gives the same expectation for their mean. For selection, the minimum realized estimate is no larger than any candidate’s estimate. Taking expectations preserves each inequality, giving the displayed bound. Strict optimism can arise when noisy estimates fluctuate differently across candidates. The solution is to evaluate the selected procedure on information not used to select it.
 
 ### Guided mathematical steps
@@ -61,15 +311,21 @@ $$\mu_{\mathrm{train}}=(0+2)/2=1,\quad 100-\mu_{\mathrm{train}}=99$$
 
 $$\mu_{\mathrm{all}}=(0+2+100)/3=34$$
 
-## Solved numerical example
+### Solved numerical example
+
 Train values $(0,2)$ have mean 1. A test value 100 must be transformed using mean 1, giving 99 if only centering. Fitting a mean on all three values gives 34 and changes the training transformation as well: held-out information has entered the model.
 
 ### Guided teaching lab
 
 The permutation allocates twenty row IDs as twelve training, four validation and four test with disjoint complete coverage. Separately, training [0,2] has mean one; adding held-out one hundred changes it to thirty-four. Correctly centering one hundred uses saved mean one and produces ninety-nine.
 
-## Python implementation from scratch
-The small implementation exposes the operations rather than hiding them in an estimator. Assertions check independently calculated values or mathematical invariants.
+### Assumptions
+
+The risk identity assumes test rows are independent of fitting and representative of the target distribution. It says nothing about a shifted or biased evaluation sample.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
 
 ```python
 import numpy as np
@@ -84,29 +340,6 @@ assert np.mean([0., 2.]) == 1.
 assert np.mean([0., 2., 100.]) == 34.
 ```
 
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Evaluate the right-hand side and assign it to the shown name(s) `rng`. Create a local seeded random generator so the example does not depend on hidden global RNG state.
-- Line 3: Evaluate the right-hand side and assign it to the shown name(s) `indices`. Call `rng.permutation` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 4: Evaluate the right-hand side and assign it to the shown name(s) `(train, validation, test)`. Assignment does not generally deep-copy mutable objects; later rebinding and in-place mutation have different effects.
-- Line 5: Check the independently stated condition `len(set(train) & set(validation)) == 0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 6: Check the independently stated condition `len(set(train) & set(test)) == 0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 7: Check the independently stated condition `len(set(validation) & set(test)) == 0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 8: Check the independently stated condition `set(np.concatenate([train, validation, test])) == set(range(20))`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 9: Check the independently stated condition `np.mean([0.0, 2.0]) == 1.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 10: Check the independently stated condition `np.mean([0.0, 2.0, 100.0]) == 34.0`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## NumPy implementation
-The NumPy scratch block makes the objective or update explicit. Check shapes before reducing across observations, preserve a separate feature axis, and compare a small hand-computed result before using a larger dataset. Vectorization is an implementation technique, not a different learning principle.
-
-## Professional library implementation
-The professional example uses the bundled, measured Iris dataset with fixed choices and no network download. It checks an implementation property rather than promising a predictive score. Dataset availability and deterministic computation do not establish representativeness or causal validity.
-
 ```python
 import numpy as np
 from sklearn.datasets import load_iris
@@ -119,79 +352,3 @@ np.testing.assert_allclose(scaler.mean_, X[train].mean(axis=0))
 assert set(train).isdisjoint(test)
 assert scaler.transform(X[test]).shape == (30, 4)
 ```
-
-### Guided code walkthroughs
-
-**Core example 1: read before executing.**
-
-- Line 1: Execute `import numpy as np` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 2: Execute `from sklearn.datasets import load_iris` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 3: Execute `from sklearn.model_selection import train_test_split` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 4: Execute `from sklearn.preprocessing import StandardScaler` to load and bind the named module or objects. Imported top-level code may run; the later calls shown in this example wait for their own statements.
-- Line 5: Evaluate the right-hand side and assign it to the shown name(s) `(X, y)`. Call `load_iris` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 6: Evaluate the right-hand side and assign it to the shown name(s) `(train, test)`. Call `train_test_split` with the shown arguments. Its result is used here under the surrounding lesson's stated input/output contract.
-- Line 7: Evaluate the right-hand side and assign it to the shown name(s) `scaler`. Learn estimator or transformation state from these inputs. Verify these are permitted training data.
-- Line 8: Check actual numerical results against the stated independent reference with explicit/default tolerance.
-- Line 9: Check the independently stated condition `set(train).isdisjoint(test)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-- Line 10: Check the independently stated condition `scaler.transform(X[test]).shape == (30, 4)`. False raises AssertionError and exposes a mismatch with the expected result; assertions are educational checks, not input-security controls.
-
-Predict the checked values before running. Core assertions are silent on success; optional framework execution is not implied by this walkthrough.
-
-## Output interpretation
-The scratch partition checks disjointness and full coverage. The library fits preprocessing on training rows only and transforms test rows afterward. It does not report an invented model score or tune on test outcomes.
-
-## Visualization
-Draw three boxes with arrows from training into fitted state, validation into model choice, and frozen state into test scoring. A red backward arrow from test scores to tuning depicts contamination.
-
-## Practical implications
-Choose random, group or chronological separation according to deployment. Keep a split manifest and data version. After extensive iteration, obtain a fresh external evaluation rather than repeatedly treating a familiar test set as unseen.
-
-## Assumptions
-The risk identity assumes test rows are independent of fitting and representative of the target distribution. It says nothing about a shifted or biased evaluation sample.
-
-## Advantages
-Information separation makes reported quality interpretable. A random permutation and split require $O(n)$ work; the main cost is reserving limited labeled data for evaluation.
-
-## Limitations
-Small test sets give noisy estimates. Stratification cannot fix distribution shift. Multiple public leaderboard submissions can indirectly overfit a nominal test set.
-
-## Common mistakes
-Do not split after computing whole-dataset statistics. Do not put future observations before past training data in a forecasting study. Do not treat duplicate records across splits as independent examples.
-
-### Guided teaching lab
-
-A seed cannot make the split appropriate. Stratification handles label proportions, not time or identity separation. Selecting the best reported test result causes optimistic selection.
-
-## Comparison with alternatives
-Cross-validation reuses development rows through several train-validation splits. Nested cross-validation adds an outer assessment for the complete selection procedure. Neither licenses peeking at a final test set.
-
-## Coding exercises
-Add entity IDs with two rows per person and check a row-random split. Answer: some people may occur on both sides; use a group split and assert disjoint entity sets instead.
-
-### Guided teaching lab
-
-Give each person two session rows, then audit a row-random split. Hint 1: compare entity sets, not only row-ID sets. Hint 2: one row per person can land on each side. Worked solution: an empty row intersection can coexist with a nonempty person intersection; use a group split when estimating performance on unseen people.
-
-## Mathematical exercises
-Two candidate risk estimates are 0.2 and 0.4 on one draw and reversed on another. What is the mean selected minimum? Answer: 0.2, while each candidate’s mean is 0.3; selection alone created 0.1 apparent improvement.
-
-## Quiz with answer explanations
-May test labels choose a preprocessing method while the same test score remains an untouched estimate?
-
-A: Yes
-
-B: No
-
-Answer: B. That choice makes the test part of model development.
-
-## Real-world mini-project
-Create an Iris split ledger with indices, seed, class counts and transformation fit provenance. Add tests for row disjointness and a separate example demonstrating group leakage.
-
-## Interview questions
-Why can validation be overfit? Answer: repeated choices adapt to its noise. What does a final test estimate? Answer: performance of the frozen data-processing and selection outcome under the evaluation sampling assumptions.
-
-## Revision summary
-Define roles through information flow. Freeze the whole pipeline before testing and match split structure to deployment.
-
-## Further reading
-- [Scikit-learn user guide](https://scikit-learn.org/stable/user_guide.html)

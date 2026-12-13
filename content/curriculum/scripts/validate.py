@@ -118,6 +118,7 @@ def validate(execute=False, example_timeout=60):
     interaction_report=validate_interaction_data()
     from validate_four_author_receipts import validate as validate_isolated_receipts
     validate_isolated_receipts()
+    validate_isolated_receipts(prefix="chatgpt3", expected_count=63)
     manifest = json.loads((ROOT/'manifest.json').read_text(encoding='utf-8'))
     nodes = check_manifest(manifest)
     assert {lid:l['prerequisites'] for lid,l in nodes.items()} == requirements(manifest['tracks']), 'prerequisite policy drift'

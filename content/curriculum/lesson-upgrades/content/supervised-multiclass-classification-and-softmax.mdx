@@ -1,0 +1,462 @@
+---
+id: supervised-multiclass-classification-and-softmax
+title: "Multiclass Classification and softmax"
+status: published
+---
+
+Required lesson IDs: `supervised-logistic-regression-sigmoid-and-log-odds`.
+
+# Multiclass Classification and softmax
+
+## Why this matters
+
+A photograph might belong to exactly one of three species. Three independent sigmoid probabilities could total more or less than one, even though only one class is possible. Softmax instead allocates a shared unit of probability among competing class scores. It is central to multiclass classification and next-token models. We will derive stable normalization, compute a very large logit example, and audit how a library maps probability columns to labels.
+
+## Learning objectives
+
+- Derive stable softmax, categorical loss, gradient and Hessian.
+- Explain invariance under shared score shifts and relative odds.
+- Implement row-wise probabilities and a professional multiclass pipeline.
+
+## Before you begin
+
+Know sigmoid, natural logarithms, vector derivatives and binary cross entropy.
+
+## One categorical outcome, K scores
+
+For K mutually exclusive labels let $z=(z_1,\ldots,z_K)$ be one row of real-valued class scores. A linear classifier can compute $z=W^Tx+b$ where $W$ is p by K, x has p features and b has K entries. Let $p_k=P(Y=k\mid x)$ be the model probability of class k. We want each probability nonnegative and their sum one. Exponentiation gives positive unnormalized weights; division by their sum makes a categorical distribution. Unlike independent sigmoids in a multilabel problem, increasing one class's relative score reduces probability mass available for others. A score vector is not itself a probability vector. Predicted class often uses the maximum score, but decisions may instead minimize a cost matrix using the probabilities.
+
+Multinomial cross entropy differs from independent binary losses for multilabel tasks. A class index selects the observed log probability. The Hessian with respect to logits is a categorical covariance matrix and has a null direction for shared shifts. Regularization or a reference class can address coefficient identifiability.
+
+## Stable normalization and relative odds
+
+Define $m=\max_jz_j$, the largest logit for this observation.
+
+**Step 1.** Normalize positive weights.
+
+$$
+p_k=\frac{e^{z_k}}{\sum_{j=1}^K e^{z_j}}
+$$
+
+**Step 2.** Factor and cancel the same positive quantity symbolically; never compute e^m when it could overflow.
+
+$$
+p_k=\frac{e^m e^{z_k-m}}{e^m\sum_j e^{z_j-m}}=\boxed{\frac{e^{z_k-m}}{\sum_j e^{z_j-m}}}
+$$
+
+**Step 3.** The largest shifted exponential is one, so the denominator is nonzero for finite logits.
+
+$$
+\sum_k p_k=\frac{\sum_k e^{z_k-m}}{\sum_j e^{z_j-m}}=1
+$$
+
+**Step 4.** Cancel the shared normalizer.
+
+$$
+\frac{p_a}{p_b}=e^{z_a-z_b},\qquad\log(p_a/p_b)=z_a-z_b
+$$
+
+**Step 5.** An arbitrary shared scalar c changes neither score differences nor probabilities.
+
+$$
+\operatorname{softmax}(z+c\mathbf 1)=\operatorname{softmax}(z)
+$$
+
+For two classes, the second class probability is sigmoid(z2-z1). A common score shift is invisible to probabilities; a single-class score change is not. For finite machine numbers whose differences overflow, additional input range checks may be appropriate.
+
+## Categorical cross entropy and its derivatives
+
+Let y denote the observed class index in a single row and $t_k=\mathbf1[k=y]$ its one-hot encoding. Let LSE(z) denote log-sum-exp.
+
+**Step 1.** One-hot multiplication selects the log probability of the observed class.
+
+$$
+\ell(z,y)=-\sum_k t_k\log p_k=-\log p_y
+$$
+
+**Step 2.** Take logs of the normalized exponential.
+
+$$
+\ell=\log\sum_j e^{z_j}-z_y=\operatorname{LSE}(z)-z_y
+$$
+
+**Step 3.** Use shifted log-sum-exp; subtract before adding to reduce cancellation.
+
+$$
+\ell=(m-z_y)+\log\sum_j e^{z_j-m}
+$$
+
+**Step 4.** Differentiate the log normalizer and observed logit.
+
+$$
+\frac{\partial\ell}{\partial z_k}=\frac{e^{z_k}}{\sum_j e^{z_j}}-t_k=\boxed{p_k-t_k}
+$$
+
+**Step 5.** Apply quotient rule; delta is one if indices equal, zero otherwise.
+
+$$
+\frac{\partial p_k}{\partial z_j}=p_k(\delta_{kj}-p_j)
+$$
+
+**Step 6.** The logit Hessian is the categorical indicator covariance matrix.
+
+$$
+H=\operatorname{diag}(p)-pp^T
+$$
+
+**Step 7.** It is a weighted variance and has a null direction for common shifts.
+
+$$
+v^THv=\sum_k p_kv_k^2-(\sum_kp_kv_k)^2\ge0,\qquad H\mathbf1=0
+$$
+
+The gradient components sum to zero because both p and t sum to one. For a batch of n linear scores the mean weight gradient is $X^T(P-T)/n$ and intercept gradient is the row mean of P-T. Coefficient sets can share identical predictions under common feature-dependent shifts; a reference class or regularizer addresses the parameter ambiguity. Convexity in linear parameters does not imply the same in arbitrary deep-network parameters.
+
+## Worked example: logits (1000, 1001, 1002)
+
+Use zero-based indices 0,1,2 for this code-oriented example; the observed class is index 2.
+
+**Step 1.** Subtract the maximum before exponentiating.
+
+$$
+m=1002,\quad z-m=(-2,-1,0)
+$$
+
+**Step 2.** The largest exponential is one, not e^1002.
+
+$$
+e^{z-m}\approx(.135335,.367879,1)
+$$
+
+**Step 3.** Sum the three shifted weights.
+
+$$
+S=.135335+.367879+1=1.503214
+$$
+
+**Step 4.** Divide every weight by S.
+
+$$
+p\approx(.090031,.244728,.665241)
+$$
+
+**Step 5.** Observed score is the maximum, so m-z_y=0.
+
+$$
+\ell=\log S\approx.407606
+$$
+
+**Step 6.** The observed class receives a negative loss gradient, so descent tends to raise its score relative to the others.
+
+$$
+g=p-(0,0,1)\approx(.090031,.244728,-.334759)
+$$
+
+The probabilities sum to one (subject to rounding); the gradient components sum to zero. Adding 50 only to index zero changes its relative odds and makes it dominant, unlike adding 50 to all scores.
+
+## Batch shapes
+
+```text
+X (n,p) @ W (p,K) + b (K,) --> Z (n,K)
+      row i: [z0 z1 z2 ...] --> subtract row max
+                             --> exp and divide row sum
+                             --> [p0 p1 p2 ...] sum = 1
+      label i: class index -> one-hot row T_i
+      gradient: X.T @ (P-T) / n   (p,K)
+```
+
+Normalize along the class axis, separately for each observation; do not normalize across the dataset.
+
+## Native Python: softmax and categorical loss
+
+Reproduce the three-logit example with the standard library. Test invariance under a common shift and calculate the class-index loss.
+
+**Runtime:** Native Python (standard library only). No GPU or external data service required.
+
+```python
+from math import exp,log
+def softmax(z):
+    m=max(z);weights=[exp(v-m) for v in z]
+    s=sum(weights)
+    return [v/s for v in weights]
+def loss(z,y):
+    m=max(z)
+    return (m-z[y])+log(sum(exp(v-m) for v in z))
+
+z=[1000.,1001.,1002.];p=softmax(z)
+print("Probabilities:",[round(v,6) for v in p])
+print(f"Loss: {loss(z,2):.6f}")
+print("Shift invariant:",softmax([v+17 for v in z])==p)
+g=[v-int(i==2) for i,v in enumerate(p)]
+print("Gradient:",[round(v,6) for v in g])
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Probabilities: [0.090031, 0.244728, 0.665241]
+Loss: 0.407606
+Shift invariant: True
+Gradient: [0.090031, 0.244728, -0.334759]
+```
+
+**Code walkthrough.**
+
+- Lines 1–8: Use a separate shifted sum for each observation. Loss does not take log of a rounded probability.
+- Lines 10–15: Check exact common integer shift in this toy and subtract the one-hot target.
+
+**Interpretation.** The largest score corresponds to the largest probability; the model can predict correctly yet have nonzero loss because it does not assign probability one.
+
+**Common errors.** Do not use exact float equality for arbitrary non-integer shifts or probabilities; use a tolerance. Validate nonempty finite score arrays and valid class indices in production.
+
+**Try it.** Add 50 only to first score and compare the new distribution.
+
+## NumPy: row-wise normalization and derivative audit
+
+Use stable normalization along axis one, compare analytical and numerical gradient/Hessian on one row, and draw class probabilities as a competing score changes.
+
+**Runtime:** Python with `matplotlib`, `numpy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+def softmax(z):
+    z=np.asarray(z,dtype=float);a=z-z.max(axis=-1,keepdims=True)
+    e=np.exp(a);return e/e.sum(axis=-1,keepdims=True)
+def loss(z,y):
+    m=np.max(z);return m-z[y]+np.log(np.exp(z-m).sum())
+z=np.array([.3,-1.,2.]);p=softmax(z);t=np.array([0.,0.,1.]);g=p-t
+h=1e-5;I=np.eye(3)
+num=np.array([(loss(z+h*v,2)-loss(z-h*v,2))/(2*h) for v in I])
+H=np.diag(p)-np.outer(p,p)
+numH=np.column_stack([(softmax(z+h*v)-softmax(z-h*v))/(2*h) for v in I])
+print("Gradient check:",bool(np.allclose(g,num,atol=1e-9)))
+print("Hessian check:",bool(np.allclose(H,numH,atol=1e-9)))
+print("Shared shift null:",bool(np.allclose(H@np.ones(3),0)))
+
+a=np.linspace(-5,5,250)
+P=softmax(np.column_stack([a,np.zeros_like(a),np.ones_like(a)]))
+np.testing.assert_allclose(P.sum(axis=1),1.)
+for k in range(3):plt.plot(a,P[:,k],label=f"class {k}")
+plt.xlabel("Class 0 logit (others fixed at 0 and 1)");plt.ylabel("Probability")
+plt.legend();plt.tight_layout();plt.show()
+```
+
+**Expected printed output (locally verified):**
+
+```text
+Gradient check: True
+Hessian check: True
+Shared shift null: True
+```
+
+**Code walkthrough.**
+
+- Lines 1–15: Keep dimensions during normalization to ensure broadcasting over the correct axis. Check two derivatives by perturbing the scores.
+- Lines 17–22: Vary only one score; probabilities of other classes respond because of competition.
+
+**Interpretation.** Class 0 gains mass as its score increases, while the relative odds between classes 1 and 2 stay constant.
+
+**Common errors.** A single global maximum can underflow all weights of a low-score row. Reduce along the last/class axis, not across rows.
+
+**Try it.** Add a different common constant to every row and verify row probabilities are unchanged.
+
+## Professional library: multiclass Iris probabilities
+
+Fit multinomial logistic regression on training-only standardized Iris features. Verify probability columns match classes and SciPy softmax; display mean predicted probability by true class on the held-out split.
+
+**Runtime:** Python with `matplotlib`, `numpy`, `scikit-learn`, `scipy`. No GPU or external data service required.
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.special import softmax
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import log_loss
+X,y=load_iris(return_X_y=True)
+tr,va=train_test_split(np.arange(len(y)),test_size=.3,stratify=y,random_state=7)
+m=make_pipeline(StandardScaler(),LogisticRegression(max_iter=1000)).fit(X[tr],y[tr])
+classes=m[-1].classes_;Z=m.decision_function(X[va]);P=m.predict_proba(X[va])
+np.testing.assert_allclose(P,softmax(Z,axis=1))
+np.testing.assert_array_equal(m.predict(X[va]),classes[P.argmax(axis=1)])
+print("Classes:",classes.tolist(),"shape:",P.shape)
+
+M=np.array([P[y[va]==c].mean(axis=0) for c in classes])
+print(f"Held-out log loss: {log_loss(y[va],P,labels=classes):.6f}")
+print("Mean probabilities by true class:",M.round(3).tolist())
+plt.imshow(M,vmin=0,vmax=1,cmap="Blues")
+plt.xticks(range(len(classes)),classes);plt.yticks(range(len(classes)),classes)
+plt.xlabel("Predicted probability column");plt.ylabel("True class")
+for i in range(len(classes)):
+    for j in range(len(classes)):plt.text(j,i,f"{M[i,j]:.2f}",ha='center',va='center',color='white' if M[i,j]>.55 else 'black')
+plt.colorbar(label="Mean probability");plt.tight_layout();plt.show()
+```
+
+**Observed reference output (local seeded run; values can vary with versions):**
+
+```text
+Classes: [0, 1, 2] shape: (45, 3)
+Held-out log loss: 0.188159
+Mean probabilities by true class: [[0.966, 0.034, 0.0], [0.043, 0.815, 0.142], [0.003, 0.244, 0.753]]
+```
+
+**Code walkthrough.**
+
+- Lines 1–16: Use an estimator supporting multinomial probabilities, and map the argmax index back to its actual label.
+- Lines 18–26: Group held-out probability vectors by true label. This is not a confusion matrix; each row averages probability mass rather than hard predictions.
+
+**Interpretation.** The probability rows sum to one and class mapping matches the prediction method. Group averages help reveal uncertainty but are not by themselves a calibration test.
+
+**Common errors.** Do not assume class labels are contiguous zero-based integers; use the estimator class ordering. An OvR classifier can have different normalization semantics.
+
+**Try it.** Compare class-specific average log loss, keeping the split fixed and using the class index map.
+
+### Interactive experiment: Competing logits
+
+Vary the available logits in the registered softmax experiment. Observe how one increased score transfers probability mass. If controls permit, shift every score equally and compare; otherwise use the Python cell for the exact invariance check. This is the registered teaching model, not a measured deployment benchmark.
+
+## Engineering application and model limitations
+
+Dense multiclass training uses O(npK) score/gradient work and O(nK) memory if all probabilities are materialized. For a large class vocabulary, numerical stability, memory and efficient batching become important. Softmax supports coherent categorical probabilities but can be overconfident and assumes mutually exclusive labels. Evaluate log loss, classwise errors and calibration on the relevant population. Save the class map with the model; misaligned columns can silently corrupt metrics and downstream costs.
+
+## Assumptions to keep visible
+
+Exactly one mutually exclusive class is observed per row. For independent simultaneous labels use an appropriate multilabel model rather than categorical normalization.
+
+## Practice: problems and hints
+
+### Exercise 1: Two scores are 1 and 3. Find probability of the second class.
+
+**Hint:** Subtract the first score and reduce to sigmoid.
+
+### Exercise 2: If K=4 scores are equal and one label is observed, what is loss and gradient?
+
+**Hint:** Every class has probability one quarter.
+
+### Exercise 3: Debug softmax `np.exp(Z)/np.exp(Z).sum()` for shape (32,10).
+
+**Hint:** Consider overflow and which entries the denominator sums.
+
+### Exercise 4: Add 50 to only the first logit.
+
+**Hint:** Only a common shift cancels.
+
+### Exercise 5: What are the odds p a divided by p b?
+
+**Hint:** Cancel the common denominator.
+
+## Complete worked solutions
+
+### Solution 1
+
+$p_2=e^3/(e^1+e^3)=1/(1+e^{-2})\approx.880797$. Its odds against the first are e^2, about 7.389.
+
+### Solution 2
+
+Loss $-\log(1/4)=\log4\approx1.386294$. Gradient is -.75 in the observed coordinate and .25 in each other coordinate. Their sum is zero.
+
+### Solution 3
+
+Subtract each row maximum with keepdims=True, exponentiate, then divide by row sum with axis=1 and keepdims=True. Verify each of 32 row sums equals one. Global normalization incorrectly allocates probability across examples.
+
+### Solution 4
+
+The first probability becomes dominant; class-specific score changes alter relative odds.
+
+### Solution 5
+
+$p_a/p_b=e^{z_a-z_b}$, so pairwise log odds are logit differences.
+
+## Knowledge checks
+
+**Which modification cannot change exact softmax probabilities?**
+
+- A. Add 10 to one score
+- B. Multiply all scores by two
+- C. Add 10 to all scores
+
+**Answer:** C. A common additive factor cancels in the normalizer.
+
+**Which task needs independent sigmoid probabilities rather than one softmax?**
+
+- A. Image may contain both a cat and a dog
+- B. One Iris species per flower
+- C. Exactly one digit per image
+
+**Answer:** A. Multilabel outcomes can occur simultaneously and need not sum to one.
+
+**What is the logit gradient for class k?**
+
+- A. Only p_k
+- B. p_k minus its one-hot target
+- C. The class label index
+
+**Answer:** B. Differentiating the log normalizer gives p_k and subtracting the observed logit gives the indicator.
+
+## Interview preparation
+
+Why subtract the maximum? It avoids exponentiating positive large values while preserving score differences. Why is the Hessian singular in logit space? A common shift changes no probability. How does softmax differ from independent binary loss? It imposes competition and normalization over exactly one category.
+
+## Revision notes
+
+Normalize by row, use stable log-sum-exp, subtract the one-hot target in the gradient, and keep label-to-column mapping explicit.
+
+## Further reading
+
+- [Primary documentation](https://scikit-learn.org/stable/modules/linear_model.html)
+
+## Retained assessment objectives
+
+- Reproduce and explain this lesson's checked method. Objective ID: `supervised-multiclass-classification-and-softmax-apply`.
+
+## Retained worked reasoning and checks
+
+These additional worked checks preserve the reviewed curriculum's numerical assumptions and derivations. Compare their stated inputs with the author's examples; different fixtures can use different numbers.
+
+### Step-by-step derivation
+
+1. Normalize positive exponentials to make probabilities sum to one.
+
+2. Factor $e^m$ from numerator and denominator to obtain a stable equivalent form.
+
+3. Take negative log of the observed probability to get LSE minus the observed score.
+
+4. Differentiate LSE to obtain p; subtract the observed-class indicator. Summing gradient components gives zero, consistent with shift invariance.
+
+### Solved numerical example
+
+For logits (1000,1001,1002), subtract 1002 to obtain (-2,-1,0). Exponentials are approximately (0.1353,0.3679,1), and their sum is 1.5032. Probabilities are approximately (0.0900,0.2447,0.6652); class-two loss is approximately 0.4076.
+
+## Retained executable regression lab
+
+These small checked programs preserve the earlier curriculum's numerical invariants. Successful assertion-only checks may produce no stdout.
+
+```python
+import numpy as np
+def softmax(z):
+    z = np.asarray(z, dtype=float)
+    e = np.exp(z-z.max())
+    return e/e.sum()
+z = np.array([1000., 1001., 1002.])
+p = softmax(z)
+np.testing.assert_allclose(p.sum(), 1.)
+np.testing.assert_allclose(p, softmax(z+17))
+g = p-np.array([0., 0., 1.])
+np.testing.assert_allclose(g.sum(), 0., atol=1e-15)
+assert .407 < -np.log(p[2]) < .408
+```
+
+```python
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.linear_model import LogisticRegression
+from scipy.special import softmax
+X, y = load_iris(return_X_y=True)
+model = LogisticRegression(max_iter=1000).fit(X, y)
+np.testing.assert_allclose(model.predict_proba(X), softmax(model.decision_function(X), axis=1))
+np.testing.assert_array_equal(model.classes_, [0, 1, 2])
+```

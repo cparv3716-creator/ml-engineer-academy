@@ -92,9 +92,16 @@ def expected_output(record):
     return None,'no exact expected output supplied'
 
 
-def prepare(inbox,output):
+def prepare(inbox,output,*,final_author=False):
     require(not output.exists(),'preserve existing candidate directory; use a new path')
-    require(not (ROOT/'references/four-author-staging.json').exists(),'candidate preparation requires the untouched baseline; preserve staged content')
+    if final_author:
+        from staged_content_guard import verify
+        require(verify(ROOT),'verified four-author staging required')
+        require(not (ROOT/'references/chatgpt3-staging.json').exists(),'final author is already applied; amend the reviewed external candidates instead')
+        packages={'agent-03':'agent-03/ml-engineer-academy-chatgpt3-63-complete.zip'}
+    else:
+        require(not (ROOT/'references/four-author-staging.json').exists(),'candidate preparation requires the untouched baseline; preserve staged content')
+        packages=PACKAGES
     manifest=load(ROOT/'manifest.json');owners=ownership(manifest)
     nodes={l['id']:l for t in manifest['tracks'] for m in t['modules'] for l in m['lessons']}
     legacy_examples=[]
@@ -103,7 +110,7 @@ def prepare(inbox,output):
         if isinstance(data,list):legacy_examples.extend(r for r in data if 'code' in r)
     backend_examples=json.loads(git_bytes('684bb2c','content/curriculum/quizzes/math-ml-examples.json'))
     rows=[];archives=[];seen=set()
-    for author,name in PACKAGES.items():
+    for author,name in packages.items():
         archive=inbox/name;files,quarantine=inspect_archive(archive)
         raw_lessons={Path(p).stem:(p,b) for p,b in files.items() if p.endswith('.mdx')}
         require(set(raw_lessons)==set(owners[author]),f'exact final ownership missing for {author}')
@@ -165,8 +172,11 @@ def prepare(inbox,output):
             for oi,(language,code) in enumerate(old_fences):
                 if language!='python':continue
                 record=next((r for r in old_records.values() if r['code']==code),None)
+                if record is None and final_author:
+                    record={'id':f'legacy-unregistered-{lid}-{oi}','lesson':lid,'code':code,'stdout':None}
                 require(record is not None,f'missing legacy registry: {lid}/{oi}')
                 reason=runtime_reason(code,record)
+                if record.get('stdout') is None:reason=reason or 'Retained legacy demonstration has no registered exact-output expectation; independent execution is not claimed'
                 reviewed_process_fixture=lid in {'development-git-and-github','development-operating-system-basics'}
                 if reviewed_process_fixture:reason=None
                 if reason:
@@ -207,10 +217,10 @@ def prepare(inbox,output):
             target=output/'content/curriculum'/lesson['path'];target.parent.mkdir(parents=True,exist_ok=True);target.write_text(source,encoding='utf-8',newline='\n')
             save(output/f'content/curriculum/interactions/{lid}.json',side)
             rows.append({'lessonId':lid,'author':author,'path':lesson['path'],'canonicalStatus':lesson['status'],'originalCanonicalSha256':digest(old_path.read_bytes()) if old_path.exists() else None,'incomingSha256':digest(blob),'candidateSha256':digest(source.encode()),'originalFenceCount':len(original),'finalFenceCount':len(fences(source)),'optionalExamples':optional,'examples':examples,'retainedReasoning':bool(retained),'readOnlyLanguageNormalizations':readonly,'decision':'candidate only; static, security, execution and acceptance gates pending','independentTeachingApproval':False})
-    require(len(rows)==222,'four-author coverage must equal 222')
-    save(output/'candidates.json',{'schemaVersion':'1.0.0','baseline':'8f30591','archives':archives,'lessons':rows,'applied':False,'chatgpt3Imported':False})
+    require(len(rows)==(63 if final_author else 222),'exact assigned coverage required')
+    save(output/'candidates.json',{'schemaVersion':'1.0.0','baseline':'69fc6e4' if final_author else '8f30591','archives':archives,'lessons':rows,'applied':False,'chatgpt3Imported':False})
     print(json.dumps({'lessons':len(rows),'coreChecks':sum(len(r['examples']) for r in rows),'optionalChecks':sum(len(r['optionalExamples']) for r in rows)},indent=2))
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--inbox',type=Path,required=True);parser.add_argument('--output',type=Path,required=True);args=parser.parse_args();prepare(args.inbox,args.output)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--final-author',action='store_true');parser.add_argument('--inbox',type=Path,required=True);parser.add_argument('--output',type=Path,required=True);args=parser.parse_args();prepare(args.inbox,args.output,final_author=args.final_author)
